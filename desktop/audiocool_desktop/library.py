@@ -66,7 +66,7 @@ def clean_sidecar(raw: Any) -> dict:
             if not (isinstance(t, dict) and isinstance(t.get("model"), str)):
                 continue
             try:
-                segments = fmt.validate_transcript(t.get("segments"), "segments")
+                segments = fmt.validate_transcript(t.get("segments"), "segments", repair_timing=True)
             except BadInput:
                 continue
             out["transcripts"][str(rid)] = {**t, "segments": segments}
@@ -76,6 +76,14 @@ def clean_sidecar(raw: Any) -> dict:
     if isinstance(title, dict) and isinstance(title.get("value"), str):
         out["title"] = title
     return out
+
+
+def _sidecar_on_disk(folder: Path) -> dict:
+    """What the desktop already owns in ``folder``: its sidecar, if there is a readable one."""
+    try:
+        return clean_sidecar(_read_json(folder / SIDECAR))
+    except (OSError, ValueError):
+        return new_sidecar()
 
 
 def _read_json(path: Path) -> Any:
@@ -263,7 +271,7 @@ class Library:
     def _load(self, folder: Path) -> Entry | None:
         """Reads one session folder; a damaged one is skipped (and logged), never fatal."""
         try:
-            base = fmt.validate_session(_read_json(folder / SESSION_JSON))
+            base = fmt.validate_session(_read_json(folder / SESSION_JSON), repair_timing=True)
         except (OSError, ValueError) as e:
             log.warning("Skipping %s: unreadable session.json (%s)", folder, e)
             return None
@@ -364,7 +372,10 @@ class Library:
             if entry is not None:
                 folder, sidecar = entry.folder, copy.deepcopy(entry.sidecar)
             else:
-                folder, sidecar = self._new_folder(session), new_sidecar()
+                # This may be a folder the library skipped as unreadable. What the desktop owns
+                # there (its transcripts, corrections, a title edit) is kept, not started afresh.
+                folder = self._new_folder(session)
+                sidecar = _sidecar_on_disk(folder)
             _apply_title_rule(session.get("title", ""), sidecar)
             entry = self._write(folder, session, sidecar)
             needed = []
@@ -553,7 +564,7 @@ class Library:
         """
         src = Path(src)
         try:
-            session = fmt.validate_session(_read_json(src / SESSION_JSON))
+            session = fmt.validate_session(_read_json(src / SESSION_JSON), repair_timing=True)
         except (OSError, ValueError) as e:
             raise BadInput(f"{src.name}: unreadable session.json ({e})") from e
 

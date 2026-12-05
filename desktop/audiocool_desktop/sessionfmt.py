@@ -63,13 +63,54 @@ def _str(value: Any, what: str, default: str | None = None, max_len: int = 1_000
     return value
 
 
-def validate_transcript(value: Any, what: str = "transcript") -> list[dict]:
+def _check_word_timing(seg: dict, clean: dict, s: int, t: str, path: str) -> None:
+    """Validates a line's optional word timing (``w``, ``we``, ``timingEstimated``) in ``clean``."""
+    words = seg.get("w")
+    if words is None:
+        clean.pop("w", None)
+    else:
+        word_path = f"{path}.w"
+        if not isinstance(words, list):
+            raise BadInput(f"{word_path} must be a list")
+        pieces = t.strip().split(" ") if t.strip() else []
+        if len(words) != len(pieces):
+            raise BadInput(f"{word_path} must have one offset per space-separated word")
+        previous = 0
+        for j, offset in enumerate(words):
+            if isinstance(offset, bool) or not isinstance(offset, int):
+                raise BadInput(f"{word_path}[{j}] must be an integer")
+            if not 0 <= offset <= min(clean["e"] - s, 2_147_483_647):
+                raise BadInput(f"{word_path}[{j}] must be within the segment and Android Int range")
+            if offset < previous:
+                raise BadInput(f"{word_path} must be in nondecreasing order")
+            previous = offset
+    ends = seg.get("we")
+    if ends is None:
+        clean.pop("we", None)
+    else:
+        end_path = f"{path}.we"
+        if words is None or not isinstance(ends, list) or len(ends) != len(words):
+            raise BadInput(f"{end_path} must have one end offset per word in w")
+        for j, offset in enumerate(ends):
+            if isinstance(offset, bool) or not isinstance(offset, int):
+                raise BadInput(f"{end_path}[{j}] must be an integer")
+            if not words[j] <= offset <= min(clean["e"] - s, 2_147_483_647):
+                raise BadInput(f"{end_path}[{j}] must follow its word start and be within the segment and Android Int range")
+    if "timingEstimated" in clean and not isinstance(clean["timingEstimated"], bool):
+        raise BadInput(f"{path}.timingEstimated must be a boolean")
+
+
+def validate_transcript(value: Any, what: str = "transcript", repair_timing: bool = False) -> list[dict]:
     """Validate the shared segment schema, retaining extension fields without aliasing input.
 
     ``w`` is the Android app's optional list of signed-Int millisecond offsets from ``s``.
     Its entries correspond to ``t.trim().split(' ')`` in Timeline.kt, not absolute times
     or a generic whitespace tokenizer. ``we`` optionally retains matching word-end offsets
     for desktop consumers; older phones ignore it. Missing/null timing remains valid.
+
+    New input with word timing that doesn't fit its line is rejected. ``repair_timing`` is for
+    data already on disk, which an older version may have written that way (its line editor
+    changed the text and kept the offsets): there the line is kept and only its timing dropped.
     """
     if not isinstance(value, list):
         raise BadInput(f"{what} must be a list")
@@ -82,44 +123,20 @@ def validate_transcript(value: Any, what: str = "transcript") -> list[dict]:
         t = _str(seg.get("t"), f"{what}[{i}].t", default="")
         clean = copy.deepcopy(seg)
         clean.update(s=s, e=max(e, s), t=t)
-        words = seg.get("w")
-        if words is None:
-            clean.pop("w", None)
-        else:
-            word_path = f"{what}[{i}].w"
-            if not isinstance(words, list):
-                raise BadInput(f"{word_path} must be a list")
-            pieces = t.strip().split(" ") if t.strip() else []
-            if len(words) != len(pieces):
-                raise BadInput(f"{word_path} must have one offset per space-separated word")
-            previous = 0
-            for j, offset in enumerate(words):
-                if isinstance(offset, bool) or not isinstance(offset, int):
-                    raise BadInput(f"{word_path}[{j}] must be an integer")
-                if not 0 <= offset <= min(clean["e"] - s, 2_147_483_647):
-                    raise BadInput(f"{word_path}[{j}] must be within the segment and Android Int range")
-                if offset < previous:
-                    raise BadInput(f"{word_path} must be in nondecreasing order")
-                previous = offset
-        ends = seg.get("we")
-        if ends is None:
-            clean.pop("we", None)
-        else:
-            end_path = f"{what}[{i}].we"
-            if words is None or not isinstance(ends, list) or len(ends) != len(words):
-                raise BadInput(f"{end_path} must have one end offset per word in w")
-            for j, offset in enumerate(ends):
-                if isinstance(offset, bool) or not isinstance(offset, int):
-                    raise BadInput(f"{end_path}[{j}] must be an integer")
-                if not words[j] <= offset <= min(clean["e"] - s, 2_147_483_647):
-                    raise BadInput(f"{end_path}[{j}] must follow its word start and be within the segment and Android Int range")
-        if "timingEstimated" in clean and not isinstance(clean["timingEstimated"], bool):
-            raise BadInput(f"{what}[{i}].timingEstimated must be a boolean")
+        try:
+            _check_word_timing(seg, clean, s, t, f"{what}[{i}]")
+        except BadInput:
+            if not repair_timing:
+                raise
+            # Timing left behind by an older version that no longer fits the line. The text
+            # and its times are still good, so only the word timing goes.
+            for key in ("w", "we", "timingEstimated"):
+                clean.pop(key, None)
         out.append(clean)
     return out
 
 
-def validate_session(obj: Any, expected_id: str | None = None) -> dict:
+def validate_session(obj: Any, expected_id: str | None = None, repair_timing: bool = False) -> dict:
     """Checks a session object from the phone and returns a cleaned copy (unknown fields kept).
 
     Lenient where the phone's own decoder is lenient (missing numbers default to 0), strict where
@@ -167,7 +184,7 @@ def validate_session(obj: Any, expected_id: str | None = None) -> dict:
         r["createdAt"] = _int(r.get("createdAt"), f"{what}.createdAt", default=0)
         r["durationMs"] = _int(r.get("durationMs"), f"{what}.durationMs", default=0)
         if r.get("transcript") is not None:
-            r["transcript"] = validate_transcript(r["transcript"], f"{what}.transcript")
+            r["transcript"] = validate_transcript(r["transcript"], f"{what}.transcript", repair_timing=repair_timing)
         else:
             r.pop("transcript", None)
         clean_recs.append(r)
