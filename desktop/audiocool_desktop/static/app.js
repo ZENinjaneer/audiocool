@@ -46,7 +46,6 @@
     chip: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/></svg>',
     heading: '<svg viewBox="0 0 24 24"><path d="M6 4.5v15M18 4.5v15M6 12h12"/></svg>',
     image: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg>',
-    zip: '<svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M10 7h2M10 10h2M10 13h2M10 16h2v2h-2z"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -301,9 +300,9 @@
         body = html`<div class="card empty">
           <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
           <h2>No sessions yet</h2>
-          <p>Pair the AudioCool app on your phone and send a session, or import a phone backup folder.
+          <p>Pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
              Sessions are kept in <span class="mono">${data.library}</span>.</p>
-          <div class="row" style="justify-content:center"><a class="btn primary" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import a backup</a></div>
+          <div class="row" style="justify-content:center"><a class="btn primary" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
         </div>`;
       } else {
         let group = null;
@@ -1023,66 +1022,106 @@
       ${(res.errors || []).map((e) => html`<div class="small" style="color:var(--err)">${e}</div>`)}</div>`;
   }
 
+  /** What became of one audio or video file: its session, new or the one it made before. */
+  function mediaResultHtml(res) {
+    const what = !res.created ? 'already in the library' : res.jobs.length ? 'imported, transcription queued' : 'imported';
+    return html`<div class="result ok"><strong>${res.title}</strong> · ${what} · <a href="#/session/${encodeURIComponent(res.id)}">open</a></div>`;
+  }
+
   routes.import = async (el) => {
     const s = await api('/settings');
     el.innerHTML = out(html`
-      <div class="page-head"><div><h1>Import</h1><div class="sub">Bring in sessions from an AudioCool phone backup (Backup &amp; restore on the phone). Existing sessions are updated; desktop transcripts are kept.</div></div></div>
+      <div class="page-head"><div><h1>Import</h1><div class="sub">Any audio or video file becomes a session of its own, with its channels kept. Sessions from an AudioCool phone backup (Backup &amp; restore on the phone) update the ones already here; desktop transcripts are kept.</div></div></div>
       <div class="grid-2">
         <section class="card card-pad stack">
-          <div><h2>${icon('folder')} From a folder on this computer</h2>
-          <p class="muted small">The backup folder (it holds one folder per session, like <span class="mono">2026-09-22_15-05_a1b2c3d4e5f6</span>), or a single session folder. Windows drives are under <span class="mono">/mnt/c/…</span></p></div>
+          <div><h2>${icon('folder')} From a path on this computer</h2>
+          <p class="muted small">An audio or video file (nothing is uploaded, so this is the quick way for a big one), the phone's backup folder (it holds one folder per session, like <span class="mono">2026-09-22_15-05_a1b2c3d4e5f6</span>), a single session folder, or a zip of a backup. Windows drives are under <span class="mono">/mnt/c/…</span></p></div>
           <form id="path-form" class="row wrap">
-            <input class="input" style="flex:1 1 260px" id="path" placeholder="/mnt/c/Users/you/Documents/AudioCool Backup" spellcheck="false">
+            <input class="input" style="flex:1 1 260px" id="path" placeholder="/mnt/c/Users/you/Documents/Sound Recordings/Recording.m4a" spellcheck="false">
             <button class="btn primary" type="submit">Import</button>
           </form>
           <div id="path-result"></div>
         </section>
         <section class="card card-pad stack">
-          <div><h2>${icon('zip')} Upload a zip</h2><p class="muted small">Zip the backup folder (or some session folders) and drop it here.</p></div>
+          <div><h2>${icon('upload')} Drop files</h2><p class="muted small">Audio or video in any usual format (m4a, mp3, wav, flac, ogg, mp4, mkv, webm…), several at once if you like, or a zip of the backup folder.</p></div>
           <label class="drop" id="drop">
-            ${icon('upload')}<div style="margin-top:6px"><strong>Drop a .zip here</strong> or click to choose</div>
-            <input type="file" id="file" accept=".zip,application/zip" hidden>
+            ${icon('upload')}<div style="margin-top:6px"><strong>Drop audio, video or a backup .zip here</strong> or click to choose</div>
+            <input type="file" id="file" multiple hidden>
           </label>
-          <div id="zip-progress" hidden><div class="row small muted"><span id="zip-label">Uploading…</span></div><div class="progress"><div id="zip-bar" style="width:0"></div></div></div>
-          <div id="zip-result"></div>
+          <div id="up-progress" hidden><div class="row small muted"><span id="up-label">Uploading…</span></div><div class="progress"><div id="up-bar" style="width:0"></div></div></div>
+          <div id="up-result"></div>
         </section>
       </div>
+      <div style="margin-top:14px"><label class="toggle"><input type="checkbox" id="auto" checked>Transcribe audio and video files as they are imported (with the default model)</label></div>
       <section class="card card-pad" style="margin-top:18px">
         <h2>Or use the backup folder as the library</h2>
         <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings">Settings</a>. Current library: <span class="mono">${s.library}</span></p>
       </section>`);
+    const drop = $('#drop', el), file = $('#file', el), auto = $('#auto', el);
+    /** Shows the session a file became, unless this page was left in the meantime. */
+    const open = (res) => { if (drop.isConnected) location.hash = `#/session/${encodeURIComponent(res.id)}`; };
     $('#path-form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       const box = $('#path-result', el);
       const path = $('#path', el).value.trim();
       if (!path) return;
       box.innerHTML = '<div class="result">Importing…</div>';
-      try { box.innerHTML = out(resultHtml(await api('/import/path', { method: 'POST', json: { path } }))); } catch (err) { box.innerHTML = out(html`<div class="result err">${err.message}</div>`); }
+      try {
+        // A media file answers with its session; a backup with what was added and updated.
+        const res = await api('/import/path', { method: 'POST', json: { path, transcribe: auto.checked } });
+        box.innerHTML = out(res.id ? mediaResultHtml(res) : resultHtml(res));
+        if (res.id) open(res);
+      } catch (err) { box.innerHTML = out(html`<div class="result err">${err.message}</div>`); }
     });
-    const drop = $('#drop', el), file = $('#file', el);
-    const upload = (f) => {
-      if (!f) return;
-      const prog = $('#zip-progress', el), bar = $('#zip-bar', el), label = $('#zip-label', el), box = $('#zip-result', el);
-      prog.hidden = false; box.innerHTML = ''; bar.style.width = '0';
+    const prog = $('#up-progress', el), bar = $('#up-bar', el), label = $('#up-label', el), box = $('#up-result', el);
+    /** Sends one file as a request body, showing how far it is; resolves with the server's answer. */
+    const send = (f, url) => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/ui/api/import/zip');
+      xhr.open('POST', url);
       xhr.setRequestHeader('X-AudioCool', '1');
-      xhr.setRequestHeader('Content-Type', 'application/zip');
+      xhr.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) { bar.style.width = `${(e.loaded / e.total) * 100}%`; label.textContent = `Uploading ${f.name}… ${Math.round((e.loaded / e.total) * 100)}%`; } };
-      xhr.upload.onload = () => { label.textContent = 'Importing…'; };
+      // All sent: now it is checked and stored (converted if need be), which has no percentage.
+      xhr.upload.onload = () => { label.textContent = `Importing ${f.name}…`; bar.parentNode.classList.add('indet'); };
       xhr.onload = () => {
-        prog.hidden = true;
         let res = null; try { res = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
-        if (xhr.status >= 200 && xhr.status < 300) box.innerHTML = out(resultHtml(res));
-        else box.innerHTML = out(html`<div class="result err">${(res && res.error) || `Upload failed (${xhr.status})`}</div>`);
+        if (xhr.status >= 200 && xhr.status < 300 && res) resolve(res);
+        else reject(new Error((res && res.error) || `Upload failed (${xhr.status})`));
       };
-      xhr.onerror = () => { prog.hidden = true; box.innerHTML = '<div class="result err">Upload failed</div>'; };
+      xhr.onerror = () => reject(new Error('Upload failed'));
       xhr.send(f);
+    });
+    const queue = [];
+    let running = false;
+    /** Imports the files one after another: a .zip as a backup, anything else as audio or video. */
+    const upload = async (files) => {
+      queue.push(...files);
+      if (running || !queue.length) return;
+      running = true;
+      box.innerHTML = '';
+      const sessions = [];
+      let count = 0;
+      while (queue.length) {
+        const f = queue.shift();
+        count += 1;
+        prog.hidden = false; bar.style.width = '0'; bar.parentNode.classList.remove('indet'); label.textContent = `Uploading ${f.name}…`;
+        const zip = /\.zip$/i.test(f.name);
+        const query = new URLSearchParams({ name: f.name, modified: f.lastModified || '', transcribe: auto.checked ? '1' : '0' });
+        try {
+          const res = await send(f, zip ? '/ui/api/import/zip' : `/ui/api/import/media?${query}`);
+          if (!zip) sessions.push(res);
+          box.insertAdjacentHTML('beforeend', out(zip ? resultHtml(res) : mediaResultHtml(res)));
+        } catch (err) {
+          box.insertAdjacentHTML('beforeend', out(html`<div class="result err">${f.name}: ${err.message}</div>`));
+        }
+      }
+      prog.hidden = true; running = false; file.value = '';
+      if (count === 1 && sessions.length === 1) open(sessions[0]);
     };
-    file.addEventListener('change', () => upload(file.files[0]));
+    file.addEventListener('change', () => upload([...file.files]));
     ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
-    drop.addEventListener('drop', (e) => upload(e.dataTransfer.files[0]));
+    drop.addEventListener('drop', (e) => upload([...e.dataTransfer.files]));
   };
 
   // ---------------------------------------------------------------------------------------

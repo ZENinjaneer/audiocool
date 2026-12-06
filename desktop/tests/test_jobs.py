@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from audiocool_desktop.engines import ModelSpec, Registry
+from audiocool_desktop.engines import ModelSpec, Registry, Result
 from audiocool_desktop.engines.fake import FakeEngine
 from conftest import Env, phone_session, wait_for
 
@@ -61,6 +61,54 @@ def test_phone_transcript_does_not_replace_desktop_transcript(env):
     assert body["session"]["recordings"][0]["transcript"][0]["t"] == "First half by fake-best."
     assert body["session"]["notes"][-1]["text"] == "added later on the phone"  # metadata did update
     assert body["session"]["updatedAt"] == 1790000009999
+
+
+def silent(engine, monkeypatch):
+    """Makes ``engine`` find no speech, as the real ones do in quiet or muffled audio."""
+    monkeypatch.setattr(engine, "transcribe_file", lambda *args: Result(segments=[], duration_ms=2000, device="cpu"))
+
+
+def test_a_job_that_finds_no_speech_keeps_the_phones_transcript(env, monkeypatch):
+    silent(env.engines[0], monkeypatch)
+    recordings = phone_session()["recordings"]
+    recordings[0].update(transcript=[{"s": 0, "e": 500, "t": "phone moonshine words"}], transcriptModel="parakeet-unified-en-0.6b")
+    env.sync_with_audio(recordings=recordings)
+    transcribe(env)
+    env.wait_jobs()
+    # The desktop hasn't taken the recording over, so the phone keeps its transcript at the next sync.
+    body = session_body(env)
+    assert body["transcriptModels"] == {}
+    assert body["session"]["recordings"][0]["transcript"] == recordings[0]["transcript"]
+    assert body["session"]["recordings"][0]["transcriptModel"] == "parakeet-unified-en-0.6b"
+    # The job ends cleanly and says what happened (on the Jobs page).
+    job = env.app.jobs.for_session("a1b2c3d4e5f6")[0]
+    assert (job["status"], job["error"]) == ("done", None)
+    assert job["info"] == "No speech was found, so the transcript this recording already had was kept."
+
+
+def test_a_job_that_finds_no_speech_keeps_the_desktops_transcript(env, monkeypatch):
+    env.sync_with_audio()
+    transcribe(env, {"model": "fake-fast"})
+    env.wait_jobs()
+    silent(env.engines[0], monkeypatch)
+    transcribe(env, {"model": "fake-best"})
+    env.wait_jobs()
+    body = session_body(env)
+    assert [j["status"] for j in body["jobs"]] == ["done"]
+    assert body["transcriptModels"] == {"r1": "fake-fast"}
+    assert body["session"]["recordings"][0]["transcript"][0]["t"] == "First half by fake-fast."
+
+
+def test_no_speech_in_a_recording_without_a_transcript_is_stored_and_said(env, monkeypatch):
+    silent(env.engines[0], monkeypatch)
+    env.sync_with_audio()
+    transcribe(env)
+    env.wait_jobs()
+    assert env.app.jobs.for_session("a1b2c3d4e5f6")[0]["info"] == "No speech was found."
+    # Nothing is lost by it, and the web UI shows that the recording was listened to.
+    body = session_body(env)
+    assert body["transcriptModels"] == {"r1": "fake-best"}
+    assert body["session"]["recordings"][0]["transcript"] == []
 
 
 def test_failed_job_reports_error(env):

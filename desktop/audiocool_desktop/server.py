@@ -35,7 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from . import APP_ID, API_VERSION, __version__
-from . import models_cache, netinfo
+from . import media, models_cache, netinfo
 from . import sessionfmt as fmt
 from .app import App
 from .library import PHONE_MODEL, PHOTO_NAME, Entry, NotFound
@@ -47,6 +47,9 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 JSON_LIMIT = 64 * 1024 * 1024
+#: Largest audio or video file taken as an upload. A file on this computer is imported by its
+#: path instead, which has no limit.
+IMPORT_LIMIT = 4 * 1024**3
 WRITE_BLOCK = 1 << 20
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
@@ -82,8 +85,20 @@ def _fsync_close(f) -> None:
     f.close()
 
 
-async def receive_to_file(request: Request, path: Path) -> int:
-    """Streams a request body into ``path`` without holding it in memory; returns its size."""
+async def receive_to_file(request: Request, path: Path, limit: int | None = None) -> int:
+    """Streams a request body into ``path`` without holding it in memory; returns its size.
+
+    A body longer than ``limit`` is refused: at once if its Content-Length says so, otherwise
+    as soon as it has grown that long.
+    """
+
+    def check(size: int) -> None:
+        if limit is not None and size > limit:
+            raise BadInput(f"that is larger than an upload may be ({limit / 2**30:g} GB)")
+
+    expected = request.headers.get("content-length")
+    if expected is not None and expected.isdigit():
+        check(int(expected))
     received = 0
     f = open(path, "wb")
     try:
@@ -91,6 +106,7 @@ async def receive_to_file(request: Request, path: Path) -> int:
         async for chunk in request.stream():
             buf += chunk
             received += len(chunk)
+            check(received)
             if len(buf) >= WRITE_BLOCK:
                 data, buf = bytes(buf), bytearray()
                 await run_in_threadpool(f.write, data)
@@ -101,7 +117,6 @@ async def receive_to_file(request: Request, path: Path) -> int:
         f.close()
         path.unlink(missing_ok=True)
         raise
-    expected = request.headers.get("content-length")
     if expected is not None and expected.isdigit() and int(expected) != received:
         path.unlink(missing_ok=True)
         raise BadInput(f"upload incomplete: got {received} of {expected} bytes")
@@ -114,6 +129,10 @@ async def receive_to_file(request: Request, path: Path) -> int:
 
 def api_job(job: dict) -> dict:
     return {k: job[k] for k in ("id", "recordingId", "model", "status", "progress", "error")}
+
+
+def queued_job(job: dict) -> dict:
+    return {k: job[k] for k in ("id", "recordingId", "model", "status")}
 
 
 def api_session(entry: Entry) -> dict:
@@ -322,6 +341,42 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
                 targets.append(rec)
         return [app.jobs.submit(entry.id, r["id"], model) for r in targets]
 
+    def import_result(entry: Entry, created: bool, transcribe: bool) -> JSONResponse:
+        """The answer to a media import: 201 with the new session's id and title, and the jobs
+        queued to transcribe it with the default model, as if the phone had asked. A file the
+        library already has is a 200 with the session it made the first time, left as it is."""
+        jobs = submit_jobs(entry, None) if created and transcribe else []
+        body = {"id": entry.id, "title": entry.session.get("title", ""), "created": created, "jobs": [queued_job(j) for j in jobs]}
+        return JSONResponse(body, status_code=201 if created else 200)
+
+    async def receive_import(request: Request) -> Response:
+        """Takes an uploaded audio or video file (the raw body) into the library as a session."""
+        query = request.query_params
+        name = media.file_name(query.get("name", ""))
+        if not name:
+            raise BadInput("name is required: the file's name, as in ?name=meeting.m4a")
+        transcribe = query.get("transcribe", "1").lower()
+        if transcribe not in ("1", "true", "0", "false"):
+            raise BadInput("transcribe must be 1 or 0")
+        modified = query.get("modified") or None  # the file's own date, which an upload doesn't carry
+        if modified is not None:
+            if not (modified.isdecimal() and len(modified) <= 15 and int(modified) <= fmt.MAX_MS):
+                raise BadInput("modified must be a time in milliseconds")
+            modified = int(modified)
+        # Received next to the library's folders, so a file kept as it is only has to be renamed.
+        tmp = lib.root / f".import-{secrets.token_hex(6)}.part"
+        try:
+            try:
+                size = await receive_to_file(request, tmp, IMPORT_LIMIT)
+            except ClientDisconnect:
+                return Response(status_code=400)
+            if size == 0:
+                raise BadInput("the request has no body: send the file's bytes")
+            entry, created = await run_in_threadpool(lib.import_media, tmp, name, modified_ms=modified, move=True)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return import_result(entry, created, transcribe in ("1", "true"))
+
     # ---------------------------------------------------------------------------------------
     # Phone API
 
@@ -375,7 +430,9 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         body = await read_json(request)
         if not isinstance(body, dict) or "session" not in body:
             raise BadInput('expected {"session": {...}, "files": {...}}')
-        session = fmt.validate_session(body["session"], expected_id=sid)
+        # Word timing that doesn't fit its line is dropped, not refused: the phone may hold a line
+        # corrected in desktop 1.1.0 (which kept the old offsets) and would be refused on every sync.
+        session = fmt.validate_session(body["session"], expected_id=sid, repair_timing=True)
         files = fmt.validate_files(body.get("files", {}))
         needed = await run_in_threadpool(lib.put_session, session, files)
         return {"needed": needed}
@@ -414,7 +471,11 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         entry = entry_or_404(sid)
         body = await read_json(request, required=False)
         jobs = submit_jobs(entry, body)
-        return JSONResponse({"jobs": [{k: j[k] for k in ("id", "recordingId", "model", "status")} for j in jobs]}, status_code=202)
+        return JSONResponse({"jobs": [queued_job(j) for j in jobs]}, status_code=202)
+
+    @api.post("/api/v1/imports", status_code=201)
+    async def post_import(request: Request):
+        return await receive_import(request)
 
     @api.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def api_unknown(rest: str):
@@ -586,13 +647,32 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
 
     @api.post("/ui/api/import/path")
     async def ui_import_path(request: Request):
+        """A path on this computer: a backup folder, a zip of one, or an audio or video file."""
         body = await read_json(request)
         if not isinstance(body, dict) or not isinstance(body.get("path"), str) or not body["path"].strip():
-            raise BadInput("expected {\"path\": \"/path/to/backup\"}")
+            raise BadInput("expected {\"path\": \"...\"}")
+        transcribe = body.get("transcribe", True)
+        if not isinstance(transcribe, bool):
+            raise BadInput("transcribe must be true or false")
         path = Path(os.path.expanduser(body["path"].strip()))
         if not path.exists():
             raise BadInput(f"{path} doesn't exist")
-        return await run_in_threadpool(lib.import_tree, path)
+        if path.is_dir():
+            return await run_in_threadpool(lib.import_tree, path)
+        if not path.is_file():
+            raise BadInput(f"{path} is not a file or a folder")
+        if path.suffix.lower() == ".zip":
+            work = Path(tempfile.mkdtemp(prefix="audiocool-import-"))
+            try:
+                return await run_in_threadpool(_import_zip, lib, path, work / "x")
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+        entry, created = await run_in_threadpool(lib.import_media, path)
+        return import_result(entry, created, transcribe)
+
+    @api.post("/ui/api/import/media", status_code=201)
+    async def ui_import_media(request: Request):
+        return await receive_import(request)
 
     @api.post("/ui/api/import/zip")
     async def ui_import_zip(request: Request):

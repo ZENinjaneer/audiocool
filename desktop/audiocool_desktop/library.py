@@ -10,8 +10,9 @@ Same layout as the phone's backup folder, so a backup can be imported or used di
         audiocool-desktop.json  desktop-only data (see below)
 
 ``audiocool-desktop.json`` (the "sidecar") holds what the desktop owns: transcripts made here
-(per recording, with the model that made them), title edits made in the web UI, and cached audio
-durations. The phone never writes that file, so even if the phone (or a sync tool) overwrites
+(per recording, with the model that made them), title edits made in the web UI, cached audio
+durations and, for a session made from an imported audio or video file, where its audio came
+from. The phone never writes that file, so even if the phone (or a sync tool) overwrites
 session.json, the desktop's transcripts survive and are merged back in.
 """
 
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import media
 from . import sessionfmt as fmt
 from .config import atomic_write_text
 from .sessionfmt import AUDIO_NAME, PHOTO_NAME, BadInput
@@ -58,7 +60,7 @@ def clean_sidecar(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return out
     for key, value in raw.items():
-        if key not in ("transcripts", "audio", "title"):
+        if key not in ("transcripts", "audio", "title", "import"):
             out[key] = value
     transcripts = raw.get("transcripts")
     if isinstance(transcripts, dict):
@@ -75,15 +77,41 @@ def clean_sidecar(raw: Any) -> dict:
     title = raw.get("title")
     if isinstance(title, dict) and isinstance(title.get("value"), str):
         out["title"] = title
+    if isinstance(raw.get("import"), dict):
+        out["import"] = raw["import"]
     return out
 
 
 def _sidecar_on_disk(folder: Path) -> dict:
-    """What the desktop already owns in ``folder``: its sidecar, if there is a readable one."""
+    """What the desktop already owns in ``folder``: its sidecar, or a new one if it has none.
+
+    A sidecar that can't be read is never taken for an empty one, which the next write would put
+    in its place. An I/O error is raised, so that the caller writes nothing and the folder is
+    tried again later; a file whose content is damaged is set aside under a name that keeps it.
+    """
+    path = folder / SIDECAR
     try:
-        return clean_sidecar(_read_json(folder / SIDECAR))
-    except (OSError, ValueError):
+        raw = _read_json(path)
+        if not isinstance(raw, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
         return new_sidecar()
+    except ValueError as e:
+        aside = _set_aside(path)
+        log.warning("%s in %s is damaged (%s): kept as %s, and a new one started", SIDECAR, folder.name, e, aside.name)
+        return new_sidecar()
+    return clean_sidecar(raw)
+
+
+def _set_aside(path: Path) -> Path:
+    """Renames a file out of the way, to a name next to it that isn't taken yet."""
+    aside = path.with_name(f"{path.name}.bad")
+    n = 2
+    while aside.exists():
+        aside = path.with_name(f"{path.name}.bad-{n}")
+        n += 1
+    os.replace(path, aside)
+    return aside
 
 
 def _read_json(path: Path) -> Any:
@@ -218,6 +246,7 @@ def _apply_title_rule(base_title: str, sidecar: dict) -> bool:
 class Library:
     def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None):
         self._lock = threading.RLock()
+        self._import_lock = threading.Lock()  # media files are imported one at a time
         self._entries: dict[str, Entry] = {}
         self._by_folder: dict[Path, Entry] = {}
         self._last_scan = 0.0
@@ -275,12 +304,12 @@ class Library:
         except (OSError, ValueError) as e:
             log.warning("Skipping %s: unreadable session.json (%s)", folder, e)
             return None
-        sidecar = new_sidecar()
-        if (folder / SIDECAR).exists():
-            try:
-                sidecar = clean_sidecar(_read_json(folder / SIDECAR))
-            except (OSError, ValueError) as e:
-                log.warning("Ignoring unreadable %s in %s (%s)", SIDECAR, folder.name, e)
+        try:
+            sidecar = _sidecar_on_disk(folder)
+        except OSError as e:
+            # Loaded without it, the session's next write would replace what the desktop owns here.
+            log.warning("Skipping %s for now: unreadable %s (%s)", folder, SIDECAR, e)
+            return None
         try:
             if _apply_title_rule(base.get("title", ""), sidecar):
                 self._write_sidecar(folder, sidecar)
@@ -603,9 +632,12 @@ class Library:
             with self._lock:
                 entry = self.get(session["id"])
                 if entry is None:
-                    sidecar = new_sidecar()
-                    if (src / SIDECAR).is_file():
-                        try:
+                    # ``folder`` may be one the library skipped as unreadable: what the desktop
+                    # owns there is kept. Only a folder with nothing of its own takes the
+                    # sidecar that comes with the import.
+                    sidecar = _sidecar_on_disk(folder)
+                    if sidecar == new_sidecar():
+                        try:  # only read: the folder imported from stays as it is
                             sidecar = clean_sidecar(_read_json(src / SIDECAR))
                         except (OSError, ValueError):
                             pass
@@ -650,6 +682,69 @@ class Library:
         if not result["sessions"] and not result["errors"]:
             raise BadInput("no sessions found (looking for folders that contain session.json)")
         return result
+
+    def import_media(self, src: Path, name: str | None = None, modified_ms: int | None = None, move: bool = False) -> tuple[Entry, bool]:
+        """Makes a session of an audio or video file; returns it, and whether it is new.
+
+        The session is what the phone would have sent had it made the recording: one recording,
+        no notes, the file's name as the title. It dates from when the media says it was created,
+        else from when the file was last modified (``modified_ms`` for an upload, which has no
+        date of its own). The sidecar says where the audio came from and how it was stored (see
+        media.py). A file imported before (same SHA-256) gives the session it made then.
+        ``move`` lets a temporary ``src`` be moved into the library instead of copied.
+        """
+        src = Path(src)
+        name = media.file_name(src.name if name is None else name)
+        info = media.probe(src)
+        digest, stat = media.sha256(src), src.stat()
+        if modified_ms is None:
+            modified_ms = int(stat.st_mtime * 1000)
+        created = info.created_ms if info.created_ms is not None else max(modified_ms, 0)
+        # One at a time: the same file sent twice at once waits here and finds the first's session.
+        with self._import_lock:
+            with self._lock:
+                existing = self._imported(digest)
+                if existing is not None:
+                    return existing, False
+                while True:
+                    sid = secrets.token_hex(6)  # 12 hex digits, like the phone's ids
+                    folder = self.root / fmt.folder_name({"id": sid, "createdAt": created})
+                    if sid not in self._entries and not folder.exists():
+                        break
+                folder.mkdir(parents=True)
+            # Copying or encoding takes a while and needs no lock: a folder without session.json
+            # isn't a session yet.
+            try:
+                file, how = media.store(src, folder, info, move=move)
+                kept = info if how == media.COPIED else media.probe(folder / file)
+                rec = {"id": secrets.token_hex(6), "file": file, "createdAt": created, "durationMs": kept.duration_ms}
+                session = fmt.validate_session({
+                    "version": 1, "id": sid, "title": media.title_of(name), "createdAt": created,
+                    "updatedAt": max(fmt.now_ms(), created), "recordings": [rec], "notes": [],
+                })
+                sidecar = new_sidecar()
+                sidecar["import"] = {
+                    "name": name,
+                    "sha256": digest,
+                    "size": stat.st_size,
+                    "stored": how,
+                    "channels": kept.channels,
+                    "sampleRate": kept.sample_rate,
+                    "source": {"container": info.container, "codec": info.codec, "channels": info.channels, "sampleRate": info.sample_rate},
+                    "importedAt": fmt.now_ms(),
+                }
+                with self._lock:
+                    self._note_new_audio(sidecar, folder, rec, kept.duration_ms)
+                    entry = self._write(folder, session, sidecar)
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            log.info("Imported %s as %s (%s)", name, folder.name, how)
+            return entry, True
+
+    def _imported(self, digest: str) -> Entry | None:
+        """The session an earlier import of the same file made, if the library still has it."""
+        return next((e for e in self.entries() if e.sidecar.get("import", {}).get("sha256") == digest), None)
 
 
 def _session_folders(root: Path, max_depth: int) -> list[Path]:

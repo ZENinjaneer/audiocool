@@ -191,11 +191,15 @@ def test_extra_metadata_cannot_override_transcript_ownership(env):
     assert record["provenance"] == {"revision": "keep-this"}
 
 
-def test_phone_upload_rejects_invalid_word_timing_without_replacing_good_data(env):
+def test_phone_upload_repairs_invalid_word_timing_without_touching_good_data(env):
     session = phone_session()
     session["recordings"][0]["transcript"] = timed_segments()
     assert env.put_session(session).status_code == 200
     session["recordings"][0]["transcript"][0]["w"] = [0, -1]
+    # Not refused, or the phone would be refused again on every sync. The line stays, without the
+    # timing that doesn't fit it, and everything else is stored as it was sent.
     response = env.put_session(session)
-    assert response.status_code == 400 and ".w[1]" in response.json()["error"]
-    assert phone_view(env, session["id"])["recordings"][0]["transcript"] == timed_segments()
+    assert response.status_code == 200, response.text
+    stored = phone_view(env, session["id"])
+    assert stored["recordings"][0]["transcript"] == [{"s": 1000, "e": 2000, "t": "Hello world."}, timed_segments()[1]]
+    assert stored["notes"] == session["notes"]

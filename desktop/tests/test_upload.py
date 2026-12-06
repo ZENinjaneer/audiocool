@@ -174,3 +174,17 @@ def test_interrupted_upload_leaves_old_file(env, live):
     # The connection dropped mid-upload: the old file is untouched and no partial file remains.
     assert wait_for(lambda: not list(folder.glob(".*.part")), 5)
     assert (folder / "recording-1.m4a").read_bytes() == before
+
+
+def test_interrupted_import_leaves_nothing(env, live):
+    _, port = live
+    with socket.create_connection(("127.0.0.1", port)) as sock:
+        head = (f"POST /api/v1/imports?name=meeting.m4a HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"Authorization: Bearer {env.config.token}\r\nContent-Length: 1000000\r\n\r\n")
+        sock.sendall(head.encode() + b"x" * 300_000)
+        # It arrives next to the session folders, where the library doesn't look.
+        assert wait_for(lambda: list(env.library.glob(".import-*.part")), 5)
+        assert env.app.library.entries() == []
+    # The connection dropped mid-upload: no partial file is left and no session was made.
+    assert wait_for(lambda: not list(env.library.iterdir()), 5)
+    assert env.app.library.entries() == []

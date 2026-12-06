@@ -90,21 +90,27 @@ class App:
             import torch
 
             torch.cuda.empty_cache()
-        self.library.set_transcript(
-            entry.id,
-            rec["id"],
-            result.segments,
-            model=spec.id,
-            model_name=spec.name,
-            audioFile=path.name,
-            audioDurationMs=result.duration_ms,
-            device=result.device,
-            timings=result.timings,
-            speechSeconds=result.speech_s,
-            chunks=result.chunks,
-            quality=result.quality,
-        )
+        # Finding no speech (quiet or muffled audio) mustn't cost the recording the transcript it
+        # has: stored, an empty one would replace the phone's own here and, at its next sync, there.
+        kept = not result.segments and bool((self.library.require(entry.id).recording(rec["id"]) or {}).get("transcript"))
+        if not kept:
+            self.library.set_transcript(
+                entry.id,
+                rec["id"],
+                result.segments,
+                model=spec.id,
+                model_name=spec.name,
+                audioFile=path.name,
+                audioDurationMs=result.duration_ms,
+                device=result.device,
+                timings=result.timings,
+                speechSeconds=result.speech_s,
+                chunks=result.chunks,
+                quality=result.quality,
+            )
         warnings = [w["message"] for w in result.quality.get("warnings", []) if w.get("message")]
+        if not result.segments:
+            warnings.insert(0, "No speech was found" + (", so the transcript this recording already had was kept." if kept else "."))
         if warnings:
             info = " ".join(([info] if info else []) + warnings)
         return {"device": result.device, "info": info}

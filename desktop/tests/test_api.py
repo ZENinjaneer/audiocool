@@ -17,6 +17,7 @@ API_ROUTES = [
     ("GET", "/api/v1/sessions/a1b2c3d4e5f6"),
     ("PUT", "/api/v1/sessions/a1b2c3d4e5f6/files/recording-1.m4a"),
     ("POST", "/api/v1/sessions/a1b2c3d4e5f6/transcribe"),
+    ("POST", "/api/v1/imports?name=meeting.m4a"),
 ]
 
 

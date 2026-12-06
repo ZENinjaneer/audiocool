@@ -3,12 +3,16 @@
 A companion for the AudioCool Android app that runs on your PC. Over the same Wi-Fi, the phone
 sends its recording sessions (audio plus timestamped notes) to the desktop; the desktop
 transcribes them with much larger speech models on the GPU and sends the better transcripts
-back. In the browser you can browse, play, search and export everything.
+back. In the browser you can browse, play, search and export everything. Recordings made
+elsewhere come in too: any audio or video file can be imported as a session.
 
 ![Session page](docs/screenshots/session-light.png)
 
 - **Library** in the phone's backup layout (one folder per session), so a phone backup folder can
   be imported or used directly as the library.
+- **Import of any audio or video file** (m4a, mp3, wav, flac, ogg, mp4, mkv, webm…) as a session,
+  by drag and drop, by path or through the API. Stereo stays stereo, and AAC is stored without
+  being encoded again.
 - **Transcription** with Qwen3-ASR 1.7B and forced word alignment,
   NVIDIA Parakeet TDT 0.6B v3 (fast) or Parakeet on the CPU; sentence-level lines with accurate
   start and end times.
@@ -112,12 +116,18 @@ The web UI only opens on the PC itself; other devices get only the token-protect
 
 `audiocool-desktop.json` holds what the desktop owns: transcripts made on the desktop (per
 recording, with the model that made them, the audio length and timings), corrections made in
-the web UI, a title changed in the web UI, and cached audio lengths. The phone never writes it,
+the web UI, a title changed in the web UI, cached audio lengths and, for a session made from an
+imported audio or video file, where its audio came from (`import`, below). The phone never writes it,
 so when the phone sends a session again (or overwrites `session.json` in a shared folder), the
 desktop's transcripts survive and are merged back in. `session.json` stays in the phone's format,
 with each recording's `transcriptModel` saying which model made its transcript (the desktop's id
 for desktop transcripts, whatever the phone sent otherwise), so a library folder can also go back
 into the phone's backup folder.
+
+An `audiocool-desktop.json` that can't be read is never replaced by an empty one. While reading
+it fails (a network folder that has dropped out, say), the session is left out of the library
+and nothing is written to its folder, until the file can be read again. One whose content is
+damaged is kept as `audiocool-desktop.json.bad` and a new one is started.
 
 The app's newer fields are understood: a note's `photo` (a JPEG in the session folder; the web UI
 shows it), `photoText` (text read from the photo; searched, as on the phone) and the session's
@@ -125,11 +135,34 @@ shows it), `photoText` (text read from the photo; searched, as on the phone) and
 is the backup folder itself, or through an optional extension of the upload API (below); the
 app's current desktop sync sends recordings only.
 
-**Import** (web UI): a phone backup folder (or one session folder) by path, e.g.
-`/mnt/c/Users/you/Documents/AudioCool Backup`, or a zip of it by drag and drop. The newer copy of
-each session wins (by `updatedAt`): audio and photos the library lacks are always copied, and ones
-it has at a different size are replaced only when the imported copy is newer. Desktop transcripts
-are kept. Or set the library folder (Settings) to the backup folder itself.
+**Import** (web UI, by drag and drop or by a path on this computer; audio and video also through
+the API):
+
+- **Any audio or video file** becomes a session in the phone's format, as if the phone had made
+  the recording: one recording and no notes, titled with the file's name, dated by the creation
+  time in the file (or else the file's modification time). The audio is changed as little as
+  possible:
+
+  | The file | Stored as |
+  |---|---|
+  | AAC in MP4/M4A (Windows Sound Recorder, phones, most recorders) | `recording-1.m4a`, the file byte for byte |
+  | AAC in another container, e.g. the audio track of a video (mp4 with a picture, mkv, mov, ts) | `recording-1.m4a`: the audio stream copied, not encoded again |
+  | A bare ADTS `.aac` | `recording-1.aac`, as it is |
+  | Anything else PyAV decodes (wav, mp3, flac, ogg/opus, webm, aiff…) | `recording-1.m4a`: encoded to AAC at 96 kbps per channel, at the source's sample rate (the next AAC rate up if it has none; 48 kHz at most) |
+
+  The channels are kept (more than two are mixed down to stereo), because telling speakers apart
+  works better with both; recognition still gets a mono mix. Of a video only the audio is kept
+  (its first audio track). `audiocool-desktop.json` records the import:
+  `"import": {"name": "Standup.wav", "sha256": "…", "size": 34560044, "stored": "encoded", "channels": 2, "sampleRate": 48000, "source": {"container": "wav", "codec": "pcm_s16le", "channels": 2, "sampleRate": 48000}, "importedAt": 1790000000000}`,
+  where `stored` is `copied`, `remuxed` or `encoded`, and `channels`/`sampleRate` describe the
+  recording as stored. Importing the same file again (same SHA-256) gives the session it made the
+  first time, not a second one. A new session is transcribed with the default model unless you
+  turn that off.
+- **A phone backup folder** (or one session folder) by path, e.g.
+  `/mnt/c/Users/you/Documents/AudioCool Backup`, or a zip of it by drag and drop or by path. The
+  newer copy of each session wins (by `updatedAt`): audio and photos the library lacks are always
+  copied, and ones it has at a different size are replaced only when the imported copy is newer.
+  Desktop transcripts are kept. Or set the library folder (Settings) to the backup folder itself.
 
 ## Models
 
@@ -149,7 +182,8 @@ All three run through Hugging Face Transformers 5.18 (no NeMo, no system ffmpeg)
 writes punctuated, cased text but no times, so the Qwen3 forced aligner places every word (80 ms
 resolution); Parakeet's transducer gives token times itself.
 
-**Pipeline.** PyAV (bundled FFmpeg) decodes the AAC (ADTS or MP4) to 16 kHz mono → Silero VAD
+**Pipeline.** PyAV (bundled FFmpeg) decodes the AAC (ADTS or MP4) to 16 kHz mono (a stereo
+recording is mixed down here; the stored file keeps its channels) → Silero VAD
 finds speech in chronological order, preserving its recurrent state across the whole recording
 → speech is cut at pauses into chunks of up to 30 s → batches of chunks go through the model →
 word times → hesitation sounds ("uh", "um") are dropped → words are grouped into lines: sentences,
@@ -168,7 +202,9 @@ export/import. Editing a line removes its old word offsets because they no longe
 Word ends (`we`) preserve pauses between words. The engine uses a sensitive VAD threshold of 0.1
 and stores the actual detector version/settings with each result. This improves recall on the
 tested distant-microphone speech, but severely muffled speech can still be skipped. Review warnings
-cover audible gaps of at least 15 seconds; they are not a check of every recognized word.
+cover audible gaps of at least 15 seconds; they are not a check of every recognized word. A job
+that finds no speech at all leaves a transcript the recording already has (the phone's, or an
+earlier one made here) in place, and the job list says so.
 
 **GPU and fallback.** Only one model is loaded at a time, and it's unloaded after 10 idle minutes;
 cached GPU memory is handed back after every job. If the GPU runs out of memory (say another
@@ -269,7 +305,9 @@ is kept until the phone sends a different title than the one the edit replaced. 
 kept. A renamed file (`recording-1.aac` → `recording-1.m4a`) is simply needed; the old file keeps
 playing until the new one arrives and is then deleted. 400 for malformed sessions: `session.id`
 must match the URL (letters, digits, `-`, `_`, max 64), files must be named `recording-N.aac` or
-`recording-N.m4a`, recording ids unique, numbers numeric.
+`recording-N.m4a`, recording ids unique, numbers numeric. A transcript line whose word timing
+(`w`, `we`) doesn't fit it, as a line corrected in desktop 1.1.0 can be on the phone, is not
+refused: the line is kept and only its word timing dropped.
 
 **`PUT /api/v1/sessions/{id}/files/{name}`** — raw bytes (any content type) → `204`. The name
 must match `recording-\d+\.(aac|m4a)` (else 400) and be a file of that session (else 404; 404
@@ -311,6 +349,20 @@ for desktop transcripts and is whatever the phone sent for its own.
 Transcript segments are `{"s": <ms>, "e": <ms>, "t": "<text>"}`, from the start of the
 recording's file, 2–20 s long, punctuated and cased.
 
+**`POST /api/v1/imports?name=<file name>`** — *an addition to the original contract.* Raw bytes
+of any audio or video file (any content type) →
+`201 {"id": "0f3a9c2e7b1d", "title": "Standup 30 Nov", "created": true, "jobs": [{"id": "5f2c9a0e1b7d", "recordingId": "4be0a1c93d77", "model": "qwen3-asr-1.7b", "status": "queued"}]}`:
+a new session with one recording, stored as described under Import above. `name` (required,
+URL-encoded) is the file's name; the title is the name without its extension. By default the
+recording is queued for the default model, as if `transcribe` had been called; `transcribe=0`
+queues nothing and `jobs` is empty. `modified=<epoch ms>` gives the file's modification time,
+which dates the session when the media holds no creation time (without it, the time of the
+upload). The body is streamed to disk like the other uploads, 4 GB at most. A file that was
+imported before (same SHA-256) answers `200` with the session it made then, `"created": false`
+and no jobs. 400 for a file that isn't audio or video (a playlist or concat script, which only
+names other files, is refused too), has no audio stream or can't be decoded, for a missing
+`name`, and for an empty or too large body.
+
 ### Differences from the original contract
 
 None in request/response shapes or status codes. Choices the contract left open:
@@ -328,6 +380,7 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Times above the year 9999 are rejected as bad input.
 - Addition: `files` and the upload route also accept note photos (see the extension above).
 - Addition: `summaries` in `ping`, and `POST /api/v1/reply` (summaries for the phone).
+- Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
 
@@ -351,7 +404,11 @@ build step, no CDN: it works offline.
   (scrolling by hand pauses following), the model that made it, and inline editing (double-click
   a line or use the pencil; Enter saves, Esc cancels); the title is editable in place;
   "Transcribe" with a model picker and live progress; export as Markdown, plain text or SRT.
-- **Import**, **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
+- **Import**: audio and video files and phone backups, by drag and drop (several files at once,
+  with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
+  big files); a switch for transcribing new audio straight away; the new session opens when its
+  file is in.
+- **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
   progress, cancel), **Settings** (computer name shown to the phone, default model, library
   folder, model status).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
@@ -379,7 +436,9 @@ They cover the API (auth on every route, every endpoint, validation and error co
 (the needed-files logic, renames, atomic replacement, an interrupted upload, a 320 MB upload
 streamed through a real server while memory stays flat), the job lifecycle and queue with a fake
 engine (order, deduplication, persistence across a restart, errors, cancel, falling back to the
-CPU after a CUDA error), AAC decoding of both containers (files made with PyAV), the web UI's API
+CPU after a CUDA error), AAC decoding of both containers (files made with PyAV), importing audio
+and video (what is copied, remuxed or encoded, channels, duplicates, both routes; every file is
+made in the test), the web UI's API
 (search, exports, edits, ranges, import, settings) and one end-to-end run of the phone's calls with
 the real default model on a short real clip (JFK's "ask not what your country can do for you",
 public domain, `tests/data/jfk.m4a`).
@@ -402,6 +461,7 @@ public domain, `tests/data/jfk.m4a`).
 | `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
 | `audiocool_desktop/sessionfmt.py` | session.json validation, Markdown/SRT/TXT exports |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |
+| `audiocool_desktop/media.py` | probing audio and video files and storing them as recordings (copy, remux or encode) |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
 | `audiocool_desktop/static/` | the web UI |
 
@@ -413,3 +473,4 @@ public domain, `tests/data/jfk.m4a`).
 - Search scans the library in memory (fine for thousands of sessions, not millions).
 - The web UI has no login: it relies on being reachable only from this computer.
 - Speaker labels (diarization) aren't produced.
+- Of an imported video only the audio is kept, and only its first audio track.

@@ -1,8 +1,9 @@
 """Sessions an older desktop wrote must stay readable, and what the desktop owns must survive.
 
 Desktop 1.1.0's line editor changed a line's text and kept its word offsets, so libraries hold
-lines whose ``w`` no longer matches their words. New input like that is still rejected (see
-test_timing_roundtrip.py); data already on disk is repaired by dropping only that timing.
+lines whose ``w`` no longer matches their words, and so do the phones that pulled them. An
+engine's output like that is still rejected (see test_timing_roundtrip.py); data already on
+disk, and what a phone sends, is repaired by dropping only that timing.
 """
 
 from __future__ import annotations
@@ -65,6 +66,23 @@ def test_desktop_transcript_with_one_legacy_line_is_kept(env):
     assert entry.recording("r1")["transcript"] == repaired_segments()
 
 
+def test_phone_copy_of_a_legacy_line_can_still_be_sent(env):
+    """The phone pulled the line as desktop 1.1.0 served it and sends it back with every sync."""
+    session = phone_session()
+    assert env.put_session(session).status_code == 200
+    env.app.library.set_transcript(session["id"], "r1", repaired_segments(), "desktop-model", "Desktop model")
+    session["recordings"][0].update(transcript=legacy_segments(), transcriptModel="desktop-model")
+    session["notes"].append({"id": "n3", "text": "written after the correction", "createdAt": session["createdAt"] + 9000})
+    session["updatedAt"] += 1
+
+    response = env.put_session(session)
+    assert response.status_code == 200, response.text  # a 400 here, and the session never syncs again
+    entry = env.app.library.require(session["id"])
+    assert [n["id"] for n in entry.session["notes"]] == ["n1", "n2", "n3"]
+    assert entry.desktop_transcript("r1")["model"] == "desktop-model"
+    assert entry.recording("r1")["transcript"] == repaired_segments()
+
+
 def test_upload_into_a_folder_the_library_skipped_keeps_what_the_desktop_owns(env):
     session = phone_session()
     assert env.put_session(session).status_code == 200
@@ -83,3 +101,41 @@ def test_upload_into_a_folder_the_library_skipped_keeps_what_the_desktop_owns(en
     assert entry.folder == folder
     assert entry.desktop_transcript("r1")["model"] == "desktop-model"
     assert json.loads((folder / SIDECAR).read_text())["transcripts"]["r1"]["model"] == "desktop-model"
+
+
+@pytest.mark.parametrize("backup_has_sidecar", [False, True])
+def test_import_into_a_folder_the_library_skipped_keeps_what_the_desktop_owns(env, backup_has_sidecar):
+    session = phone_session()
+    assert env.put_session(session).status_code == 200
+    lib = env.app.library
+    lib.set_transcript(session["id"], "r1", repaired_segments(), "desktop-model", "Desktop model")
+    folder = lib.require(session["id"]).folder
+    on_disk = json.loads((folder / "session.json").read_text())
+    on_disk["recordings"][0]["file"] = "not-a-recording.txt"
+    (folder / "session.json").write_text(json.dumps(on_disk))
+    # A phone backup of the same session; one that passed through another desktop has a sidecar.
+    backup = env.tmp / "backup" / folder.name
+    backup.mkdir(parents=True)
+    (backup / "session.json").write_text(json.dumps(session))
+    if backup_has_sidecar:
+        (backup / SIDECAR).write_text(json.dumps({"transcripts": {"r1": {"model": "other-desktop", "segments": []}}}))
+
+    fresh = Library(lib.root)
+    assert fresh.get(session["id"]) is None  # skipped as unreadable
+    assert fresh.import_folder(backup) == "added"
+    entry = fresh.require(session["id"])
+    assert entry.folder == folder
+    assert entry.desktop_transcript("r1")["model"] == "desktop-model"
+    assert json.loads((folder / SIDECAR).read_text())["transcripts"]["r1"]["model"] == "desktop-model"
+    assert entry.recording("r1")["transcript"] == repaired_segments()
+
+
+def test_import_of_a_new_session_still_brings_its_sidecar(env):
+    session = phone_session("eeeeeeeeeeee")
+    backup = env.tmp / "backup" / "2026-09-21_10-00_eeeeeeeeeeee"
+    backup.mkdir(parents=True)
+    (backup / "session.json").write_text(json.dumps(session))
+    (backup / SIDECAR).write_text(json.dumps({"transcripts": {"r1": {"model": "other-desktop", "segments": repaired_segments()}}}))
+    lib = env.app.library
+    assert lib.import_folder(backup) == "added"
+    assert lib.require(session["id"]).desktop_transcript("r1")["model"] == "other-desktop"

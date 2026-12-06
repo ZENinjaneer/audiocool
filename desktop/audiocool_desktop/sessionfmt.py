@@ -108,9 +108,10 @@ def validate_transcript(value: Any, what: str = "transcript", repair_timing: boo
     or a generic whitespace tokenizer. ``we`` optionally retains matching word-end offsets
     for desktop consumers; older phones ignore it. Missing/null timing remains valid.
 
-    New input with word timing that doesn't fit its line is rejected. ``repair_timing`` is for
-    data already on disk, which an older version may have written that way (its line editor
-    changed the text and kept the offsets): there the line is kept and only its timing dropped.
+    An engine's output with word timing that doesn't fit its line is rejected. ``repair_timing``
+    is for data an older version may have written that way (its line editor changed the text and
+    kept the offsets), on disk or in the copy a phone sends back: there the line is kept and only
+    its timing dropped.
     """
     if not isinstance(value, list):
         raise BadInput(f"{what} must be a list")
