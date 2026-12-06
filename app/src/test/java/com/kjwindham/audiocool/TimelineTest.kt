@@ -1,5 +1,6 @@
 package com.kjwindham.audiocool
 
+import com.kjwindham.audiocool.data.ChapterSummary
 import com.kjwindham.audiocool.data.MARK_TEXT
 import com.kjwindham.audiocool.data.Note
 import com.kjwindham.audiocool.data.Recording
@@ -12,6 +13,7 @@ import com.kjwindham.audiocool.data.paragraphs
 import com.kjwindham.audiocool.data.playingSpeechKey
 import com.kjwindham.audiocool.data.speechKey
 import com.kjwindham.audiocool.data.timelineRows
+import com.kjwindham.audiocool.summarize.chapterKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -89,6 +91,43 @@ class TimelineTest {
             describe(rows),
         )
         assertEquals(speechKey("r1", 17_500), rows[2].key)
+    }
+
+    @Test
+    fun photosTakenAtTheSameMomentShareAChapterAndItsSummary() {
+        val rows = timelineRows(
+            session(
+                Note("n1", "Too big: memory, battery", 5, "r1", s(20)),
+                // Both taken in a pause of the recording, so at the same place in it.
+                Note("p1", "", 7, "r1", s(41), photo = "photo-p1.jpg", photoText = "Quantization 101"),
+                Note("p2", "", 8, "r1", s(41), photo = "photo-p2.jpg", photoText = "8-bit and 4-bit weights"),
+            ).copy(
+                chapterSummaries = listOf(
+                    ChapterSummary(chapterKey("r1", 0), "Models used to be too big for phones.", "", "test"),
+                    ChapterSummary(chapterKey("r1", s(41)), "Quantization makes them fit.", "", "test"),
+                ),
+            ),
+            TimelineMode.EVERYTHING,
+        )
+        assertEquals(
+            listOf(
+                "summary chapter:r1:0", "said 0-17", "said 17-27 [n1]", "note n1", "said 30-44",
+                // One summary under the two photos, not one each with the same key.
+                "photo 1 p1", "photo 2 p2", "summary chapter:r1:41000", "said 44-69",
+            ),
+            describe(rows),
+        )
+    }
+
+    @Test
+    fun noTwoRowsHaveTheSameKeyHoweverOddTheSession() {
+        // Two recordings with one id, as a damaged session.json could hold: what's in each would get the other's keys.
+        val odd = session(Note("n1", "Too big: memory, battery", 5, "r1", s(20)), recordings = listOf(rec, rec.copy(file = "recording-2.m4a")))
+        for (mode in TimelineMode.entries) {
+            val keys = timelineRows(odd, mode).map { it.key }
+            assertTrue(keys.isNotEmpty())
+            assertEquals(keys.distinct(), keys)
+        }
     }
 
     @Test

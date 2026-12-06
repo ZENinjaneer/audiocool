@@ -17,8 +17,11 @@ data class Chapter(
     val recId: String,
     val startMs: Long,
     val endMs: Long,
-    /** The slide that starts it; null for talk before the first photo, and for a long chapter's later sections. */
-    val photo: Note?,
+    /**
+     * The slides that start it: one photo, or all those taken at the same moment (in a pause of the
+     * recording, say). None for talk before the first photo, and for a long chapter's later sections.
+     */
+    val photos: List<Note>,
     /** A later section of a long chapter. */
     val continued: Boolean,
     val speech: String,
@@ -27,8 +30,11 @@ data class Chapter(
     /** Nothing more will be added to it, so it can be summarized. */
     val complete: Boolean,
 ) {
+    /** The slide that starts it: the first of [photos]. */
+    val photo: Note? get() = photos.firstOrNull()
+
     /** Too little in it to be worth a summary. */
-    val slight: Boolean get() = words(speech) < 30 && notes.isEmpty() && photo?.textInPhoto == null
+    val slight: Boolean get() = words(speech) < 30 && notes.isEmpty() && photos.none { it.textInPhoto != null }
 }
 
 const val SECTION_WORDS = 900
@@ -55,9 +61,13 @@ fun parseChapterKey(key: String): Pair<String, Long>? {
  * The session's chapters, in order. [settledUntil] says how much of a recording's transcript is final:
  * null when all of it is; while it's still being transcribed live, how far that's got (a chapter is
  * complete once the transcript is past the start of the next); -1 when it isn't transcribed yet.
+ *
+ * No two have the same key, however odd the session (two recordings with one id, say): with two, the
+ * summary worker would write each one's summary over the other's for ever, and a list would get two
+ * rows with one key.
  */
 fun chapters(session: Session, settledUntil: (Recording) -> Long?): List<Chapter> =
-    session.recordings.flatMap { rec -> chaptersOf(rec, session.notes, settledUntil(rec)) }
+    session.recordings.flatMap { rec -> chaptersOf(rec, session.notes, settledUntil(rec)) }.distinctBy { it.key }
 
 private fun chaptersOf(rec: Recording, allNotes: List<Note>, settled: Long?): List<Chapter> {
     if (settled == -1L || rec.transcript == null) return emptyList()
@@ -65,11 +75,12 @@ private fun chaptersOf(rec: Recording, allNotes: List<Note>, settled: Long?): Li
     val photos = notes.filter { it.photo != null }
     val paras = paragraphs(rec, photos.map { it.offsetMs!! })
 
-    // Chapters start at each photo (and at the start, for talk before the first one).
-    class Raw(val startMs: Long, val photo: Note?)
+    // Chapters start at each photo (and at the start, for talk before the first one). Photos taken at the
+    // same moment start one chapter between them: a chapter's key is where it starts.
+    class Raw(val startMs: Long, val photos: List<Note>)
     val starts = buildList {
-        if (photos.isEmpty() || paras.any { it.startMs < photos.first().offsetMs!! }) add(Raw(0, null))
-        photos.forEach { add(Raw(it.offsetMs!!, it)) }
+        if (photos.isEmpty() || paras.any { it.startMs < photos.first().offsetMs!! }) add(Raw(0, emptyList()))
+        photos.groupBy { it.offsetMs!! }.forEach { (startMs, together) -> add(Raw(startMs, together)) }
     }
     val out = ArrayList<Chapter>()
     starts.forEachIndexed { i, raw ->
@@ -97,7 +108,7 @@ private fun chaptersOf(rec: Recording, allNotes: List<Note>, settled: Long?): Li
                 recId = rec.id,
                 startMs = if (j == 0) raw.startMs else start,
                 endMs = end,
-                photo = if (j == 0) raw.photo else null,
+                photos = if (j == 0) raw.photos else emptyList(),
                 continued = j > 0,
                 speech = part.joinToString(" ") { it.text },
                 notes = written.filter { it.offsetMs!! >= (if (j == 0) raw.startMs else start) && it.offsetMs < sectionEnd },

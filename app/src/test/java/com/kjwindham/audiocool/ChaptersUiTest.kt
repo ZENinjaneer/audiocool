@@ -2,18 +2,24 @@ package com.kjwindham.audiocool
 
 import android.Manifest
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kjwindham.audiocool.audio.PlayerController
 import com.kjwindham.audiocool.data.ChapterSummary
+import com.kjwindham.audiocool.data.Note
 import com.kjwindham.audiocool.data.Recording
 import com.kjwindham.audiocool.data.SessionRepository
 import com.kjwindham.audiocool.data.TranscriptSegment
+import com.kjwindham.audiocool.summarize.chapterKey
 import com.kjwindham.audiocool.summarize.chapters
 import com.kjwindham.audiocool.util.Prefs
 import org.junit.After
@@ -80,6 +86,33 @@ class ChaptersUiTest {
         // There, playing from where it starts (a moment early).
         compose.onNodeWithText("Chapter 2 · 05:00").assertIsDisplayed()
         assertEquals(300_000L - 300, PlayerController.state.value.positionMs)
+    }
+
+    @Test
+    fun twoPhotosTakenAtTheSameMomentAreShownAsOneChapter() {
+        val session = SessionRepository.create("Paused for slides")
+        SessionRepository.addRecording(session.id, Recording("r1", "recording-1.m4a", 1_000_000, 200_000, transcript = listOf(
+            TranscriptSegment(1_000, 9_000, "Welcome to the talk on phones. Today we look at why running a language model on the phone in your pocket is now possible, and what it takes to make one fit and run fast."),
+            TranscriptSegment(60_000, 70_000, "Quantization makes models small."),
+        ), transcriptModel = "parakeet-unified-en-0.6b"))
+        // Both taken while the recording was paused, so 50 s into it.
+        for (id in listOf("p1", "p2")) {
+            val photo = SessionRepository.photoFile(session.id, "photo-$id.jpg").apply { parentFile?.mkdirs() }
+            photo.outputStream().use { Bitmap.createBitmap(160, 90, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            SessionRepository.addNote(session.id, Note(id, "", 2, "r1", 50_000, photo = photo.name, photoText = "Quantization 101"))
+        }
+        val keys = setOf(chapterKey("r1", 0), chapterKey("r1", 50_000))
+        SessionRepository.setChapterSummary(session.id, ChapterSummary(chapterKey("r1", 0), "Why models now fit on phones.", "a", "test", "Welcome"), keys)
+        SessionRepository.setChapterSummary(session.id, ChapterSummary(chapterKey("r1", 50_000), "Weights shrink to eight bits.", "b", "test", "Quantization"), keys)
+        compose.waitForIdle()
+
+        // One summary under the two photos: with one each, two rows had the same key and the list crashed.
+        compose.onNodeWithText("Paused for slides").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Weights shrink to eight bits."))
+        compose.onNodeWithText("Weights shrink to eight bits.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Chapters").performClick()
+        compose.onNodeWithText("2 chapters · 03:20").assertIsDisplayed()
     }
 
     /** Ten paragraphs about sleep, then ten about caffeine, 60 words each, half a minute apart. */

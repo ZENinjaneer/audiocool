@@ -108,6 +108,19 @@ class FoldersTest {
     }
 
     @Test
+    fun aFolderCanHaveTheNameOfAChipBesideIt() {
+        // "all" and "new" were the keys of the row's own two chips, and a folder's name was its chip's key.
+        FolderRepository.create("all")
+        SessionRepository.create("Bio 101", folder = "new")
+        compose.waitForIdle()
+        compose.onNodeWithText("All").assertIsDisplayed()
+        compose.onNodeWithText("all").assertIsDisplayed()
+        compose.onNodeWithContentDescription("New folder").assertIsDisplayed()
+        compose.onNodeWithText("new").performClick()
+        compose.onNodeWithText("1 session").assertIsDisplayed()
+    }
+
+    @Test
     fun searchFindsFoldersAndKeepsToTheFolderShown() {
         val bio = SessionRepository.create("Bio 101", folder = "Neuro 214")
         SessionRepository.addNote(bio.id, Note("b1", "Neurons fire together", 1))

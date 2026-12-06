@@ -74,7 +74,8 @@ fun FolderChips(folders: List<FolderSummary>, shown: String?, onShow: (String?) 
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "all") { FilterChip(selected = shown == null, onClick = { onShow(null) }, label = { Text("All") }) }
-        items(folders, key = { it.name }) { f ->
+        // A folder may be called anything, "all" or "new" too: its key is kept apart from the other two chips'.
+        items(folders, key = { "folder:${it.name}" }) { f ->
             FilterChip(selected = shown == f.name, onClick = { onShow(f.name) }, label = { Text(f.name) })
         }
         item(key = "new") {

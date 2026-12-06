@@ -78,7 +78,8 @@ object SummaryPrompts {
     }
 
     private fun StringBuilder.appendMaterial(c: Chapter) {
-        c.photo?.textInPhoto?.let {
+        // Photos taken at the same moment may be of the same slide: its text is read once.
+        c.photos.mapNotNull { it.textInPhoto }.distinct().forEach {
             appendLine("Slide (photo of the screen):")
             appendLine(it)
             appendLine()

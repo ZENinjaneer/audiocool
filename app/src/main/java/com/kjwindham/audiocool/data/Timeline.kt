@@ -182,7 +182,9 @@ fun timelineRows(session: Session, mode: TimelineMode): List<TimelineRow> {
     placed.sortWith(compareBy<Placed>({ it.time }, { it.order }, { it.tie }))
 
     var photos = 0
-    val rows = placed.map { p -> (p.row as? TimelineRow.Photo)?.copy(number = ++photos) ?: p.row }
+    // A list tells its rows apart by their keys and can't show two with the same one: however odd the
+    // session (two recordings with one id, say), only the first row with a key is kept.
+    val rows = placed.distinctBy { it.row.key }.map { p -> (p.row as? TimelineRow.Photo)?.copy(number = ++photos) ?: p.row }
     return when (mode) {
         TimelineMode.EVERYTHING -> rows
         TimelineMode.NOTES -> rows.filter { it !is TimelineRow.Speech }

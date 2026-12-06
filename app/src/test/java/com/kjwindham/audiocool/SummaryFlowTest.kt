@@ -60,6 +60,8 @@ class SummaryFlowTest {
 
         override fun reply(prompt: String, maxTokens: Int): String {
             synchronized(prompts) { prompts += prompt }
+            // A worker that never rests is stopped here, so its test fails instead of hanging.
+            check(prompts.size <= 40) { "Asked ${prompts.size} times" }
             return if (prompt.startsWith("Give this part")) {
                 val said = prompt.substringAfter("What was said:\n", "").trim().substringBefore(".")
                 "Title: ${said.split(' ').take(3).joinToString(" ")}\nSummary: The speaker covers: $said."
@@ -180,6 +182,27 @@ class SummaryFlowTest {
         assertTrue(done.summary != null)
         // A name you gave is kept.
         assertEquals("Live", done.title)
+    }
+
+    @Test
+    fun twoPhotosTakenInAPauseAreOneChapterSummarizedOnce() {
+        val session = SessionRepository.create("Paused for slides")
+        val rec = Recording("rec1", "recording-1.m4a", 5_000, 200_000, transcript = listOf(
+            TranscriptSegment(1_000, 9_000, "Welcome to the talk on phones. Today we look at why running a language model on the phone in your pocket is now possible, and what it takes to make one fit and run fast."),
+            TranscriptSegment(60_000, 70_000, "Quantization makes models small."),
+        ), transcriptModel = "parakeet-unified-en-0.6b")
+        SessionRepository.addRecording(session.id, rec)
+        // The recording's clock stands still in a pause, so both photos are 50 s into it.
+        slide(session.id, "s1", 50_000, "Quantization 101")
+        slide(session.id, "s2", 50_000, "Eight bits per weight")
+        letSummariesRun()
+
+        // Two parts, then the whole: not the two photos' summaries written over each other for ever.
+        assertEquals(3, prompts.size)
+        assertTrue(prompts[1].contains("Quantization 101") && prompts[1].contains("Eight bits per weight"))
+        val done = SessionRepository.get(session.id)!!
+        assertEquals(listOf(chapterKey(rec.id, 0), chapterKey(rec.id, 50_000)), done.chapterSummaries.map { it.key })
+        assertEquals("A talk on fitting models onto phones.", done.summary?.text)
     }
 
     @Test
