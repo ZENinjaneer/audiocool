@@ -135,6 +135,12 @@ class Config:
         return self._data["name"]
 
     @property
+    def glossary(self) -> str | None:
+        """Names and terms for the speech model, e.g. "Ada Lovelace, ZEPHYR, ACME" ("glossary" in config.json)."""
+        value = self._data.get("glossary")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @property
     def default_model(self) -> str | None:
         value = self._data.get("defaultModel")
         return value if isinstance(value, str) and value else None

@@ -163,6 +163,30 @@ def test_make_chunks():
     assert make_chunks([(0, 70 * sr)], max_s=30) == [(0, 30 * sr), (30 * sr, 60 * sr), (60 * sr, 70 * sr)]
 
 
+def test_long_speech_is_cut_at_its_quietest_moment():
+    """A cut at exactly the 30 s limit splits words between two recognizer calls; with the
+    detector's probabilities the cut goes to the pause nearest before the limit."""
+    import numpy as np
+    from audiocool_desktop.engines.vad import WINDOW, Speech, quietest_cut
+
+    sr = 16_000
+    probs = np.full(70 * sr // WINDOW + 1, 0.9, np.float32)
+    for pause_s in (24.0, 52.5):  # two breaths
+        k = int(pause_s * sr) // WINDOW
+        probs[k - 3:k + 4] = 0.02
+    speech = Speech([(0, 70 * sr)])
+    speech.probs = probs
+    chunks = make_chunks(speech, max_s=30)
+    assert [a for a, _ in chunks] == [0, chunks[0][1], chunks[1][1]] and chunks[-1][1] == 70 * sr
+    assert abs(chunks[0][1] / sr - 24.0) < 0.2 and abs(chunks[1][1] / sr - 52.5) < 0.2
+    assert all(b - a <= 30 * sr for a, b in chunks)
+    # No pause in reach: still never longer than the limit, and never a sliver of a chunk.
+    flat = np.full(len(probs), 0.9, np.float32)
+    assert sr <= quietest_cut(flat, 0, 30 * sr) <= 30 * sr
+    # Without probabilities (as before): cut at the limit.
+    assert make_chunks([(0, 70 * sr)], max_s=30) == [(0, 30 * sr), (30 * sr, 60 * sr), (60 * sr, 70 * sr)]
+
+
 def test_lines_say_where_each_word_starts():
     segs = build_segments(words_from("Okay. Yes. So let us begin with the cell membrane and its structure."))
     for seg in segs:

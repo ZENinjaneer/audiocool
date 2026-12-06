@@ -28,7 +28,8 @@ class ModelSpec:
     repos: tuple[str, ...] = field(default_factory=tuple)
 
 
-def default_specs(language: str | None = "English") -> list[ModelSpec]:
+def default_specs(language: str | None = "English", glossary: Callable[[], str | None] | None = None) -> list[ModelSpec]:
+    """``glossary`` returns the user's names and terms (Settings); read when an engine is created."""
     from .parakeet import ParakeetEngine
     from .qwen3 import Qwen3Engine
 
@@ -39,7 +40,8 @@ def default_specs(language: str | None = "English") -> list[ModelSpec]:
             name="Qwen3-ASR 1.7B",
             description="Qwen3-ASR 1.7B with the Qwen3 forced aligner for word timing. Compare models on difficult audio.",
             device="cuda",
-            factory=lambda dev: Qwen3Engine("qwen3-asr-1.7b", "Qwen3-ASR 1.7B", dev, language=language),
+            factory=lambda dev: Qwen3Engine("qwen3-asr-1.7b", "Qwen3-ASR 1.7B", dev, language=language,
+                                            context=glossary() if glossary else None),
             repos=("Qwen/Qwen3-ASR-1.7B-hf", "Qwen/Qwen3-ForcedAligner-0.6B-hf"),
         ),
         ModelSpec(

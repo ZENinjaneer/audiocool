@@ -148,9 +148,16 @@ class Engine:
 
     #: Longest piece of audio handed to the recognizer at once.
     max_chunk_s = 30.0
-    #: Prefer speech recall; remains configurable for recordings with persistent background noise.
+    #: The detector only keeps real silence away from the recognizer: on distant-microphone meetings
+    #: (AMI) every stricter setting lost more quiet speech than it saved in errors. A stretch starts
+    #: at a speech probability of 0.02 and ends after 2 s below 0.01; 0.5 s is kept on either side.
     #: Distant/muffled speech can still be rejected, hence independent coverage diagnostics below.
-    vad_threshold = 0.1
+    vad_threshold = 0.02
+    vad_exit_threshold = 0.01
+    vad_min_silence_ms = 2000
+    vad_pad_ms = 500
+    #: Stretches closer together than this go to the recognizer as one chunk.
+    chunk_gap_s = 3.0
 
     def __init__(self, model_id: str, name: str, device: str):
         self.id = model_id
@@ -201,8 +208,11 @@ class Engine:
         self.load()
         t0 = time.monotonic()
         progress(0.0, "Finding speech")
-        speech = vad.speech_segments(samples, threshold=self.vad_threshold, max_speech_s=self.max_chunk_s)
-        chunks = vad.make_chunks(speech, max_s=self.max_chunk_s)
+        # Speech stretches are not limited in length here: make_chunks cuts the long ones at their
+        # quietest moments (a cut at exactly max_chunk_s splits words between two recognizer calls).
+        speech = vad.speech_segments(samples, threshold=self.vad_threshold, neg_threshold=self.vad_exit_threshold,
+                                     min_silence_ms=self.vad_min_silence_ms, pad_ms=self.vad_pad_ms)
+        chunks = vad.make_chunks(speech, max_s=self.max_chunk_s, max_gap_s=self.chunk_gap_s, search_s=self.max_chunk_s / 3)
         t_vad = time.monotonic() - t0
         progress(0.04, "Transcribing")
         pieces = [samples[a:b] for a, b in chunks]
@@ -215,7 +225,8 @@ class Engine:
         words = drop_fillers(raw_words)
         segments = build_segments(words)
         quality = coverage_quality(samples, speech, chunks, raw_words)
-        quality["detector"] = vad.settings(self.vad_threshold, self.max_chunk_s)
+        quality["detector"] = vad.settings(self.vad_threshold, self.max_chunk_s, self.vad_exit_threshold,
+                                           self.vad_min_silence_ms, self.vad_pad_ms, self.max_chunk_s / 3)
         quality["alignment"] = {"fallbackCount": self._alignment_fallback_count,
             "estimatedTiming": sorted(self._alignment_fallbacks, key=lambda row: row["s"]),
             "truncated": self._alignment_fallback_count > len(self._alignment_fallbacks)}

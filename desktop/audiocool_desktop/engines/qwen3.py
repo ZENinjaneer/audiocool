@@ -9,6 +9,7 @@ from __future__ import annotations
 import gc
 import logging
 import math
+import re
 import unicodedata
 
 import numpy as np
@@ -26,6 +27,31 @@ def _kept(ch: str) -> bool:
 
 def _has_cjk(text: str) -> bool:
     return any(unicodedata.east_asian_width(c) in ("W", "F") and unicodedata.category(c).startswith("L") for c in text)
+
+
+def _context_entries(context: str) -> list[tuple[str, ...]]:
+    """The glossary's entries ("Ada Lovelace, ZEPHYR; ACME"), each as its lower-cased words."""
+    entries = (tuple(re.findall(r"[^\W_]+", e.casefold())) for e in re.split(r"[,;\n]", context))
+    return [e for e in entries if e]
+
+
+def echoes_context(text: str, context: str | None, run: int = 3) -> bool:
+    """True when a transcript recites the glossary instead of the audio.
+
+    Given a short or unintelligible chunk, Qwen3-ASR sometimes writes its context out as if it had
+    been said ("Euro, LCD, PowerPoint, Sarah."). The sign is ``run`` or more glossary entries one
+    after another in the glossary's own order, which people do not say by chance.
+    """
+    entries = _context_entries(context or "")
+    need = min(run, len(entries))
+    if need < 2:
+        return False
+    words = re.findall(r"[^\W_]+", text.casefold())
+    for first in range(len(entries) - need + 1):
+        seq = [w for e in entries[first:first + need] for w in e]
+        if any(words[k:k + len(seq)] == seq for k in range(len(words) - len(seq) + 1)):
+            return True
+    return False
 
 
 def alignment_problem(text: str, aligned: list[dict], chunk_s: float) -> str | None:
@@ -103,7 +129,10 @@ def spread_words(tokens: list[str], offset_s: float, chunk_s: float) -> list[Wor
 
 
 class Qwen3Engine(Engine):
-    max_chunk_s = 30.0
+    #: A minute at a time: the language model behind Qwen3-ASR does better with more of the
+    #: conversation in front of it (measured on AMI distant-microphone meetings), and the forced
+    #: aligner still places words well at this length (it degrades beyond about two minutes).
+    max_chunk_s = 60.0
 
     def __init__(
         self,
@@ -113,11 +142,15 @@ class Qwen3Engine(Engine):
         repo: str = "Qwen/Qwen3-ASR-1.7B-hf",
         aligner_repo: str = "Qwen/Qwen3-ForcedAligner-0.6B-hf",
         language: str | None = "English",
+        context: str | None = None,
     ):
         super().__init__(model_id, name, device)
         self.repo = repo
         self.aligner_repo = aligner_repo
         self.language = language
+        #: Names and terms the recordings are likely to contain ("Ada Lovelace, ZEPHYR, ACME"). Qwen3-ASR
+        #: takes it as its system prompt and leans towards these spellings; None or "" for no bias.
+        self.context = context
         self.model = None
 
     @property
@@ -150,10 +183,23 @@ class Qwen3Engine(Engine):
             torch.cuda.empty_cache()
 
     def _transcribe_batch(self, audios: list[np.ndarray]) -> list[str]:
+        context = (self.context or "").strip()
+        texts = self._generate(audios, context)
+        if context:
+            # A chunk whose transcript recites the glossary is recognised again without it.
+            echoed = [i for i, t in enumerate(texts) if echoes_context(t, context)]
+            if echoed:
+                log.info("Glossary echoed in %d chunk(s); recognising them again without it", len(echoed))
+                for i, t in zip(echoed, self._generate([audios[i] for i in echoed], "")):
+                    texts[i] = t
+        return texts
+
+    def _generate(self, audios: list[np.ndarray], context: str) -> list[str]:
         import torch
 
         langs = [self.language] * len(audios) if self.language else None
-        inputs = self.processor.apply_transcription_request(audio=audios, language=langs)
+        prompts = [context] * len(audios) if context else None
+        inputs = self.processor.apply_transcription_request(audio=audios, language=langs, prompt=prompts)
         inputs = inputs.to(self.device, self.dtype)
         longest = max(len(a) for a in audios) / SR
         max_new = int(longest * 12) + 48  # fast speech is ~4 words/s, ~1.3 tokens per word

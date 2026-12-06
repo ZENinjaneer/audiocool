@@ -185,12 +185,18 @@ resolution); Parakeet's transducer gives token times itself.
 **Pipeline.** PyAV (bundled FFmpeg) decodes the AAC (ADTS or MP4) to 16 kHz mono (a stereo
 recording is mixed down here; the stored file keeps its channels) → Silero VAD
 finds speech in chronological order, preserving its recurrent state across the whole recording
-→ speech is cut at pauses into chunks of up to 30 s → batches of chunks go through the model →
+→ speech is cut at pauses into chunks of up to 30 s (60 s for Qwen3-ASR; speech that runs longer
+is cut at its quietest moment) → batches of chunks go through the model →
 word times → hesitation sounds ("uh", "um") are dropped → words are grouped into lines: sentences,
 split at the best pause or comma when longer than about 12–20 s, and short ones merged with a
 neighbour (lines are at most 20 s and at least 2 s unless a short phrase stands alone between long
 pauses; the median is 4–6 s on talks). Start and end times come from the first and last word, so
 clicking a line starts right where it was said.
+
+**Glossary.** A `"glossary"` in `config.json`, a string of names and terms such as
+`"Ada Lovelace, Kestrel, R&D"`, is given to Qwen3-ASR as context so that it spells them your way.
+A chunk whose text only recites the glossary is recognized again without it. There is no field for
+it in the web UI yet, and Parakeet doesn't use it.
 
 **Review and timing.** New desktop transcripts store coverage diagnostics and alignment fallback
 intervals in `audiocool-desktop.json`. The web UI flags long untranscribed intervals with audible
@@ -199,9 +205,12 @@ listen, not proof that speech was missed. Short omissions and recognition errors
 these checks. If forced alignment fails, approximate word timing is explicitly flagged.
 Word offsets (`w`, milliseconds relative to the line start) survive saving, syncing and backup
 export/import. Editing a line removes its old word offsets because they no longer match its text.
-Word ends (`we`) preserve pauses between words. The engine uses a sensitive VAD threshold of 0.1
-and stores the actual detector version/settings with each result. This improves recall on the
-tested distant-microphone speech, but severely muffled speech can still be skipped. Review warnings
+Word ends (`we`) preserve pauses between words. Speech detection is set for
+accuracy, not speed: a threshold of 0.02 (0.01 to leave speech), two seconds of silence before a
+stretch ends and half a second of padding, with the detector's version and settings stored with
+each result. On twelve AMI meetings recorded by a single distant microphone, these settings and
+the longer chunks gave Qwen3-ASR a word error of 19.35% against 20.03% with the earlier ones.
+Severely muffled speech can still be skipped. Review warnings
 cover audible gaps of at least 15 seconds; they are not a check of every recognized word. A job
 that finds no speech at all leaves a transcript the recording already has (the phone's, or an
 earlier one made here) in place, and the job list says so.

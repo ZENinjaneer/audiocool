@@ -44,7 +44,11 @@ def test_actual_detector_settings_are_reported(monkeypatch):
     engine = StubEngine()
     engine.vad_threshold = 0.17
     result = engine.transcribe_array(np.zeros(SR, np.float32))
-    assert seen == {"threshold": 0.17, "max_speech_s": 30.0}
+    assert seen == {"threshold": 0.17, "neg_threshold": engine.vad_exit_threshold,
+                    "min_silence_ms": engine.vad_min_silence_ms, "pad_ms": engine.vad_pad_ms}
+    assert result.quality["detector"]["exitThreshold"] == engine.vad_exit_threshold
+    assert result.quality["detector"]["minSilenceMs"] == engine.vad_min_silence_ms
+    assert result.quality["detector"]["cut"] == "quietest"
     assert result.quality["detector"]["threshold"] == 0.17
     assert result.quality["detector"]["state"] == "chronological"
 
@@ -146,3 +150,27 @@ def test_word_end_offsets_preserve_silence_between_words():
     segments = build_segments([Word("Hello", 0, .2), Word("there.", .8, 1)])
     assert segments[0]["w"] == [0, 800]
     assert segments[0]["we"] == [200, 1000]
+
+
+def test_a_recited_glossary_is_not_taken_for_speech(monkeypatch):
+    """With a glossary as context, Qwen3-ASR can write the glossary out for a chunk it cannot
+    make out; such a chunk is recognised again without the glossary."""
+    from audiocool_desktop.engines.qwen3 import echoes_context
+
+    glossary = "Ada Lovelace, ZEPHYR, ACME, R&D, Kestrel"
+    assert echoes_context("Yeah. Ada Lovelace, ZEPHYR, ACME, R&D, Kestrel. Right.", glossary)
+    assert echoes_context("zephyr acme r d", glossary)
+    assert not echoes_context("Ada Lovelace said ZEPHYR needs ACME money.", glossary)
+    assert not echoes_context("We met Kestrel and then ZEPHYR.", glossary)
+    assert not echoes_context("anything", None) and not echoes_context("ZEPHYR", "ZEPHYR")
+
+    engine = Qwen3Engine("test", "Test", "cpu", context=glossary)
+    seen = []
+
+    def generate(audios, context):
+        seen.append((len(audios), context))
+        return ["Ada Lovelace, ZEPHYR, ACME.", "ZEPHYR is funded."][:len(audios)] if context else ["Okay."] * len(audios)
+
+    monkeypatch.setattr(engine, "_generate", generate)
+    assert engine._transcribe_batch([np.zeros(SR, np.float32)] * 2) == ["Okay.", "ZEPHYR is funded."]
+    assert seen == [(2, glossary), (1, "")]
