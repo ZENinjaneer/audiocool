@@ -190,7 +190,8 @@
     const h = location.hash.replace(/^#\/?/, '');
     const [path, query] = h.split('?');
     const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
-    return { name: parts[0] || 'library', args: parts.slice(1), params: new URLSearchParams(query || '') };
+    // The page the app opens on is Record (record.js); the library is #/library.
+    return { name: parts[0] || 'record', args: parts.slice(1), params: new URLSearchParams(query || '') };
   }
 
   async function route() {
@@ -210,7 +211,7 @@
       const res = await fn(view, r);
       if (page === mine && res) Object.assign(page, res); else if (res && res.cleanup) res.cleanup();
     } catch (e) {
-      if (page === mine) view.innerHTML = out(html`<div class="card card-pad empty">${icon('alert')}<h2>Something went wrong</h2><p>${e.message}</p><a class="btn" href="#/">Back to the library</a></div>`);
+      if (page === mine) view.innerHTML = out(html`<div class="card card-pad empty">${icon('alert')}<h2>Something went wrong</h2><p>${e.message}</p><a class="btn" href="#/library">Back to the library</a></div>`);
     }
   }
   window.addEventListener('hashchange', route);
@@ -245,6 +246,8 @@
   // Library
 
   function statusBadge(s) {
+    // A recording is streaming into it right now (the Record page, or another recorder).
+    if (s.streams && s.streams.length) return html`<span class="badge rec run"><span class="dot"></span>Recording</span>`;
     const running = s.activeJobs.find((j) => j.status === 'running');
     if (running) {
       const pct = Math.round(running.progress * 100);
@@ -261,6 +264,7 @@
     if (s.lastError && !desktop.length) return html`<span class="badge err" title="${s.lastError}">${icon('alert')}Failed</span>`;
     if (!recs.some((r) => r.hasAudio)) return html`<span class="badge warn">Waiting for audio</span>`;
     if (desktop.length) return html`<span class="badge ok">${desktop.length} of ${recs.length} transcribed</span>`;
+    if (recs.some((r) => r.transcriptSource === 'live')) return html`<span class="badge">Live text only</span>`;
     if (recs.some((r) => r.transcriptSource === 'phone')) return html`<span class="badge">Phone transcript</span>`;
     return html`<span class="badge">Not transcribed</span>`;
   }
@@ -310,9 +314,9 @@
         body = html`<div class="card empty">
           <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
           <h2>No sessions yet</h2>
-          <p>Pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
+          <p>Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
              Sessions are kept in <span class="mono">${data.library}</span>.</p>
-          <div class="row" style="justify-content:center"><a class="btn primary" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
+          <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a><a class="btn" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
         </div>`;
       } else {
         let group = null;
@@ -328,6 +332,7 @@
         <div class="page-head">
           <div><h1>Library</h1><div class="sub">${plural(list.length, 'session')}${list.length ? html` · ${fmtDuration(total)} of audio` : ''}</div></div>
           <div class="spacer"></div>
+          <a class="btn primary" href="#/">${icon('mic')}Record</a>
           <a class="btn" href="#/import">${icon('upload')}Import</a>
           <a class="btn" href="#/pair">${icon('phone')}Pair phone</a>
         </div>
@@ -397,7 +402,7 @@
       data = await api(`/sessions/${encodeURIComponent(sid)}`);
     } catch (e) {
       el.innerHTML = out(html`<div class="card empty">${icon('alert')}<h2>Session not found</h2>
-        <p>It may have been deleted, or the library folder changed (${e.message}).</p><a class="btn" href="#/">Back to the library</a></div>`);
+        <p>It may have been deleted, or the library folder changed (${e.message}).</p><a class="btn" href="#/library">Back to the library</a></div>`);
       return null;
     }
     if (!INFO) await loadInfo();
@@ -429,7 +434,7 @@
       const defaultModel = INFO ? INFO.defaultModel : '';
       const anyDesktop = data.summary.recordings.some((x) => x.transcriptSource === 'desktop');
       el.innerHTML = out(html`
-        <a class="back" href="#/">${icon('left')}Library</a>
+        <a class="back" href="#/library">${icon('left')}Library</a>
         <div class="session-head">
           <h1 class="title-edit" id="title" contenteditable="true" spellcheck="false" title="Click to rename">${sess.title || 'Untitled'}</h1>
           <div class="session-sub">
@@ -543,7 +548,7 @@
       $('#delete', el).addEventListener('click', async () => {
         closeMenus();
         if (!confirm(`Delete “${s().title}” and its audio from the library?\n\n${data.folder}\n\nThis can't be undone (the phone keeps its copy).`)) return;
-        try { await api(`/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }); toast('Session deleted'); location.hash = '#/'; } catch (e) { toast(e.message, 'err'); }
+        try { await api(`/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }); toast('Session deleted'); location.hash = '#/library'; } catch (e) { toast(e.message, 'err'); }
       });
       $('#follow', el).addEventListener('change', (e) => { follow = e.target.checked; if (follow) scrollToActive(true); });
       const tr = $('#transcript', el);
@@ -731,7 +736,10 @@
       const lines = segs();
       activeLine = -1;
       if (!info) { box.innerHTML = '<div class="transcript-empty">This session has no recordings.</div>'; label.innerHTML = ''; return; }
-      if (info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited') {
+      if (info.transcriptSource === 'live') {
+        // Text made while the recording streamed in: a preview until the job's transcript replaces it.
+        label.innerHTML = out(html`<span class="badge accent">${icon('mic')}${info.modelName}</span><span>a preview until it is transcribed</span>`);
+      } else if (info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited') {
         label.innerHTML = out(html`<span class="badge ${info.transcriptSource === 'desktop' ? 'ok' : ''}">${icon('chip')}${info.modelName}</span>${info.transcribedAt ? html`<span>${ago(info.transcribedAt)}${info.device ? ` · ${info.device === 'cuda' ? 'GPU' : 'CPU'}` : ''}</span>` : ''}${info.edited ? html`<span>· edited</span>` : ''}`);
       } else if (info.transcriptSource === 'phone') {
         label.innerHTML = out(html`<span class="badge">${icon('phone')}Phone transcript</span>`);
@@ -864,6 +872,16 @@
       const recNum = (id) => s().recordings.findIndex((x) => x.id === id) + 1;
       const nRecs = s().recordings.length;
       const modelName = (id) => (INFO && INFO.models.find((m) => m.id === id)?.name) || id;
+      const streaming = data.summary.streams || [];
+      if (streaming.length) {
+        // A recording is streaming into this session now; its live text shows below as it is saved.
+        const st = streaming[0];
+        box.innerHTML = out(html`<div class="card job-banner">
+          <div class="grow"><span class="badge rec run"><span class="dot"></span>Recording</span>
+            <strong> ${nRecs > 1 ? `recording ${recNum(st.recordingId)} of ${nRecs}` : 'in progress'}</strong>
+            <span class="muted"> · ${fmtTime(st.durationMs)} so far${st.source ? ` · ${st.source}` : ''} · it is transcribed in full when it ends</span></div></div>`);
+        return;
+      }
       if (active.length) {
         const run = active.find((j) => j.status === 'running');
         const j = run || active[0];
@@ -972,7 +990,7 @@
     lastSig = signature(data);
     render();
     applyParams(r.params);
-    const stopPoll = poll(() => refresh(), () => (data.jobs.some((j) => j.status === 'queued' || j.status === 'running') ? 1000 : 4000));
+    const stopPoll = poll(() => refresh(), () => (data.jobs.some((j) => j.status === 'queued' || j.status === 'running') || (data.summary.streams || []).length ? 1000 : 4000));
 
     return {
       update: (r2) => applyParams(r2.params),
@@ -1044,7 +1062,7 @@
     if (res.updated) parts.push(`${res.updated} updated`);
     if (res.unchanged) parts.push(`${res.unchanged} already up to date`);
     return html`<div class="result ${res.errors && res.errors.length && !parts.length ? 'err' : 'ok'}">
-      <strong>${parts.join(', ') || 'Nothing imported'}</strong>${parts.length ? html` · <a href="#/">open the library</a>` : ''}
+      <strong>${parts.join(', ') || 'Nothing imported'}</strong>${parts.length ? html` · <a href="#/library">open the library</a>` : ''}
       ${(res.errors || []).map((e) => html`<div class="small" style="color:var(--err)">${e}</div>`)}</div>`;
   }
 
@@ -1208,6 +1226,8 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
             <input class="input" id="name" value="${s.name}" maxlength="60"></label>
           <label class="field">Default model<span class="hint">Used when the phone or the Transcribe button doesn't pick one.</span>
             <select class="select" id="model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
+          <label class="field">Live text while recording<span class="hint">The words that show as a recording is made. The default model writes them unless another is picked here${info.cuda ? '' : '; without a GPU, it is the model made for the CPU whatever is picked'}. Whichever it is, the recording is transcribed again with the default model when it stops.</span>
+            <select class="select" id="live-model"><option value="">The default model</option>${info.models.filter((m) => (s.liveModels || []).includes(m.id)).map((m) => html`<option value="${m.id}" ${m.id === s.liveModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
           <label class="field">Library folder<span class="hint">Sessions are stored here in the phone's backup layout. You can point this at the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}</span>
             <input class="input wide mono" id="library" value="${s.library}" spellcheck="false"></label>
           <div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="saved"></span></div>
@@ -1251,17 +1271,17 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (st.state === 'downloading' || st.running) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
-    let saved = { name: s.name, defaultModel: s.defaultModel, library: s.library };
+    let saved = { name: s.name, defaultModel: s.defaultModel, library: s.library, liveModel: s.liveModel || '' };
     $('#form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       // Send only what changed: saving the library folder also rescans it (and makes a
       // --library folder given for this run the saved one).
-      const now = { name: $('#name', el).value.trim(), defaultModel: $('#model', el).value, library: $('#library', el).value.trim() };
+      const now = { name: $('#name', el).value.trim(), defaultModel: $('#model', el).value, library: $('#library', el).value.trim(), liveModel: $('#live-model', el).value };
       const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k]));
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }
       try {
         const res = await api('/settings', { method: 'PUT', json: changes });
-        saved = { name: res.name, defaultModel: res.defaultModel, library: res.library };
+        saved = { name: res.name, defaultModel: res.defaultModel, library: res.library, liveModel: res.liveModel || '' };
         await loadInfo();
         $('#saved', el).textContent = 'Saved';
         toast('Settings saved');
@@ -1270,8 +1290,11 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
   };
 
   routes.notfound = async (el) => {
-    el.innerHTML = out(html`<div class="card empty"><h2>Page not found</h2><p><a href="#/">Back to the library</a></p></div>`);
+    el.innerHTML = out(html`<div class="card empty"><h2>Page not found</h2><p><a href="#/library">Back to the library</a></p></div>`);
   };
 
-  route();
+  // Pages kept in files of their own (record.js) use these and add themselves to `routes`; the
+  // first page is shown once every script has run.
+  window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO };
+  window.addEventListener('DOMContentLoaded', route);
 })();

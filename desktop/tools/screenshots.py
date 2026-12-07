@@ -51,7 +51,7 @@ def main() -> int:
         ("import", "#/import", ".drop"),
         ("settings", "#/settings", ".model-row"),
     ]
-    busy = [("library", "#/", ".session-card"), ("jobs", "#/jobs", ".job")]
+    busy = [("library", "#/library", ".session-card"), ("jobs", "#/jobs", ".job")]
     errors: list[str] = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])

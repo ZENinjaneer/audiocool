@@ -7,6 +7,7 @@
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/record.css">
   <script>
     // Apply the saved theme before first paint to avoid a flash.
     try { const t = localStorage.getItem('ac-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
@@ -15,14 +16,15 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="#/" aria-label="AudioCool Desktop library">
+      <a class="brand" href="#/" aria-label="AudioCool Desktop">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="9" fill="var(--accent)"/><g fill="#fff"><rect x="7" y="13" width="3" height="6" rx="1.5"/><rect x="12" y="9" width="3" height="14" rx="1.5"/><rect x="17" y="6" width="3" height="20" rx="1.5"/><rect x="22" y="11" width="3" height="10" rx="1.5"/></g></svg>
         </span>
         <span class="brand-name">AudioCool <span class="brand-sub">Desktop</span></span>
       </a>
       <nav class="nav" aria-label="Main">
-        <a href="#/" data-nav="library">Library</a>
+        <a href="#/" data-nav="record">Record <span class="nav-rec" id="rec-badge" hidden></span></a>
+        <a href="#/library" data-nav="library">Library</a>
         <a href="#/jobs" data-nav="jobs">Jobs <span class="nav-badge" id="jobs-badge" hidden></span></a>
         <a href="#/import" data-nav="import">Import</a>
         <a href="#/pair" data-nav="pair">Pair</a>
@@ -40,5 +42,6 @@
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
   <audio id="audio" preload="metadata"></audio>
   <script src="/static/app.js"></script>
+  <script src="/static/record.js"></script>
 </body>
 </html>
