@@ -126,6 +126,16 @@
     return () => { stopped = true; clearTimeout(timer); };
   }
 
+  /** What to know about a model's transcripts (the model's "limitations"), as a notice; nothing
+   * for a model that has none. Shown where a model is chosen and above the transcripts it made. */
+  function limitsNotice(name, limits, cls = '') {
+    if (!Array.isArray(limits) || !limits.length) return '';
+    return html`<aside class="transcript-quality limits ${cls}" aria-label="Limitations">
+      <strong>Limitations of ${name}</strong><ul>${limits.map((x) => html`<li>${x}</li>`)}</ul></aside>`;
+  }
+  /** A colour for each speaker, by where the voice comes among the session's (as "Speaker 2" is numbered). */
+  const SPEAKER_HUES = [228, 18, 150, 285, 190, 42, 330, 95];
+
   function closeMenus(except) {
     $$('.menu-pop').forEach((m) => { if (m !== except) m.hidden = true; });
   }
@@ -455,6 +465,7 @@
           </div>
           </div>
         </div>
+        <div id="model-note"></div>
         <div id="banner"></div>
         ${recs.length > 1 ? html`<div class="rec-tabs" role="tablist">${recs.map((x, i) => html`<button class="rec-tab ${i === recIdx ? 'active' : ''}" data-rec="${i}" role="tab">Recording ${i + 1} · ${fmtTime(data.summary.recordings[i].durationMs)}</button>`)}</div>` : ''}
         ${recs.length ? html`<div class="card player" id="player"></div>` : ''}
@@ -495,6 +506,13 @@
           toast('Renamed');
         } catch (e) { title.textContent = before; toast(e.message, 'err'); }
       });
+      // Picking a model that has limitations says what they are, before it is used.
+      const picker = $('#model', el);
+      const showLimits = () => {
+        const m = (INFO ? INFO.models : []).find((x) => x.id === picker.value);
+        $('#model-note', el).innerHTML = out(m ? limitsNotice(m.name, m.limitations, 'model-note') : '');
+      };
+      if (picker) { picker.addEventListener('change', showLimits); showLimits(); }
       const tb = $('#transcribe', el);
       if (tb) tb.addEventListener('click', async () => {
         if (data.summary.recordings.some((x) => x.edited) && !confirm('Transcribing again replaces the transcript, including the lines you corrected. Continue?')) return;
@@ -720,7 +738,15 @@
       } else {
         label.innerHTML = '';
       }
-      const notice = qualityNotice(info.quality);
+      const notice = [limitsNotice(info.modelName, data.limitations && data.limitations[info.id]), qualityNotice(info.quality)];
+      // Who spoke each line, where the recording has speaker turns: the voice's name, or "Speaker 2".
+      const voices = (data.speakers && data.speakers[info.id]) || [];
+      const names = data.voiceNames || {};
+      const order = Object.keys(names).map(Number).sort((a, b) => a - b);
+      const who = (i) => {
+        const name = voices[i] == null ? null : names[voices[i]];
+        return name ? html`<span class="who" style="--hue:${SPEAKER_HUES[order.indexOf(voices[i]) % SPEAKER_HUES.length]}">${name}</span>` : '';
+      };
       box.onclick = (e) => {
         if (editing) return;
         const jump = e.target.closest('.quality-jump');
@@ -742,7 +768,7 @@
       }
       box.innerHTML = out([notice, lines.map((seg, i) => html`<div class="line" data-i="${i}">
         <span class="chip">${fmtTime(seg.s)}</span>
-        <span class="line-text">${seg.t}</span><button class="icon-btn edit-btn" title="Edit this line" aria-label="Edit line">${icon('edit')}</button></div>`)]);
+        <span>${who(i)}<span class="line-text">${seg.t}</span></span><button class="icon-btn edit-btn" title="Edit this line" aria-label="Edit line">${icon('edit')}</button></div>`)]);
       box.ondblclick = (e) => {
         const line = e.target.closest('.line');
         if (line && e.target.closest('.line-text') && !editing) startEdit(line, Number(line.dataset.i));
@@ -1190,7 +1216,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
           <h2>Speech models</h2>
           <p class="muted small">${info.cuda ? html`GPU: <strong>${info.gpu}</strong> (CUDA)` : 'No CUDA GPU found: models run on the CPU.'}</p>
           ${info.models.map((m) => html`<div class="model-row">
-            <div><strong>${m.name}</strong>${m.default ? html` <span class="badge accent">default</span>` : ''}<div class="muted small">${m.description}</div></div>
+            <div><strong>${m.name}</strong>${m.default ? html` <span class="badge accent">default</span>` : ''}<div class="muted small">${m.description}</div>${m.limitations && m.limitations.length ? html`<ul class="limits muted small">${m.limitations.map((x) => html`<li>${x}</li>`)}</ul>` : ''}</div>
             <div class="row small">${m.loaded ? html`<span class="badge ok">loaded</span>` : ''}<span class="badge">${icon('chip')}${m.device === 'cuda' ? 'GPU' : 'CPU'}</span>${m.status ? html`<span class="badge ${m.status === 'ready' ? '' : 'warn'}">${m.status === 'ready' ? 'downloaded' : m.status}</span>` : ''}</div>
           </div>`)}
         </section>

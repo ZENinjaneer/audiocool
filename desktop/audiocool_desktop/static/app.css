@@ -401,6 +401,10 @@ mark { background: var(--mark); color: var(--mark-text); border-radius: 3px; pad
 .transcript-quality summary { margin-top: 10px; cursor: pointer; }
 .transcript-quality ul { padding-left: 20px; max-height: 240px; overflow-y: auto; }
 .transcript-quality li { margin: 6px 0; }
+.transcript-quality.limits ul { max-height: none; margin: 6px 0 0; }
+.transcript-quality.limits li { margin: 3px 0; }
+.transcript-quality.model-note { margin: 0 0 14px; }
+.who { font-weight: 650; margin-right: 7px; white-space: nowrap; color: color-mix(in srgb, hsl(var(--hue, 228) 75% 46%) 72%, var(--text)); }
 .quality-jump { color: var(--accent-text); background: transparent; border: 0; padding: 2px; text-decoration: underline; cursor: pointer; font: inherit; }
 .transcript-empty svg { width: 40px; height: 40px; stroke: var(--muted); fill: none; stroke-width: 1.6; margin-bottom: 6px; }
 .toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--text-2); font-size: 13px; user-select: none; }
@@ -458,6 +462,8 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
 .settings { max-width: 760px; display: flex; flex-direction: column; gap: 18px; }
 .model-row { display: grid; grid-template-columns: 1fr auto; gap: 8px 14px; padding: 12px 0; border-top: 1px solid var(--border); }
 .model-row:first-of-type { border-top: 0; }
+.model-row .limits { margin: 6px 0 0; padding-left: 18px; }
+.model-row .limits li { margin: 2px 0; }
 
 /* ---- toasts ----------------------------------------------------------------------------- */
 

@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from .base import Cancelled, Engine, Result, is_gpu_failure  # noqa: F401  (re-exported)
@@ -26,13 +27,42 @@ class ModelSpec:
     device: str
     factory: Callable[[str], Engine]
     repos: tuple[str, ...] = field(default_factory=tuple)
+    #: What to know before relying on this model's transcripts, where there is something to say:
+    #: shown where the model is chosen and kept with every transcript it makes.
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+    #: True for a model that can't run on the CPU: a GPU failure then ends the job, with its reason.
+    gpu_only: bool = False
 
 
-def default_specs(language: str | None = "English", glossary: Callable[[], str | None] | None = None) -> list[ModelSpec]:
-    """``glossary`` returns the user's names and terms (Settings); read when an engine is created."""
+def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> ModelSpec:
+    """The optional speaker-by-speaker engine, run by ``python`` (its own environment's)."""
+    from . import pandemonium
+
+    return ModelSpec(
+        id=pandemonium.MODEL_ID,
+        name=pandemonium.MODEL_NAME,
+        description=pandemonium.DESCRIPTION,
+        device="cuda",
+        factory=lambda dev: pandemonium.PandemoniumEngine(python, worker or pandemonium.WORKER),
+        limitations=pandemonium.LIMITATIONS,
+        gpu_only=True,
+    )
+
+
+def default_specs(language: str | None = "English", glossary: Callable[[], str | None] | None = None,
+                  pandemonium_python: str | None = None) -> list[ModelSpec]:
+    """``glossary`` returns the user's names and terms (Settings); read when an engine is created.
+    ``pandemonium_python`` is the Python of the environment that runs Pandemonium ("pandemoniumPython"
+    in config.json): that engine is on offer only when it is set and the file is there."""
     from .parakeet import ParakeetEngine
     from .qwen3 import Qwen3Engine
 
+    optional = []
+    if pandemonium_python:
+        if Path(pandemonium_python).is_file():
+            optional.append(pandemonium_spec(pandemonium_python))
+        else:
+            log.warning("pandemoniumPython is set to %s, which isn't there: Pandemonium is not on offer", pandemonium_python)
     parakeet = "nvidia/parakeet-tdt-0.6b-v3"
     return [
         ModelSpec(
@@ -60,7 +90,7 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
             factory=lambda dev: ParakeetEngine("parakeet-tdt-0.6b-v3-cpu", "Parakeet TDT 0.6B v3 (CPU)", "cpu", repo=parakeet),
             repos=(parakeet,),
         ),
-    ]
+    ] + optional
 
 
 class Registry:
@@ -95,6 +125,8 @@ class Registry:
         return self._gpu_name if self.cuda_available else None
 
     def device_for(self, spec: ModelSpec) -> str:
+        if spec.gpu_only:
+            return "cuda"  # it runs on a GPU or not at all, whatever this process can see
         return "cuda" if spec.device == "cuda" and self.cuda_available else "cpu"
 
     # -- catalogue --------------------------------------------------------------------------
@@ -130,6 +162,7 @@ class Registry:
                 "default": mid == default,
                 "device": self.device_for(spec),
                 "loaded": loaded is not None and loaded.id == mid and loaded.loaded,
+                "limitations": list(spec.limitations),
             })
         return out
 

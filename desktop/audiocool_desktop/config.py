@@ -141,6 +141,13 @@ class Config:
         return value.strip() if isinstance(value, str) and value.strip() else None
 
     @property
+    def pandemonium_python(self) -> str | None:
+        """The Python of the environment that runs the optional Pandemonium engine: "pandemoniumPython"
+        in config.json, or ``$AUDIOCOOL_PANDEMONIUM_PYTHON`` for one run. Unset, the engine isn't on offer."""
+        value = os.environ.get("AUDIOCOOL_PANDEMONIUM_PYTHON") or self._data.get("pandemoniumPython")
+        return os.path.expanduser(value.strip()) if isinstance(value, str) and value.strip() else None
+
+    @property
     def default_model(self) -> str | None:
         value = self._data.get("defaultModel")
         return value if isinstance(value, str) and value else None

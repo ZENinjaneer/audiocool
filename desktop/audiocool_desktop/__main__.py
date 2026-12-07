@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     from .server import create_app
 
     config = Config(Path(args.home).expanduser() if args.home else None, library=args.library)
-    registry = Registry(default_specs(glossary=lambda: config.glossary))
+    registry = Registry(default_specs(glossary=lambda: config.glossary, pandemonium_python=config.pandemonium_python))
     app = App(config, registry)
     default = registry.get(registry.default_id)
     if not args.no_prefetch and default is not None:

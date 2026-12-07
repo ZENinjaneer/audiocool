@@ -36,6 +36,11 @@ class Result:
     speech_s: float = 0.0
     chunks: int = 0
     quality: dict = field(default_factory=dict)
+    #: From an engine that tells speakers apart: who spoke each segment, as one number a segment
+    #: (0, 1, 2... in the order the voices are first heard). None from the others.
+    line_voices: list[int] | None = None
+    #: What else the engine wants kept with the transcript about its run (versions, GPU memory).
+    engine_info: dict = field(default_factory=dict)
 
 
 QUALITY_INTERVAL_LIMIT = 100

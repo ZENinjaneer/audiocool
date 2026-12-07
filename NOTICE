@@ -5,3 +5,21 @@ https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-li
 The app bundles the Silero VAD model (MIT, https://github.com/snakers4/silero-vad) and the GTCRN
 speech enhancement model (MIT, https://github.com/Xiaobin-Rong/gtcrn), and is built with
 sherpa-onnx (Apache-2.0, https://github.com/k2-fsa/sherpa-onnx).
+
+AudioCool Desktop's optional Pandemonium engine (desktop/README.md, "Speaker by speaker") uses two
+models, which desktop/tools/setup_pandemonium.sh downloads when you set the engine up. They are
+not part of this repository, and using them means taking on their licences:
+
+- Pandemonium, by BUT Speech@FIT, Brno University of Technology
+  (https://huggingface.co/BUT-FIT/Pandemonium). Its model card states the licence as CC-BY-4.0
+  (https://creativecommons.org/licenses/by/4.0/) and says: "Pandemonium is a fine-tuned
+  derivative of Parakeet-TDT-0.6b-v3 (CC-BY-4.0, NVIDIA)". It asks those who use the model to
+  cite its paper, "Pandemonium: Longform Target-Speaker Speech Recognition with Cross-Speaker
+  Interactions" (submitted to ICASSP 2027).
+- Nemotron 3 Diarization, by NVIDIA Corporation (https://huggingface.co/nvidia/Nemotron-3-Diarization).
+  Its model card states: "Use of this model is governed by the OpenMDW License Agreement,
+  version 1.1" (https://openmdw.ai/license/1-1/).
+
+The same script fetches the code that runs them: Pandemonium's inference code
+(Apache-2.0, https://github.com/BUTSpeechFIT/Pandemonium) and NVIDIA NeMo
+(Apache-2.0, https://github.com/NVIDIA/NeMo).

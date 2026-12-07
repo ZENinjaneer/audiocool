@@ -16,6 +16,10 @@ elsewhere come in too: any audio or video file can be imported as a session.
 - **Transcription** with Qwen3-ASR 1.7B and forced word alignment,
   NVIDIA Parakeet TDT 0.6B v3 (fast) or Parakeet on the CPU; sentence-level lines with accurate
   start and end times.
+- **Meetings speaker by speaker** (optional; see [Speaker by speaker](#speaker-by-speaker-optional)):
+  BUT's Pandemonium with NVIDIA's Nemotron 3 Diarization transcribes each speaker separately, so
+  words said while someone else is talking are kept and every line says who spoke. It has
+  limitations of its own, which are shown wherever it is used, and runs in its own Python environment.
 - **Summaries for the phone** (optional; Settings › Summaries for the phone): Google's Gemma 4
   26B, run by llama.cpp on the GPU, writes the phone's chapter and session summaries and answers
   its questions whenever the phone can reach this computer. The 14.6 GB download (llama.cpp's
@@ -65,6 +69,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | Job queue | `~/.config/audiocool-desktop/jobs.db` (SQLite) |
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
+| The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
 another for testing).
@@ -115,7 +120,8 @@ The web UI only opens on the PC itself; other devices get only the token-protect
 ```
 
 `audiocool-desktop.json` holds what the desktop owns: transcripts made on the desktop (per
-recording, with the model that made them, the audio length and timings), corrections made in
+recording, with the model that made them, the audio length and timings and, from the optional
+Pandemonium model, who spoke each line and the model's limitations), corrections made in
 the web UI, a title changed in the web UI, cached audio lengths and, for a session made from an
 imported audio or video file, where its audio came from (`import`, below). The phone never writes it,
 so when the phone sends a session again (or overwrites `session.json` in a shared folder), the
@@ -177,8 +183,9 @@ with native word timing. A completed job does not guarantee complete or accurate
 | `qwen3-asr-1.7b` (default) | [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) + [Qwen3-ForcedAligner 0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf) | Punctuated text and forced word alignment | GPU (bf16), else CPU |
 | `parakeet-tdt-0.6b-v3` | [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Fast recognition and native word timing | GPU (bf16), else CPU |
 | `parakeet-tdt-0.6b-v3-cpu` | the same Parakeet | Keeps the GPU free; the default when there's no GPU | CPU (fp32) |
+| `pandemonium` (optional) | [Pandemonium](https://huggingface.co/BUT-FIT/Pandemonium) + [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) | Meetings: each speaker transcribed separately, with speaker labels; lowercase text without punctuation. Only there once [set up](#speaker-by-speaker-optional) | GPU only (bf16), in its own environment |
 
-All three run through Hugging Face Transformers 5.18 (no NeMo, no system ffmpeg). Qwen3-ASR
+The first three run through Hugging Face Transformers 5.18 (no NeMo, no system ffmpeg). Qwen3-ASR
 writes punctuated, cased text but no times, so the Qwen3 forced aligner places every word (80 ms
 resolution); Parakeet's transducer gives token times itself.
 
@@ -260,6 +267,102 @@ the model, giving 583 lines. Peak GPU memory: 11.5 GB (Qwen3-ASR, batches of 24 
 real time (11 s clip in 9 s). Reproduce with `./run.sh benchmark --rows 0 1 2`
 (`pip install whisper-normalizer` adds the second WER column).
 
+### Speaker by speaker (optional)
+
+`pandemonium` is for meetings. An ordinary recognizer writes one stream of words, so where two
+people talk at once it loses most of what the second one says.
+[Pandemonium](https://huggingface.co/BUT-FIT/Pandemonium) (BUT Speech@FIT) is told who speaks when by
+[Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (NVIDIA) and
+transcribes every speaker separately, all of them in one pass over the whole recording. That keeps
+words said under another voice, and each line comes with its speaker. Qwen3-ASR stays the default.
+
+**Measured.** Word error on twelve AMI meetings recorded by one distant microphone (72,857 words),
+where every word of every speaker counts, those said while someone else was talking included:
+
+| | Word error |
+|---|---|
+| Qwen3-ASR 1.7B (the default) | 19.35 % |
+| Pandemonium + Nemotron 3 Diarization | 14.8 % |
+| the same, when a word given to the wrong speaker counts as an error | 17.3 % |
+
+The difference is in overlapped speech. Of the words said while someone else was talking,
+Pandemonium got 26.4 % wrong and Qwen3-ASR 44.6 %; of the words said alone, 10.8 % and 10.5 %. On
+a 54-minute meeting with five speakers, on an RTX A5000 in a shared machine, finding the speakers
+took 8 to 15 s and transcribing them 12 s. Starting the worker and loading the models, which
+happens for every recording, took another 24 to 36 s, so the job was done in one to one and a
+half minutes. GPU memory in use peaked at 12.3 GB (PyTorch counted 10.8 GB allocated).
+
+**Limitations.** This list is shown where the model is chosen, above every transcript it made and
+at the top of that transcript's Markdown and plain-text exports, and it is kept with the transcript:
+
+- The text is lowercase, with no punctuation.
+- Names and uncommon terms are less reliable than Qwen3-ASR's, and it takes no glossary. On one
+  test recording it wrote the glossary's terms 37 times, Qwen3-ASR 68 times (85 with the glossary).
+- At most eight speakers. One person can be split into two or two merged into one, and anyone it
+  misses is left out of the transcript.
+- Speaker labels are machine guesses, least reliable where people talk at once. Words spoken over
+  someone else, and short interjections such as "yeah", are also the words it gets wrong most.
+- English only.
+- Its measured accuracy (14.8% word error on AMI test meetings, against Qwen3-ASR's 19.35%) may
+  flatter it: it was trained on other AMI meetings, so recordings from elsewhere may score worse.
+- It is made for several people talking. One person speaking, as in a lecture, is transcribed
+  better by Qwen3-ASR or Parakeet.
+- It needs an NVIDIA GPU with about 12 GB free for an hour-long recording, more for a longer
+  one, and its own Python environment.
+
+The figures in it are from the evaluation above; the rest is from the two models' cards, which
+say more. The last stage of Pandemonium's training used the training meetings of AMI and
+NOTSOFAR-1 (the diarizer was trained on them too), and its publishers report 12 to 24 % (cpWER,
+with this diarizer) on four collections it wasn't trained on, against 16 and 18 % on the test
+meetings of those two. Its decoding sometimes drops letters inside a word, and on single
+speakers its publishers measured 9.9 % where Parakeet has 6.8 %. The diarizer got the number of
+speakers right in 14 of the 16 AMI test meetings, and may do worse on very long recordings, in
+noise and in reverberant rooms. Neither was tried here on a recording much longer than an hour.
+
+**Lines and speakers.** Each speaker's words are cut into lines by the rules above (a new line
+after a pause of 1.5 s, lines of at most 20 s), separately from the other speakers, so a line
+never mixes two people. The lines are listed in the order they start; where people talk at once
+their lines overlap in time, and one that starts while another is still going comes after it. The
+text is stored as the model writes it, less the hesitation sounds that are dropped for every
+model. A "word" that seems to last more than 2 s (two fragments the model joined) is taken to end
+2 s after it starts. Voices are numbered in the order they are first heard: "Speaker 1",
+"Speaker 2". They can't be named in the web UI yet, and nothing matches the speakers of one
+recording to those of another.
+
+`audiocool-desktop.json` keeps, with the transcript, a speaker turn for each line in the same
+order (`"speakers": [[400, 2640, 1000], ...]`: start, end and voice id) and the voices heard
+(`"voices": [{"id": 1000}, {"id": 1001}]`). Both are merged into `session.json` in the shapes the
+app uses for its own "who said what": `speakers` on the recording, in place of the phone's for
+that recording, and `voices` on the session, after the phone's own. Like the transcript they
+belong to the desktop: the phone sending the session again doesn't remove them, and they go when
+another model's transcript replaces this one. A name the phone sends for one of these voices is
+kept and shown. The desktop's voice ids start at 1000 and skip any id the session already uses,
+so they never meet the phone's, which count from 0.
+
+**Setting it up.** `run.sh` doesn't install it. Pandemonium needs NeMo at a development commit and
+PyTorch 2.14, which the desktop's own environment can't hold, so it gets an environment of its
+own and the desktop runs a worker there (`audiocool_desktop/engines/pandemonium_worker.py`) as a
+separate process for each recording:
+
+```sh
+cd desktop
+tools/setup_pandemonium.sh        # into desktop/.cache/pandemonium, or name another folder
+```
+
+That makes a Python 3.12 environment (6 GB, every package pinned in
+`tools/pandemonium-requirements.txt`), fetches Pandemonium's inference code at a fixed commit and
+downloads the two models (3 GB, fixed revisions) into the model cache; the worker checks their
+SHA-256 every time it loads them, and loads checkpoints as data only. It needs git, and uv or
+Python 3.12, on Linux with an NVIDIA driver recent enough for CUDA 13 (it was run with 595, and
+has not been tried under WSL). Then tell the desktop where that environment's Python is and
+start it again: add the line the script prints to `config.json`,
+`"pandemoniumPython": "/…/desktop/.cache/pandemonium/venv/bin/python"`, or set
+`$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run. The model is then in `/api/v1/ping`, in the model
+picker and in Settings. Without the setting, or when that file isn't there, it is not; and it is
+the default only if you make it so in Settings. If the GPU runs out of memory the job fails and
+says so: this model isn't retried on the CPU. Using the models means taking on their licences,
+CC-BY-4.0 and the OpenMDW License Agreement 1.1 (see [NOTICE](../NOTICE)).
+
 ## API (phone)
 
 Base URL `http://<PC address>:8765`. JSON in and out unless noted. Every `/api/v1` route needs
@@ -283,7 +386,8 @@ adapters, the one with the default route first.
  "summaries": {"id": "gemma-4-26b-a4b", "name": "Gemma 4 26B"}}
 ```
 
-`summaries` is `null` until the summary model is downloaded (Settings).
+`summaries` is `null` until the summary model is downloaded (Settings). `models` has a fourth
+entry, `pandemonium`, once that optional model is [set up](#speaker-by-speaker-optional).
 
 **`POST /api/v1/reply`** — body `{"prompt": "<text>", "maxTokens": 140}` → `{"text": "<the model's
 reply>", "model": "gemma-4-26b-a4b"}`. The phone's summary prompts, answered by Gemma 4 26B as a
@@ -309,7 +413,8 @@ Stores or updates the session and answers `{"needed": ["recording-1.m4a"]}`: the
 phone doesn't list (e.g. a recording still in progress) are never needed; names in `files` that
 the session doesn't reference are ignored. The phone's metadata (title, notes, recordings,
 `updatedAt`) replaces what the desktop had, except that transcripts made on the desktop are
-kept (the phone's transcript of such a recording is discarded), and a title edited on the desktop
+kept (the phone's transcript of such a recording is discarded; so are its speaker turns when the
+desktop's transcript has its own), and a title edited on the desktop
 is kept until the phone sends a different title than the one the edit replaced. Unknown fields are
 kept. A renamed file (`recording-1.aac` → `recording-1.m4a`) is simply needed; the old file keeps
 playing until the new one arrives and is then deleted. 400 for malformed sessions: `session.id`
@@ -358,6 +463,12 @@ for desktop transcripts and is whatever the phone sent for its own.
 Transcript segments are `{"s": <ms>, "e": <ms>, "t": "<text>"}`, from the start of the
 recording's file, 2–20 s long, punctuated and cased.
 
+A transcript by the optional `pandemonium` model differs: its segments are lowercase without
+punctuation, one speaker each, as short as one word, in the order they start, and those of people
+talking at once overlap in time. Its recording carries `"speakers": [[<start ms>, <end ms>, <voice id>], ...]`,
+one turn for each segment in the same order, and the session carries `"voices": [{"id": 1000}, ...]`
+after any voices the phone sent: the fields the app writes for its own "who said what".
+
 **`POST /api/v1/imports?name=<file name>`** — *an addition to the original contract.* Raw bytes
 of any audio or video file (any content type) →
 `201 {"id": "0f3a9c2e7b1d", "title": "Standup 30 Nov", "created": true, "jobs": [{"id": "5f2c9a0e1b7d", "recordingId": "4be0a1c93d77", "model": "qwen3-asr-1.7b", "status": "queued"}]}`:
@@ -390,6 +501,8 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `files` and the upload route also accept note photos (see the extension above).
 - Addition: `summaries` in `ping`, and `POST /api/v1/reply` (summaries for the phone).
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
+- Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
+  for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
 
@@ -411,15 +524,18 @@ build step, no CDN: it works offline.
   play), including photos of slides and the text read from them; transcript with timestamps,
   current line highlighted and followed during playback
   (scrolling by hand pauses following), the model that made it, and inline editing (double-click
-  a line or use the pencil; Enter saves, Esc cancels); the title is editable in place;
-  "Transcribe" with a model picker and live progress; export as Markdown, plain text or SRT.
+  a line or use the pencil; Enter saves, Esc cancels); the speaker beside each line when the
+  recording has speaker turns ("Speaker 1", or the voice's name), and the model's limitations
+  above a transcript by a model that has some; the title is editable in place;
+  "Transcribe" with a model picker (which shows a model's limitations when it is picked) and live
+  progress; export as Markdown, plain text or SRT, with the speakers and the limitations.
 - **Import**: audio and video files and phone backups, by drag and drop (several files at once,
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its
   file is in.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
   progress, cancel), **Settings** (computer name shown to the phone, default model, library
-  folder, model status).
+  folder, model status and limitations).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -448,7 +564,8 @@ engine (order, deduplication, persistence across a restart, errors, cancel, fall
 CPU after a CUDA error), AAC decoding of both containers (files made with PyAV), importing audio
 and video (what is copied, remuxed or encoded, channels, duplicates, both routes; every file is
 made in the test), the web UI's API
-(search, exports, edits, ranges, import, settings) and one end-to-end run of the phone's calls with
+(search, exports, edits, ranges, import, settings), the optional speaker-by-speaker model with a
+stand-in for its worker process, and one end-to-end run of the phone's calls with
 the real default model on a short real clip (JFK's "ask not what your country can do for you",
 public domain, `tests/data/jfk.m4a`).
 
@@ -459,6 +576,8 @@ public domain, `tests/data/jfk.m4a`).
   upload, transcribe, print the transcript), handy for trying the API.
 - `tools/screenshots.py`: screenshots of every page, light and dark (needs `pip install playwright`
   and `playwright install chromium`).
+- `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
+  ([Speaker by speaker](#speaker-by-speaker-optional)); `tools/pandemonium-requirements.txt` pins it.
 
 ## Code map
 
@@ -467,8 +586,8 @@ public domain, `tests/data/jfk.m4a`).
 | `audiocool_desktop/server.py` | HTTP routes (phone API, web UI API), auth, uploads, import |
 | `audiocool_desktop/library.py` | library folders, merging desktop data into sessions, imports |
 | `audiocool_desktop/jobs.py` | SQLite job queue and the worker thread |
-| `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
-| `audiocool_desktop/sessionfmt.py` | session.json validation, Markdown/SRT/TXT exports |
+| `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`; the optional `pandemonium.py` and the worker it runs in another environment, `pandemonium_worker.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
+| `audiocool_desktop/sessionfmt.py` | session.json validation, voices and speaker turns, Markdown/SRT/TXT exports |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |
 | `audiocool_desktop/media.py` | probing audio and video files and storing them as recordings (copy, remux or encode) |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
@@ -481,5 +600,6 @@ public domain, `tests/data/jfk.m4a`).
 - One transcription at a time; a long queue on the CPU takes a while.
 - Search scans the library in memory (fine for thousands of sessions, not millions).
 - The web UI has no login: it relies on being reachable only from this computer.
-- Speaker labels (diarization) aren't produced.
+- Speaker labels (diarization) come only from the optional Pandemonium model; the other models
+  don't tell speakers apart. Voices can't be named in the web UI yet.
 - Of an imported video only the audio is kept, and only its first audio track.

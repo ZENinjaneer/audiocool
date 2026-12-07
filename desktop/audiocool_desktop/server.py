@@ -516,11 +516,18 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
 
     def ui_detail(entry: Entry) -> dict:
         jobs = app.jobs.for_session(entry.id)
+        recs = entry.session.get("recordings", [])
         return {
             "session": entry.session,
             "summary": session_summary(app, entry, jobs),
             "jobs": jobs,
             "folder": str(entry.folder),
+            # Who spoke each transcript line (a voice id for each, or null), for the recordings
+            # that have speaker turns, and what each voice is called.
+            "speakers": {r["id"]: fmt.line_voices(r) for r in recs if r.get("transcript") and fmt.speaker_turns(r)},
+            "voiceNames": {str(voice): name for voice, name in fmt.voice_names(entry.session).items()},
+            # What to know about the model behind a transcript, as kept with it.
+            "limitations": entry.limitations(),
             # Photo notes whose file is here (they come with imported backups or the upload extension).
             "photos": {name: f"/ui/api/sessions/{quote(entry.id)}/photo/{quote(name)}"
                        for name in entry.photo_names() if (entry.folder / name).is_file()},
@@ -590,11 +597,11 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         entry = entry_or_404(sid)
         s = entry.session
         base = fmt.safe_filename(s.get("title", ""), entry.id)
-        names = entry.model_names()
+        names, limitations = entry.model_names(), entry.limitations()
         if ext == "md":
-            body, media, filename = fmt.session_markdown(s, True, names), "text/markdown", f"{base}.md"
+            body, media, filename = fmt.session_markdown(s, True, names, limitations), "text/markdown", f"{base}.md"
         elif ext == "txt":
-            body, media, filename = fmt.session_text(s, names), "text/plain", f"{base}.txt"
+            body, media, filename = fmt.session_text(s, names, limitations), "text/plain", f"{base}.txt"
         elif ext == "srt":
             recs = s.get("recordings", [])
             rec = entry.recording(recording) if recording else next((r for r in recs if r.get("transcript")), recs[0] if recs else None)
@@ -603,7 +610,7 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
             if not rec.get("transcript"):
                 raise BadInput("this recording has no transcript yet")
             n = fmt.recording_number(s, rec["id"])
-            body, media = fmt.recording_srt(rec), "application/x-subrip"
+            body, media = fmt.recording_srt(rec, fmt.line_speakers(s, rec)), "application/x-subrip"
             filename = f"{base}.srt" if len(recs) == 1 else f"{base} - recording {n}.srt"
         else:
             raise NotFound("export formats: md, txt, srt")

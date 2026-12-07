@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import re
 import time
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 from typing import Any, Iterable
 
@@ -316,13 +317,96 @@ def now_ms() -> int:
 
 
 # ---------------------------------------------------------------------------------------------
+# Who said what: the app's voices (on the session) and speaker turns (on a recording)
+
+#: The app reads a voice's id as an Int.
+VOICE_ID_MAX = 2_147_483_647
+
+
+def _whole(value: Any, maximum: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= maximum
+
+
+def voices(session: dict) -> list[dict]:
+    """The session's voices as the app reads them (SessionJson.kt): ``{"id": 3}``, with a
+    ``"name"`` once it has been given one. What the phone sends isn't checked on the way in, so
+    anything that isn't a voice is skipped here."""
+    out, seen = [], set()
+    raw = session.get("voices")
+    for v in raw if isinstance(raw, list) else []:
+        if isinstance(v, dict) and _whole(v.get("id"), VOICE_ID_MAX) and v["id"] not in seen:
+            seen.add(v["id"])
+            name = v.get("name")
+            out.append({"id": v["id"], "name": name.strip()} if isinstance(name, str) and name.strip() else {"id": v["id"]})
+    return out
+
+
+def voice_names(session: dict) -> dict[int, str]:
+    """What each voice is called: its name, or "Speaker 2" until it has one, numbered in the order
+    of the voices' ids, as the app does (Voices.name)."""
+    return {v["id"]: v.get("name") or f"Speaker {i + 1}" for i, v in enumerate(sorted(voices(session), key=lambda v: v["id"]))}
+
+
+def speaker_turns(rec: dict) -> list[tuple[int, int, int]]:
+    """A recording's speaker turns ``(start ms, end ms, voice id)`` in the order they are stored,
+    skipping anything that isn't one."""
+    raw = rec.get("speakers")
+    return [(t[0], t[1], t[2]) for t in (raw if isinstance(raw, list) else [])
+            if isinstance(t, (list, tuple)) and len(t) == 3 and _whole(t[0], MAX_MS) and _whole(t[1], MAX_MS) and _whole(t[2], VOICE_ID_MAX)]
+
+
+def line_voices(rec: dict) -> list[int | None]:
+    """The voice that spoke each line of a recording's transcript; None where no turn says.
+
+    A transcript the desktop made speaker by speaker has one turn for every line, in the same
+    order, and that turn's voice is the line's: two people talking at once have lines that
+    overlap in time, so the times alone couldn't tell them apart. Otherwise (the app's own turns,
+    which follow the audio and not the lines) a line goes to the voice that speaks for most of it,
+    the turn stored first winning a tie, as in the app (Voices.voiceAt).
+    """
+    lines = rec.get("transcript") or []
+    turns = speaker_turns(rec)
+    if not turns:
+        return [None] * len(lines)
+    if len(turns) == len(lines) and all(t[0] == seg["s"] and t[1] == seg["e"] for t, seg in zip(turns, lines)):
+        return [t[2] for t in turns]
+    # By start time, with the latest end so far, so that only the turns around a line are looked at.
+    order = sorted(range(len(turns)), key=lambda i: turns[i][0])
+    starts = [turns[i][0] for i in order]
+    reach, furthest = [], 0
+    for i in order:
+        furthest = max(furthest, turns[i][1])
+        reach.append(furthest)
+    out: list[int | None] = []
+    for seg in lines:
+        best, most, first = None, 0, len(turns)
+        for k in range(bisect_right(reach, seg["s"]), bisect_left(starts, seg["e"])):
+            i = order[k]
+            overlap = min(turns[i][1], seg["e"]) - max(turns[i][0], seg["s"])
+            if overlap > most or (overlap == most and most > 0 and i < first):
+                best, most, first = turns[i][2], overlap, i
+        out.append(best)
+    return out
+
+
+def line_speakers(session: dict, rec: dict) -> list[str | None]:
+    """Who spoke each line of the recording's transcript, by name; None where it isn't known."""
+    names = voice_names(session)
+    return [names.get(voice) if voice is not None else None for voice in line_voices(rec)]
+
+
+# ---------------------------------------------------------------------------------------------
 # Exports
 
 
-def _transcript_lines(session: dict) -> Iterable[tuple[dict, dict]]:
+def _transcript_lines(session: dict) -> Iterable[tuple[dict, dict, str | None]]:
+    """Every transcript line with its recording and, where the speaker changes, who is speaking
+    (when the recording has speaker turns), as the app's notes.md marks them."""
     for rec in session.get("recordings", []):
-        for seg in rec.get("transcript") or []:
-            yield rec, seg
+        last = None
+        for seg, who in zip(rec.get("transcript") or [], line_speakers(session, rec)):
+            yield rec, seg, who if who != last else None
+            last = who or last
 
 
 def _model_names_used(session: dict, model_names: dict[str, str] | None) -> list[str]:
@@ -331,11 +415,27 @@ def _model_names_used(session: dict, model_names: dict[str, str] | None) -> list
     return sorted({names[r["id"]] for r in session.get("recordings", []) if r.get("transcript") and names.get(r["id"])})
 
 
-def session_markdown(session: dict, include_transcript: bool = True, model_names: dict[str, str] | None = None) -> str:
+def _limitations_used(session: dict, model_names: dict[str, str] | None, limitations: dict[str, list[str]] | None) -> list[tuple[str, list[str]]]:
+    """The limitations kept with the transcripts that are present, each list once, with a heading
+    naming the model it is about."""
+    out: list[tuple[str, list[str]]] = []
+    for r in session.get("recordings", []):
+        lines = (limitations or {}).get(r.get("id"))
+        if r.get("transcript") and lines:
+            name = (model_names or {}).get(r["id"])
+            note = (f"Limitations of {name}" if name else "Limitations of this transcript", list(lines))
+            if note not in out:
+                out.append(note)
+    return out
+
+
+def session_markdown(session: dict, include_transcript: bool = True, model_names: dict[str, str] | None = None,
+                     limitations: dict[str, list[str]] | None = None) -> str:
     """notes.md, in the same layout the app writes (sessionMarkdown in Format.kt).
 
     ``model_names`` maps recording id -> name of the model that made its transcript; when given,
-    a line under the Transcript heading says which model it was.
+    a line under the Transcript heading says which model it was. ``limitations`` maps recording
+    id -> what to know about that model's transcripts; they are quoted above the first line.
     """
     out: list[str] = [f"# {session.get('title', '')}"]
     header = format_date(session.get("createdAt", 0))
@@ -362,12 +462,14 @@ def session_markdown(session: dict, include_transcript: bool = True, model_names
         names = _model_names_used(session, model_names)
         if names:
             out += [f"_Transcribed with {', '.join(names)}._", ""]
-        for rec, seg in _transcript_lines(session):
-            out.append(f"- [{time_label(session, rec['id'], seg['s'])}] {seg.get('t', '')}")
+        for heading, lines in _limitations_used(session, model_names, limitations):
+            out += [f"> **{heading}**"] + [f"> - {line}" for line in lines] + [""]
+        for rec, seg, who in _transcript_lines(session):
+            out.append(f"- [{time_label(session, rec['id'], seg['s'])}] {f'**{who}:** ' if who else ''}{seg.get('t', '')}")
     return "\n".join(out) + "\n"
 
 
-def session_text(session: dict, model_names: dict[str, str] | None = None) -> str:
+def session_text(session: dict, model_names: dict[str, str] | None = None, limitations: dict[str, list[str]] | None = None) -> str:
     """Plain-text export: header, notes and transcript with [time] labels."""
     out: list[str] = [session.get("title", ""), format_date(session.get("createdAt", 0))]
     recs = session.get("recordings", [])
@@ -388,8 +490,10 @@ def session_text(session: dict, model_names: dict[str, str] | None = None) -> st
         names = _model_names_used(session, model_names)
         if names:
             out += [f"(Transcribed with {', '.join(names)})", ""]
-        for rec, seg in _transcript_lines(session):
-            out.append(f"[{time_label(session, rec['id'], seg['s'])}] {seg.get('t', '')}")
+        for heading, lines in _limitations_used(session, model_names, limitations):
+            out += [f"{heading}:"] + [f"- {line}" for line in lines] + [""]
+        for rec, seg, who in _transcript_lines(session):
+            out.append(f"[{time_label(session, rec['id'], seg['s'])}] {f'{who}: ' if who else ''}{seg.get('t', '')}")
     return "\n".join(out) + "\n"
 
 
@@ -401,12 +505,17 @@ def _srt_time(ms: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def recording_srt(rec: dict) -> str:
-    """SubRip subtitles for one recording's transcript (times relative to its audio file)."""
+def recording_srt(rec: dict, speakers: list[str | None] | None = None) -> str:
+    """SubRip subtitles for one recording's transcript (times relative to its audio file).
+    ``speakers`` names who spoke each line (``line_speakers``); a subtitle is seen on its own, so
+    each one that has a speaker starts with the name."""
     blocks = []
-    for i, seg in enumerate(rec.get("transcript") or [], start=1):
+    lines = rec.get("transcript") or []
+    if speakers is None or len(speakers) != len(lines):
+        speakers = [None] * len(lines)
+    for i, (seg, who) in enumerate(zip(lines, speakers), start=1):
         text = (seg.get("t") or "").strip() or "…"
-        blocks.append(f"{i}\n{_srt_time(seg['s'])} --> {_srt_time(max(seg['e'], seg['s'] + 1))}\n{text}\n")
+        blocks.append(f"{i}\n{_srt_time(seg['s'])} --> {_srt_time(max(seg['e'], seg['s'] + 1))}\n{f'{who}: ' if who else ''}{text}\n")
     return "\n".join(blocks)
 
 

@@ -71,7 +71,7 @@ class App:
             result = engine.transcribe_file(path, progress, cancelled)
         except Exception as e:
             on_gpu = self.registry.device_for(spec) == "cuda"
-            if not (on_gpu and is_gpu_failure(e)) or cancelled():
+            if not (on_gpu and is_gpu_failure(e)) or cancelled() or spec.gpu_only:
                 raise
             log.warning("GPU failed for job %s (%s); retrying on the CPU", job["id"], e)
             self.registry.unload()
@@ -94,12 +94,21 @@ class App:
         # has: stored, an empty one would replace the phone's own here and, at its next sync, there.
         kept = not result.segments and bool((self.library.require(entry.id).recording(rec["id"]) or {}).get("transcript"))
         if not kept:
+            extra = {}
+            if spec.limitations:
+                # Kept with the transcript, so what it says stays true of this transcript whatever
+                # a later version says about the model.
+                extra["limitations"] = list(spec.limitations)
+            if result.engine_info:
+                extra["engineInfo"] = result.engine_info
             self.library.set_transcript(
                 entry.id,
                 rec["id"],
                 result.segments,
                 model=spec.id,
                 model_name=spec.name,
+                line_voices=result.line_voices,
+                **extra,
                 audioFile=path.name,
                 audioDurationMs=result.duration_ms,
                 device=result.device,
