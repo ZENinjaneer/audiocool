@@ -152,6 +152,13 @@ class Config:
         value = self._data.get("defaultModel")
         return value if isinstance(value, str) and value else None
 
+    @property
+    def live_model(self) -> str | None:
+        """The model that writes the live text of a recording in progress ("liveModel" in
+        config.json); None, as it is unless set, for the default model."""
+        value = self._data.get("liveModel")
+        return value if isinstance(value, str) and value else None
+
     def update(self, **values: Any) -> None:
         """Saves new values; ``library`` also clears a command-line override."""
         with self._lock:
@@ -159,11 +166,11 @@ class Config:
                 if key == "library":
                     self._library_override = None
                     self._data["library"] = str(Path(value).expanduser())
-                elif key == "defaultModel":
+                elif key in ("defaultModel", "liveModel"):
                     if value:
-                        self._data["defaultModel"] = value
+                        self._data[key] = value
                     else:
-                        self._data.pop("defaultModel", None)
+                        self._data.pop(key, None)
                 else:
                     self._data[key] = value
             self._save()

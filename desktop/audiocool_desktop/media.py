@@ -205,6 +205,14 @@ def _copy_stream(src: Path, dst: Path) -> None:
             out.mux(packet)
 
 
+def to_m4a(src: str | Path, dst: str | Path) -> None:
+    """Rewrites an ADTS ``.aac`` recording as ``.m4a`` without encoding it again, which is what
+    the phone does when a recording ends. ``dst`` is synced before this returns."""
+    _copy_stream(Path(src), Path(dst))
+    with open(dst, "rb+") as f:
+        os.fsync(f.fileno())
+
+
 def _encode(src: Path, dst: Path) -> None:
     """Decodes ``src``'s audio and writes it as AAC in MP4, with one or two channels.
 

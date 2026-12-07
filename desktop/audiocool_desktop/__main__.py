@@ -26,8 +26,59 @@ def port_free(host: str, port: int) -> bool:
             raise
 
 
+def banner(version: str, port: int, host: str, lan: list[str], token: str, library: Path, gpu: str | None, model: str,
+           summaries: str | None, live: str | None, https: bool = False, remote_ui: bool = False, self_signed: bool = False) -> str:
+    """What the server prints when it starts: where it is, and what it is open to."""
+    scheme = "https" if https else "http"
+    everywhere = host in ("0.0.0.0", "::")
+    line = "─" * 64
+    out = ["", line, f"  AudioCool Desktop {version}", line]
+    out.append(f"  Web UI (this computer):   {scheme}://localhost:{port}/")
+    if remote_ui:
+        for ip in lan if everywhere else [host]:
+            out.append(f"  Web UI (other machines):  {scheme}://{ip}:{port}/")
+    if everywhere:
+        for ip in lan:
+            out.append(f"  Phone URL (same Wi-Fi):   {scheme}://{ip}:{port}")
+        if not lan:
+            out.append("  Phone URL:                none: no LAN address found (is Wi-Fi/Ethernet connected?)")
+    else:
+        out.append(f"  Listening on:             {scheme}://{host}:{port} (LAN access needs --host 0.0.0.0)")
+    out.append(f"  Pairing code:             {token}")
+    out.append(f"  Library:                  {library}")
+    out.append(f"  GPU:                      {gpu + ' (CUDA)' if gpu else 'none found; transcribing on the CPU'}")
+    out.append(f"  Default model:            {model}")
+    out.append(f"  Live text (recording):    {live or 'off'}")
+    out.append(f"  Summaries for the phone:  {summaries + ' (ready)' if summaries else 'off (Settings › Summaries for the phone)'}")
+    out.append(line)
+    if remote_ui:
+        out += [
+            "  WARNING: --remote-ui is on, and the web UI has NO LOGIN.",
+            f"  Anyone who can reach port {port} on this machine can read, play, change and",
+            "  delete every recording and transcript in the library, and record into it.",
+            "  Use it only on a network where that is acceptable, or use an SSH tunnel",
+            "  instead (README.md, \"Hosting it on a server\").",
+        ]
+        if not https:
+            out += [
+                "  Without HTTPS, browsers on other machines refuse the microphone, so the",
+                "  Record page only records on this computer (or through an SSH tunnel).",
+            ]
+        out.append(line)
+    if self_signed:
+        out += [
+            "  HTTPS with a self-signed certificate: a browser warns the first time and has",
+            "  to be told to go on. The phone app does not accept such a certificate, so",
+            "  the phone can't pair with this server while it runs like this.",
+            line,
+        ]
+    out.append("  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.")
+    out += [line, ""]
+    return "\n".join(out)
+
+
 def main(argv: list[str] | None = None) -> int:
-    from .config import DEFAULT_PORT
+    from .config import DEFAULT_PORT, app_home
 
     p = argparse.ArgumentParser(prog="audiocool-desktop", description=__doc__)
     p.add_argument("--host", default=os.environ.get("AUDIOCOOL_HOST", "0.0.0.0"), help="address to listen on (default 0.0.0.0, i.e. the LAN)")
@@ -36,7 +87,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--home", default=None, help="settings folder (default ~/.config/audiocool-desktop or $AUDIOCOOL_HOME)")
     p.add_argument("--no-prefetch", action="store_true", help="don't download the default model at startup")
     p.add_argument("--log-level", default=os.environ.get("AUDIOCOOL_LOG", "info"))
+    hosting = p.add_argument_group("hosting it on a server (see README.md; all of it off by default)")
+    hosting.add_argument("--remote-ui", action="store_true", default=os.environ.get("AUDIOCOOL_REMOTE_UI", "").lower() in ("1", "true", "yes", "on"),
+                         help="serve the web UI to other machines too. It has NO LOGIN: anyone who can reach the port "
+                              "can read, change and delete the library")
+    hosting.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                         help="with --remote-ui: another name this server is opened by (repeatable); its own name and addresses are known")
+    hosting.add_argument("--https-cert", metavar="FILE", help="serve over HTTPS with this certificate (PEM); browsers need HTTPS for the microphone")
+    hosting.add_argument("--https-key", metavar="FILE", help="the private key (PEM) of --https-cert")
+    hosting.add_argument("--https-self-signed", action="store_true",
+                         help="serve over HTTPS with a certificate made by the openssl command and kept in the settings folder")
     args = p.parse_args(argv)
+    if bool(args.https_cert) != bool(args.https_key):
+        p.error("--https-cert and --https-key go together")
+    if args.https_cert and args.https_self_signed:
+        p.error("give a certificate (--https-cert, --https-key) or have one made (--https-self-signed), not both")
+    for given in (args.https_cert, args.https_key):
+        if given and not Path(given).expanduser().is_file():
+            p.error(f"{given} doesn't exist")
 
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "huggingface_hub", "urllib3", "filelock"):
@@ -48,6 +116,22 @@ def main(argv: list[str] | None = None) -> int:
         if args.port == DEFAULT_PORT:
             print("Note: the phone app connects to port 8765.", file=sys.stderr)
         return 2
+
+    # HTTPS, when asked for: with the certificate that was given, or one made here (tls.py).
+    cert = key = None
+    if args.https_cert:
+        cert, key = Path(args.https_cert).expanduser(), Path(args.https_key).expanduser()
+    elif args.https_self_signed:
+        from . import netinfo, tls
+
+        names = [os.uname().nodename, socket.getfqdn(), "localhost", "127.0.0.1", *netinfo.lan_addresses(), *args.allow_host]
+        if args.host not in ("0.0.0.0", "::"):
+            names.append(args.host)
+        try:
+            cert, key = tls.self_signed((Path(args.home).expanduser() if args.home else app_home()) / "tls", names)
+        except tls.TlsError as e:
+            print(f"\nCan't serve over HTTPS: {e}", file=sys.stderr)
+            return 2
 
     from . import __version__, models_cache, netinfo
     from .app import App
@@ -62,26 +146,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_prefetch and default is not None:
         models_cache.prefetch_in_background(default.repos)
 
-    lan = netinfo.lan_addresses()
-    gpu = registry.gpu_name
-    line = "─" * 64
-    print(f"\n{line}\n  AudioCool Desktop {__version__}\n{line}")
-    print(f"  Web UI (this computer):   http://localhost:{args.port}/")
-    if args.host in ("0.0.0.0", "::"):
-        for ip in lan:
-            print(f"  Phone URL (same Wi-Fi):   http://{ip}:{args.port}")
-        if not lan:
-            print("  Phone URL:                none: no LAN address found (is Wi-Fi/Ethernet connected?)")
-    else:
-        print(f"  Listening on:             http://{args.host}:{args.port} (LAN access needs --host 0.0.0.0)")
-    print(f"  Pairing code:             {config.token}")
-    print(f"  Library:                  {config.library}")
-    print(f"  GPU:                      {gpu + ' (CUDA)' if gpu else 'none found; transcribing on the CPU'}")
-    print(f"  Default model:            {registry.name_of(registry.default_id)}")
     summaries = app.summaries.status()
-    ready = summaries["state"] == "ready"
-    print(f"  Summaries for the phone:  {summaries['model'] + ' (ready)' if ready else 'off (Settings › Summaries for the phone)'}")
-    print(f"{line}\n  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.\n{line}\n", flush=True)
+    live = app.streams.live
+    print(banner(
+        __version__, args.port, args.host, netinfo.lan_addresses(), config.token, config.library, registry.gpu_name,
+        registry.name_of(registry.default_id), summaries["model"] if summaries["state"] == "ready" else None,
+        f"{live.name} ({'GPU' if live.device == 'cuda' else 'CPU'})" if live else None,
+        https=cert is not None, remote_ui=args.remote_ui, self_signed=args.https_self_signed,
+    ), flush=True)
 
     import uvicorn
 
@@ -89,7 +161,11 @@ def main(argv: list[str] | None = None) -> int:
     # (and stops the summary model's server, which would otherwise keep its GPU memory).
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        uvicorn.run(create_app(app, port=args.port), host=args.host, port=args.port, log_level="warning", access_log=False)
+        uvicorn.run(
+            create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None),
+            host=args.host, port=args.port, log_level="warning", access_log=False,
+            ssl_certfile=str(cert) if cert else None, ssl_keyfile=str(key) if key else None,
+        )
     finally:
         app.close()
     return 0

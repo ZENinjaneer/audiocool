@@ -224,6 +224,18 @@ class Qwen3Engine(Engine):
             timestamp_token_id=self.aligner.config.timestamp_token_id,
         )
 
+    def transcribe_text(self, chunks: list[np.ndarray]) -> list[str]:
+        """The text of each chunk and nothing else: no aligner pass, so no word times. Live text
+        (engines/live.py) asks for this about once a second, and has no use for the times."""
+        self.load()
+        gpu = self.device == "cuda"
+        texts: list[str] = [""] * len(chunks)
+        splitter = OomSplitter()
+        for batch in batches_by_length([len(c) for c in chunks], max_items=24 if gpu else 2, max_total=(24 if gpu else 2) * 30 * SR):
+            for i, text in zip(batch, splitter.run(batch, lambda sub: self._transcribe_batch([chunks[i] for i in sub]))):
+                texts[i] = text
+        return texts
+
     def recognize(self, chunks: list[np.ndarray], offsets_s: list[float], progress: Progress, cancelled: IsCancelled) -> list[list[Word]]:
         self.load()
         lengths = [len(c) for c in chunks]

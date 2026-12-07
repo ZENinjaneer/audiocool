@@ -174,8 +174,10 @@ class Entry:
         return self.sidecar.get("transcripts", {}).get(rec_id)
 
     def transcript_models(self) -> dict[str, str]:
-        """recording id -> id of the model that made the transcript the desktop holds for it."""
-        return {rid: t["model"] for rid, t in self.sidecar.get("transcripts", {}).items() if self.recording(rid)}
+        """recording id -> id of the model that made the transcript the desktop holds for it.
+        The live text of a stream isn't one: the transcript proper is still to be made."""
+        return {rid: t["model"] for rid, t in self.sidecar.get("transcripts", {}).items()
+                if self.recording(rid) and not t.get("live")}
 
     def model_names(self) -> dict[str, str]:
         return {rid: t.get("modelName") or t["model"] for rid, t in self.sidecar.get("transcripts", {}).items()}
@@ -689,6 +691,170 @@ class Library:
             shutil.rmtree(entry.folder)
             self._entries.pop(session_id, None)
             self._by_folder.pop(entry.folder, None)
+
+    # -- recordings that arrive as streams (see streams.py) ---------------------------------
+    #
+    # The sidecar's ``streams`` says, for each recording that arrived as a stream, what sent it
+    # and in what form, and whether the stream is still running ("live") or has ended.
+
+    def start_recording(self, session_id: str | None, stream: dict, title: str | None = None) -> tuple[Entry, dict]:
+        """Adds a recording that is about to arrive as a stream, to ``session_id`` or else to a
+        new session; returns the session and the recording.
+
+        The session looks as the phone's does while it records: the new recording is
+        ``recording-N.aac`` with no length yet. ``stream`` (what is sending it, and in what
+        form) is kept in the sidecar under ``streams`` with the state ``live`` until the stream
+        ends, which is how a recording that a stopped server left unfinished is found again.
+        """
+        now = fmt.now_ms()
+        with self._lock:
+            if session_id is None:
+                while True:
+                    sid = secrets.token_hex(6)  # 12 hex digits, like the phone's ids
+                    folder = self.root / fmt.folder_name({"id": sid, "createdAt": now})
+                    if sid not in self._entries and not folder.exists():
+                        break
+                base = fmt.validate_session({
+                    "version": 1, "id": sid, "title": title or fmt.default_title(now), "createdAt": now,
+                    "updatedAt": now, "recordings": [], "notes": [],
+                })
+                sidecar = new_sidecar()
+            else:
+                entry = self.require(session_id)
+                folder, base, sidecar = entry.folder, self._base(entry), copy.deepcopy(entry.sidecar)
+            # The next number no recording of this session has had, as the phone picks it.
+            n = len(base["recordings"]) + 1
+            stems = {Path(r["file"]).stem for r in base["recordings"]}
+            while f"recording-{n}" in stems or any((folder / f"recording-{n}{ext}").exists() for ext in (".aac", ".m4a")):
+                n += 1
+            ids = {r["id"] for r in base["recordings"]}
+            rec_id = next(i for i in iter(lambda: secrets.token_hex(6), None) if i not in ids)
+            rec = {"id": rec_id, "file": f"recording-{n}.aac", "createdAt": now, "durationMs": 0}
+            base["recordings"].append(rec)
+            base["updatedAt"] = max(now, base.get("updatedAt", 0))
+            streams = sidecar.get("streams")
+            sidecar["streams"] = {**(streams if isinstance(streams, dict) else {}),
+                                  rec_id: {**stream, "state": "live", "startedAt": now, "newSession": session_id is None}}
+            entry = self._write(folder, base, sidecar)
+            return entry, copy.deepcopy(rec)
+
+    def unfinished_streams(self) -> list[tuple[Entry, str, dict]]:
+        """Recordings whose stream never ended, across the library: the session, the recording's
+        id and what ``start_recording`` kept about the stream."""
+        found = []
+        for entry in self.entries():
+            streams = entry.sidecar.get("streams")
+            for rec_id, stream in (streams.items() if isinstance(streams, dict) else ()):
+                if isinstance(stream, dict) and stream.get("state") == "live" and entry.recording(rec_id) is not None:
+                    found.append((entry, rec_id, copy.deepcopy(stream)))
+        return found
+
+    def update_stream(self, session_id: str, rec_id: str, **values: Any) -> None:
+        """Changes what the sidecar keeps about a recording's stream."""
+        with self._lock:
+            entry = self.require(session_id)
+            sidecar = copy.deepcopy(entry.sidecar)
+            stream = sidecar.get("streams", {}).get(rec_id) if isinstance(sidecar.get("streams"), dict) else None
+            if not isinstance(stream, dict):
+                raise NotFound(f"no stream for recording {rec_id} in session {session_id}")
+            stream.update(copy.deepcopy(values))
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def set_live_text(self, session_id: str, rec_id: str, segments: list[dict], model: str, model_name: str,
+                      duration_ms: int, device: str | None = None) -> None:
+        """Saves what a stream has so far: the lines its live text has settled, as the
+        recording's transcript until the real one is made, and how long the recording is by now.
+
+        The transcript is marked ``live``. It shows wherever a transcript does, but it doesn't
+        count as one the desktop made (``Entry.transcript_models``), and it never replaces one.
+        """
+        with self._lock:
+            entry = self.require(session_id)
+            rec = entry.recording(rec_id)
+            if rec is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            old = sidecar.setdefault("transcripts", {}).get(rec_id)
+            if segments and (old is None or old.get("live")):
+                sidecar["transcripts"][rec_id] = {
+                    "model": model, "modelName": model_name, "origin": "desktop", "live": True, "device": device,
+                    "createdAt": old["createdAt"] if old else fmt.now_ms(), "edited": False,
+                    "segments": fmt.validate_transcript(segments),
+                }
+            path = entry.folder / rec["file"]
+            size = path.stat().st_size if path.is_file() else 0
+            sidecar.setdefault("audio", {})[rec["file"]] = {"size": size, "durationMs": duration_ms}
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def finish_recording(self, session_id: str, rec_id: str, file: str, duration_ms: int, closed: str) -> Entry:
+        """A stream has ended and its audio is now ``file``, the .m4a made of its .aac: the
+        recording gets that name and its length, as when the phone finishes one. ``closed``
+        says what ended the stream."""
+        now = fmt.now_ms()
+        with self._lock:
+            entry = self.require(session_id)
+            base = self._base(entry)
+            rec = fmt.recording(base, rec_id)
+            if rec is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            sidecar.get("audio", {}).pop(rec["file"], None)
+            rec["file"], rec["durationMs"] = file, duration_ms
+            base["updatedAt"] = max(now, base.get("updatedAt", 0))
+            stream = sidecar["streams"].get(rec_id) if isinstance(sidecar.get("streams"), dict) else None
+            if isinstance(stream, dict):
+                stream.update(state="ended", endedAt=now, closed=closed)
+            self._note_new_audio(sidecar, entry.folder, rec, duration_ms)
+            entry = self._write(entry.folder, base, sidecar)
+            self._remove_replaced_audio(entry.folder, base)
+            return entry
+
+    def discard_recording(self, session_id: str, rec_id: str) -> bool:
+        """Takes back a recording whose stream ended before any audio arrived. A session that
+        was made for that stream and holds nothing else goes with it; returns whether the
+        session is still there."""
+        with self._lock:
+            entry = self.require(session_id)
+            base = self._base(entry)
+            rec = fmt.recording(base, rec_id)
+            if rec is None:
+                return True
+            sidecar = copy.deepcopy(entry.sidecar)
+            streams = sidecar.get("streams") if isinstance(sidecar.get("streams"), dict) else {}
+            stream = streams.pop(rec_id, None)
+            base["recordings"].remove(rec)
+            for note in base["notes"]:
+                if note.get("recId") == rec_id:  # a note made during it stays, no longer linked
+                    note.pop("recId", None)
+                    note.pop("offsetMs", None)
+            made_for_it = isinstance(stream, dict) and stream.get("newSession")
+            if made_for_it and not base["recordings"] and not base["notes"]:
+                self.delete(session_id)
+                return False
+            sidecar.get("transcripts", {}).pop(rec_id, None)
+            sidecar.get("audio", {}).pop(rec["file"], None)
+            (entry.folder / rec["file"]).unlink(missing_ok=True)
+            base["updatedAt"] = max(fmt.now_ms(), base.get("updatedAt", 0))
+            self._write(entry.folder, base, sidecar)
+            return True
+
+    def add_note(self, session_id: str, text: str, rec_id: str | None = None, offset_ms: int | None = None) -> dict:
+        """Adds a note to a session as the phone writes one: linked to a moment of a recording
+        when ``rec_id`` and ``offset_ms`` say which."""
+        now = fmt.now_ms()
+        with self._lock:
+            entry = self.require(session_id)
+            if rec_id is not None and entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            base = self._base(entry)
+            ids = {n["id"] for n in base["notes"]}
+            note = {"id": next(i for i in iter(lambda: secrets.token_hex(6), None) if i not in ids), "text": text, "createdAt": now}
+            if rec_id is not None and offset_ms is not None:
+                note.update(recId=rec_id, offsetMs=offset_ms)
+            base["notes"].append(note)
+            base["updatedAt"] = max(now, base.get("updatedAt", 0))
+            self._write(entry.folder, base, copy.deepcopy(entry.sidecar), sidecar_changed=False)
+            return copy.deepcopy(note)
 
     # -- importing --------------------------------------------------------------------------
 

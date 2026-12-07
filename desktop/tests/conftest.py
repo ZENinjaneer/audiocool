@@ -18,7 +18,8 @@ from audiocool_desktop import audio  # noqa: E402
 from audiocool_desktop.app import App  # noqa: E402
 from audiocool_desktop.config import Config  # noqa: E402
 from audiocool_desktop.engines import ModelSpec, Registry  # noqa: E402
-from audiocool_desktop.engines.fake import FakeEngine  # noqa: E402
+from audiocool_desktop.engines.fake import EnergyDetector, FakeEngine, FakeLive  # noqa: E402
+from audiocool_desktop.engines.live import default_live  # noqa: E402
 from audiocool_desktop.server import create_app  # noqa: E402
 from audiocool_desktop.summaries import Summaries  # noqa: E402
 
@@ -29,6 +30,14 @@ T0 = 1790000000000
 def tone(seconds: float, freq: float = 440.0, sr: int = 44_100) -> np.ndarray:
     t = np.arange(int(sr * seconds)) / sr
     return (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def pcm(seconds: float, level: float = 0.3, freqs: tuple = (440.0,), sr: int = 48_000) -> bytes:
+    """16-bit PCM as a stream sends it, channels interleaved: a tone of its own in each channel
+    (one frequency for each), or silence with ``level=0``."""
+    t = np.arange(int(sr * seconds)) / sr
+    channels = np.stack([level * np.sin(2 * np.pi * f * t) for f in freqs], axis=1)
+    return (channels * 32767).astype("<i2").tobytes()
 
 
 _AUDIO_CACHE: dict[tuple, bytes] = {}
@@ -58,7 +67,9 @@ def phone_session(sid: str = "a1b2c3d4e5f6", title: str = "Bio 101", recordings=
 class Env:
     """An app with fake engines, a client, and helpers to act like the phone."""
 
-    def __init__(self, tmp_path: Path, engines: list[FakeEngine] | None = None, start_worker: bool = True, cuda: bool = False):
+    def __init__(self, tmp_path: Path, engines: list[FakeEngine] | None = None, start_worker: bool = True, cuda: bool = False,
+                 shared_live: bool = False):
+        self.shared_live = shared_live
         self.tmp = tmp_path
         self.home = tmp_path / "home"
         self.library = tmp_path / "library"
@@ -75,7 +86,14 @@ class Env:
         from test_summaries import fake_launcher
 
         summaries = Summaries(self.tmp / "summaries", launcher=fake_launcher(self.tmp))
-        self.app = App(self.config, self.registry, start_worker=self.start_worker, summaries=summaries)
+        # Live text for streams from a fake engine too (a tone is a phrase): a stand-in with an
+        # engine of its own, or, with shared_live, the registry's own model as the app has it.
+        if self.shared_live:
+            self.live = default_live(self.registry, wanted=lambda: self.config.live_model, busy=lambda: self.app.jobs.busy, detector=EnergyDetector)
+        else:
+            self.live = FakeLive()
+        self.app = App(self.config, self.registry, start_worker=self.start_worker, summaries=summaries, live=self.live)
+        self.app.streams.tick_s = 0.02  # streams are looked after often, so tests needn't wait
         self.client = TestClient(create_app(self.app))
         self.remote = TestClient(create_app(self.app), client=("192.168.1.77", 40000))
 

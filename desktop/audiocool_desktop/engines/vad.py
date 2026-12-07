@@ -100,6 +100,37 @@ def speech_probs(audio: np.ndarray, streams: int | None = None) -> np.ndarray:
     return out
 
 
+class StreamDetector:
+    """Speech probabilities for one live stream, a few windows at a time.
+
+    ``speech_probs`` keeps one model behind a lock for a whole file. A stream's recurrent state
+    has to last as long as the stream does, between calls and next to other streams', so each
+    detector has a model of its own (they are small, and load in about 30 ms).
+    """
+
+    def __init__(self) -> None:
+        self._model = _silero().load_silero_vad(onnx=False)
+
+    def probabilities(self, windows: np.ndarray) -> np.ndarray:
+        """The probability of speech in each row of ``windows`` (512 samples of 16 kHz audio),
+        which follow on from the rows of the call before."""
+        import torch
+
+        out = np.empty(len(windows), dtype=np.float32)
+        # One thread is the fastest for a model this small (0.26 ms a window here, against 0.42
+        # with six), and it leaves the others to the recognizer.
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            with torch.inference_mode():
+                for i, window in enumerate(windows):
+                    frame = torch.from_numpy(np.ascontiguousarray(window, dtype=np.float32)).unsqueeze(0)
+                    out[i] = float(self._model(frame, SR).reshape(-1)[0])
+        finally:
+            torch.set_num_threads(threads)
+        return out
+
+
 class Speech(list):
     """Stretches of speech, with the detector's probabilities so that ``make_chunks`` can cut
     over-long stretches where the recording is quietest."""

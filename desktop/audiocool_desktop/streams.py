@@ -1,0 +1,563 @@
+"""Recordings that arrive in pieces: a microphone in a browser, or any recorder that sends as it records.
+
+A stream is one recording on its way in. Its only real operation is "append these bytes at this
+offset": the sender posts about a quarter of a second of 16-bit PCM at a time and is told how
+much the server has. A piece sent at the wrong offset is refused with the right one, so a sender
+whose answer got lost, or whose connection dropped, is told where to carry on from; nothing is
+written twice and nothing is skipped.
+
+On disk a stream is an ordinary session from its first moment. The audio is encoded as it
+arrives and appended to ``recording-N.aac`` (ADTS AAC, as the phone records) with all its
+channels, and synced about once a second. When the stream ends, the file becomes
+``recording-N.m4a`` without being encoded again, the recording gets its length, and its
+transcription is queued with the default model. A stream nobody has sent to for ten minutes
+ends by itself.
+
+A server that stops in the middle leaves a file that plays up to its last whole frame, and a
+note of the stream in the session's sidecar. The next start picks the stream up where the disk
+says it stopped: the sender, if it is still there, is told that offset and carries on; if it
+isn't, the stream ends when its ten minutes are up.
+
+While a stream runs, a live engine (engines/live.py) hears it too and gives lines that are
+settled plus a tail that may still change. The settled lines are saved every few seconds as the
+recording's transcript, marked as live, until the job's transcript replaces them. Transcription
+jobs wait while any stream is running, as they wait on the phone while it records.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import av
+
+from . import adts, media
+from . import sessionfmt as fmt
+from .engines.base import SR
+from .engines.live import LiveEngine, LiveSession
+from .library import Entry, Library, NotFound
+from .sessionfmt import BadInput
+
+log = logging.getLogger(__name__)
+
+#: The one form a stream's audio comes in for now: 16-bit little-endian PCM, channels interleaved.
+PCM = "pcm_s16le"
+#: A stream with no sender for this long ends by itself.
+IDLE_CLOSE_S = 600.0
+#: Audio that has been written is synced to the disk about this often.
+SYNC_EVERY_S = 1.0
+#: The live lines go to the session's files this often when there are new ones, and the
+#: recording's length so far at least this often.
+SAVE_LINES_EVERY_S = 3.0
+SAVE_LENGTH_EVERY_S = 15.0
+#: How often streams are looked after: live text, syncing, saving, ending the idle ones.
+TICK_S = 0.25
+#: Streams that may run at once.
+MAX_STREAMS = 4
+#: The longest piece taken in one append, and the longest a stream may get.
+MAX_APPEND_S = 30
+MAX_STREAM_S = 12 * 3600
+#: How long ending a stream waits for the live engine to settle the last phrase.
+LAST_PHRASE_WAIT_S = 10.0
+
+
+class Conflict(Exception):
+    """A piece arrived at the wrong offset; the API answers 409 with the right one."""
+
+    def __init__(self, offset: int, durable: int):
+        super().__init__(f"the stream is at offset {offset}")
+        self.offset, self.durable = offset, durable
+
+
+class Stream:
+    """One recording on its way in. ``lock`` lets one thread at a time write to it."""
+
+    def __init__(self, stream_id: str, session_id: str, rec: dict, folder: Path, sample_rate: int, channels: int,
+                 source: str, writer: adts.Writer, base: int = 0, lines: list[dict] | None = None):
+        self.id, self.session_id, self.rec_id, self.file = stream_id, session_id, rec["id"], rec["file"]
+        self.folder, self.source = folder, source
+        self.sample_rate, self.channels, self.frame_bytes = sample_rate, channels, 2 * channels
+        self.started_ms = int(rec.get("createdAt") or fmt.now_ms())
+        self.lock = threading.RLock()
+        self.writer = writer
+        #: PCM bytes taken so far, and how many of them no crash or power cut can lose now.
+        #: ``base`` is where this writer began: 0, or where a stopped server's stream was picked up.
+        self.base = self.offset = self.durable = base
+        self.last_seen = self.synced_at = time.monotonic()
+        #: What ended the stream ("ended", "idle"...), once it has; and the answer that was given.
+        self.closed: str | None = None
+        self.result: dict | None = None
+        #: The live text's settled lines, and the session hearing the stream (None without live text).
+        self.lines: list[dict] = list(lines or [])
+        self.session: LiveSession | None = None
+        self.live_note: str | None = None  # why this stream has no live text, when it should
+        self._to_16k: av.AudioResampler | None = None
+        self.saved_lines = len(self.lines)
+        self.saved_ms = 0
+        self.saved_at = time.monotonic()
+
+    @property
+    def position_ms(self) -> int:
+        """How much audio has arrived, as time."""
+        return self.offset // self.frame_bytes * 1000 // self.sample_rate
+
+    def append(self, offset: int | None, data: bytes) -> None:
+        with self.lock:
+            if self.closed is not None:
+                raise NotFound("that stream has ended")
+            self.last_seen = time.monotonic()
+            if offset is not None and offset != self.offset:
+                raise Conflict(self.offset, self.durable)
+            if not data:
+                return  # a keep-alive
+            if offset is None:
+                raise BadInput("offset is required: how many bytes of the stream came before these")
+            if len(data) % self.frame_bytes:
+                raise BadInput(f"a piece must be whole samples: a multiple of {self.frame_bytes} bytes")
+            if (self.offset + len(data)) // self.frame_bytes > MAX_STREAM_S * self.sample_rate:
+                raise BadInput(f"a stream can be {MAX_STREAM_S // 3600} hours long at most; end this one and start another")
+            self.writer.write(data)
+            self.offset += len(data)
+            if self.session is not None:
+                for mono in self._to_16k.resample(adts.pcm_frame(data, self.sample_rate, self.channels)):
+                    self.session.feed(mono.to_ndarray().reshape(-1))
+            if time.monotonic() - self.synced_at >= SYNC_EVERY_S:
+                self.sync()
+
+    def sync(self) -> None:
+        with self.lock:
+            if self.writer.closed:
+                return
+            self.writer.sync()
+            self.synced_at = time.monotonic()
+            self.durable = min(self.offset, self.base + self.writer.settled_samples * self.frame_bytes)
+
+    def hear(self, session: LiveSession) -> None:
+        """Starts live text from the audio that arrives from now on."""
+        with self.lock:
+            if self.closed is not None:
+                return
+            session.origin_ms = self.position_ms
+            # The same mix-down to 16 kHz mono that a transcription job hears (audio.decode).
+            self._to_16k = av.AudioResampler(format="flt", layout="mono", rate=SR)
+            self.session = session
+
+    def take_lines(self, session: LiveSession) -> None:
+        self.lines.extend(session.take_lines())
+
+    def info(self) -> dict:
+        return {
+            "id": self.id, "sessionId": self.session_id, "recordingId": self.rec_id, "source": self.source,
+            "format": PCM, "sampleRate": self.sample_rate, "channels": self.channels,
+            "startedAt": self.started_ms, "durationMs": self.position_ms,
+            "idleMs": int((time.monotonic() - self.last_seen) * 1000),
+        }
+
+
+class StreamManager:
+    """The streams that are running, and the one thread that looks after them.
+
+    ``queue(session id, recording id)`` queues a finished recording's transcription and returns
+    the job. ``live`` is the engine for live text (None: streams are only recorded);
+    ``before_live`` is called before it is loaded.
+    """
+
+    def __init__(self, library: Library, queue: Callable[[str, str], dict | None], live: LiveEngine | None = None,
+                 before_live: Callable[[], None] | None = None, tick_s: float = TICK_S, idle_close_s: float = IDLE_CLOSE_S,
+                 max_streams: int = MAX_STREAMS):
+        self.library, self._queue, self.live, self._before_live = library, queue, live, before_live
+        self.tick_s, self.idle_close_s, self.max_streams = tick_s, idle_close_s, max_streams
+        self._lock = threading.RLock()  # guards the two dicts and the live engine's state
+        self._streams: dict[str, Stream] = {}
+        self._ended: dict[str, dict] = {}  # the answers of streams ended lately, for an end asked twice
+        self._live_lock = threading.Lock()  # one thread in the live engine at a time
+        self._live_state = "off" if live is None else "idle"  # idle, loading, ready or failed
+        self._live_error: str | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    # -- the streams ------------------------------------------------------------------------
+
+    @property
+    def busy(self) -> bool:
+        """Whether any stream is running (transcription jobs wait while one is)."""
+        return bool(self._streams)
+
+    def all(self) -> list[Stream]:
+        with self._lock:
+            return list(self._streams.values())
+
+    def for_session(self, session_id: str) -> list[dict]:
+        return [s.info() for s in self.all() if s.session_id == session_id and s.closed is None]
+
+    def get(self, stream_id: str) -> Stream:
+        with self._lock:
+            stream = self._streams.get(stream_id)
+        if stream is None or stream.closed is not None:
+            raise NotFound("no such stream: it has ended, or never was")
+        return stream
+
+    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None) -> Stream:
+        """Starts a stream into ``session_id``, or into a new session."""
+        with self._lock:
+            if len(self._streams) >= self.max_streams:
+                raise BadInput(f"{self.max_streams} recordings are streaming already; end one of them first")
+            stream_id = secrets.token_hex(8)
+            about = {"id": stream_id, "format": PCM, "sampleRate": sample_rate, "channels": channels, "source": source}
+            entry, rec = self.library.start_recording(session_id, about, title)
+            try:
+                writer = adts.Writer(entry.folder / rec["file"], sample_rate, channels)
+            except BaseException:
+                self.library.discard_recording(entry.id, rec["id"])
+                raise
+            stream = Stream(stream_id, entry.id, rec, entry.folder, sample_rate, channels, source, writer)
+            self._streams[stream_id] = stream
+        log.info("Stream %s: %s, %d Hz, %d channel(s), into %s/%s", stream_id, source or "unnamed source", sample_rate, channels, entry.folder.name, rec["file"])
+        self._look_after()
+        return stream
+
+    def append(self, stream_id: str, offset: int | None, data: bytes) -> Stream:
+        stream = self.get(stream_id)
+        stream.append(offset, data)
+        return stream
+
+    def finalize(self, stream_id: str) -> Stream:
+        """Settles the phrase that is open (the sender paused, say), without waiting for a silence."""
+        stream = self.get(stream_id)
+        with stream.lock:
+            stream.last_seen = time.monotonic()
+            session = stream.session
+        if session is not None:
+            session.finalize()
+            self._settle(stream, session)
+        return stream
+
+    def add_note(self, stream_id: str, text: str, offset_ms: int | None = None) -> dict:
+        """A note in the stream's session, linked to ``offset_ms`` of its recording (else to now)."""
+        stream = self.get(stream_id)
+        return self.library.add_note(stream.session_id, text, stream.rec_id, stream.position_ms if offset_ms is None else offset_ms)
+
+    def state(self, stream: Stream, have: int = 0) -> dict:
+        """What a sender is told after each piece: where the stream is, and its live text from
+        line ``have`` on (the number of lines the sender already holds)."""
+        session, lines = stream.session, stream.lines
+        have = min(max(have, 0), len(lines))
+        tail = session.tail if session is not None else None
+        with self._lock:
+            live = {"state": self._live_state, "model": self.live.name if self.live else None,
+                    "error": self._live_error if self._live_state == "failed" else stream.live_note}
+        return {
+            "id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id,
+            "offset": stream.offset, "durable": stream.durable,
+            "lines": [{"id": i, "s": line["s"], "e": line["e"], "t": line["t"]} for i, line in enumerate(lines[have:], have)],
+            "buffer": tail["t"] if tail else "",
+            "bufferStart": tail["s"] if tail else None,
+            "lagMs": max(stream.position_ms - session.heard_ms, 0) if session is not None else None,
+            "live": live,
+        }
+
+    # -- ending -----------------------------------------------------------------------------
+
+    def end(self, stream_id: str, closed: str = "ended") -> dict:
+        """Ends a stream: its recording becomes an .m4a with a length and is queued for
+        transcription. ``closed`` says what ended it. Asking again gets the same answer."""
+        with self._lock:
+            stream = self._streams.get(stream_id)
+            if stream is None:
+                if stream_id in self._ended:
+                    return self._ended[stream_id]
+                raise NotFound("no such stream: it has ended, or never was")
+        with stream.lock:
+            if stream.result is None:
+                stream.closed = closed
+                stream.writer.close()
+                session, stream.session = stream.session, None
+                if session is not None:
+                    session.finalize()
+                    self._settle(stream, session)
+                try:
+                    stream.result = self._finish(stream, closed)
+                except NotFound as e:  # the session was deleted, or the phone sent it without this recording
+                    log.warning("Stream %s ended, but its session no longer has the recording (%s)", stream.id, e)
+                    stream.result = {"id": stream.id, "sessionId": None, "recordingId": None, "durationMs": 0, "closed": closed, "discarded": True, "jobs": []}
+            result = stream.result
+        with self._lock:
+            self._streams.pop(stream_id, None)
+            self._ended[stream_id] = result
+            for old in list(self._ended)[:-50]:
+                del self._ended[old]
+            last = not self._streams
+        if last:
+            self._rest_live()
+        log.info("Stream %s ended (%s): %s ms", stream_id, closed, result["durationMs"])
+        return result
+
+    def _finish(self, stream: Stream, closed: str) -> dict:
+        """Turns the stream's .aac into the session's finished recording and queues its job."""
+        answer = {"id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id, "durationMs": 0, "closed": closed, "discarded": False, "jobs": []}
+        folder, aac = stream.folder, stream.folder / stream.file
+        frames, valid = adts.whole_frames(aac) if aac.is_file() else (0, 0)
+        if frames == 0:  # nothing ever arrived: no recording was made
+            if not self.library.discard_recording(stream.session_id, stream.rec_id):
+                answer["sessionId"] = None
+            return {**answer, "recordingId": None, "discarded": True}
+        if valid != aac.stat().st_size:  # a frame the server was killed in the middle of
+            with open(aac, "rb+") as f:
+                f.truncate(valid)
+        if stream.lines and stream.saved_lines != len(stream.lines):
+            self._save(stream)
+        name, duration = stream.file, frames * adts.SAMPLES_PER_FRAME * 1000 // adts.aac_rate(stream.sample_rate)
+        m4a = Path(stream.file).with_suffix(".m4a").name
+        tmp = folder / f".{m4a}.{secrets.token_hex(6)}.part"
+        try:
+            media.to_m4a(aac, tmp)
+            os.replace(tmp, folder / m4a)
+            name = m4a
+        except Exception as e:  # noqa: BLE001 - the .aac is a recording as it is, and stays one
+            log.warning("Couldn't turn %s/%s into an .m4a (%s); keeping the .aac", folder.name, stream.file, e)
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.library.finish_recording(stream.session_id, stream.rec_id, name, duration, closed)
+        job = self._queue(stream.session_id, stream.rec_id)
+        return {**answer, "durationMs": duration, "jobs": [job] if job else []}
+
+    def forget_session(self, session_id: str) -> None:
+        """Lets go of the streams into a session that is being deleted."""
+        for stream in self.all():
+            if stream.session_id == session_id:
+                with stream.lock:
+                    stream.closed, stream.session = "deleted", None
+                    stream.writer.abandon()
+                with self._lock:
+                    self._streams.pop(stream.id, None)
+        if not self._streams:
+            self._rest_live()
+
+    def end_all(self, closed: str = "ended") -> None:
+        for stream in self.all():
+            try:
+                self.end(stream.id, closed)
+            except Exception:  # noqa: BLE001 - one stream's trouble mustn't keep the others open
+                log.exception("Couldn't end stream %s", stream.id)
+
+    # -- across restarts --------------------------------------------------------------------
+
+    def recover(self) -> None:
+        """Picks up the streams that a server which stopped left unfinished. One whose sender
+        has been gone for ten minutes ends here and now; the others wait for theirs."""
+        for entry, rec_id, about in self.library.unfinished_streams():
+            try:
+                stream = self._reopen(entry, rec_id, about)
+            except Exception:  # noqa: BLE001 - one bad folder mustn't keep the server from starting
+                log.exception("Couldn't pick up the stream into %s", entry.folder.name)
+                continue
+            if time.monotonic() - stream.last_seen > self.idle_close_s:
+                self.end(stream.id, "idle")
+        if self._streams:
+            self._look_after()
+
+    def _reopen(self, entry: Entry, rec_id: str, about: dict) -> Stream:
+        rec = entry.recording(rec_id)
+        path = entry.folder / rec["file"]
+        rate, channels = about.get("sampleRate"), about.get("channels")
+        if not (isinstance(rate, int) and rate > 0 and channels in (1, 2)):
+            raise ValueError("the sidecar doesn't say what form the stream's audio has")
+        # How long ago the last piece arrived, before the file is touched again.
+        idle = max(time.time() - path.stat().st_mtime, 0.0) if path.is_file() else self.idle_close_s + 1
+        writer = adts.Writer(path, rate, channels, append=True)
+        frame_bytes = 2 * channels
+        # Where the sender carries on. A stream that was closed in good order wrote that down;
+        # otherwise it is what the frames on the disk give back whole (all but the last).
+        base = about.get("base") if isinstance(about.get("base"), dict) else {}
+        frames_then, offset_then = int(base.get("frames") or 0), int(base.get("offset") or 0)
+        since = max(writer.frames - frames_then - 1, 0) * adts.SAMPLES_PER_FRAME * rate // writer.rate
+        offset = offset_then + since * frame_bytes
+        self.library.update_stream(entry.id, rec_id, base={"frames": writer.frames, "offset": offset})
+        live = entry.desktop_transcript(rec_id)
+        lines = live["segments"] if live and live.get("live") else []
+        stream_id = about.get("id") if isinstance(about.get("id"), str) and about.get("id") else secrets.token_hex(8)
+        stream = Stream(stream_id, entry.id, rec, entry.folder, rate, channels, str(about.get("source") or ""), writer, base=offset, lines=lines)
+        stream.last_seen = time.monotonic() - idle
+        with self._lock:
+            self._streams[stream.id] = stream
+        log.info("Picked up stream %s into %s/%s at offset %d (%d ms)", stream.id, entry.folder.name, rec["file"], offset, stream.position_ms)
+        return stream
+
+    def close(self) -> None:
+        """The server is stopping: what has arrived is written out and synced, and each stream
+        notes where it stands, so that the next start can pick it up exactly there."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(5.0)
+            self._thread = None
+        for stream in self.all():
+            with stream.lock:
+                if stream.closed is not None:
+                    continue
+                stream.closed, stream.session = "stopped", None
+                try:
+                    stream.writer.close()
+                    self._save(stream, force=True)
+                    self.library.update_stream(stream.session_id, stream.rec_id, base={"frames": stream.writer.frames, "offset": stream.offset})
+                except Exception:  # noqa: BLE001 - shutting down goes on
+                    log.exception("Couldn't close stream %s cleanly", stream.id)
+        with self._lock:
+            self._streams.clear()
+        if self.live is not None:
+            self.live.unload()
+
+    # -- looking after them -----------------------------------------------------------------
+
+    def _look_after(self) -> None:
+        """Starts the thread that looks after the streams, and the live engine's loading."""
+        with self._lock:
+            if self._thread is None and not self._stop.is_set():
+                self._thread = threading.Thread(target=self._run, name="streams", daemon=True)
+                self._thread.start()
+            if self.live is None or self._live_state not in ("idle", "failed"):
+                return
+            self._live_state, self._live_error = "loading", None
+        threading.Thread(target=self._load_live, name="live-text-load", daemon=True).start()
+
+    def _load_live(self) -> None:
+        try:
+            if self._before_live is not None:
+                self._before_live()
+            self.live.load()
+        except Exception as e:  # noqa: BLE001 - no live text; the recording goes on
+            log.warning("Live text isn't available: %s", e)
+            with self._lock:
+                self._live_state, self._live_error = "failed", (str(e).splitlines()[0][:300] if str(e) else type(e).__name__)
+            return
+        with self._lock:
+            self._live_state = "ready"
+            unused = not self._streams
+        if unused:
+            self._rest_live()
+
+    def _rest_live(self) -> None:
+        """Unloads the live engine when no stream is left, so the jobs that follow have the
+        memory (the GPU's, above all) to themselves."""
+        with self._lock:
+            if self.live is None or self._streams or self._live_state != "ready":
+                return
+            self._live_state = "idle"
+        with self._live_lock:
+            if not self._streams:
+                try:
+                    self.live.unload()
+                except Exception:  # noqa: BLE001
+                    log.exception("Couldn't unload the live engine")
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.tick_s):
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 - the thread has to outlive any one failure
+                log.exception("Looking after the streams failed")
+
+    def tick(self) -> None:
+        """One round: end the idle streams, sync and save the others, bring the live text up to date."""
+        now = time.monotonic()
+        for stream in self.all():
+            if stream.closed is None and now - stream.last_seen > self.idle_close_s:
+                log.info("Stream %s has had no sender for %d s", stream.id, int(now - stream.last_seen))
+                try:
+                    self.end(stream.id, "idle")
+                except Exception:  # noqa: BLE001
+                    log.exception("Couldn't end idle stream %s", stream.id)
+        streams = [s for s in self.all() if s.closed is None]
+        for stream in streams:
+            if now - stream.synced_at >= SYNC_EVERY_S:
+                stream.sync()
+        self._live_round(streams)
+        for stream in streams:
+            lines = len(stream.lines) != stream.saved_lines and now - stream.saved_at >= SAVE_LINES_EVERY_S
+            length = stream.position_ms != stream.saved_ms and now - stream.saved_at >= SAVE_LENGTH_EVERY_S
+            if lines or length:
+                with stream.lock:
+                    if stream.closed is None:
+                        try:
+                            self._save(stream)
+                        except Exception:  # noqa: BLE001 - tried again in a few seconds
+                            log.exception("Couldn't save the live text of stream %s", stream.id)
+                            stream.saved_at = now
+
+    def _live_round(self, streams: list[Stream]) -> None:
+        if self.live is None or self._live_state != "ready":
+            return
+        for stream in streams:
+            if stream.session is None and stream.live_note is None:
+                stream.hear(self.live.open())
+        with self._live_lock:
+            hearing = [(s, s.session) for s in streams if s.session is not None]
+            if not hearing or self._live_state != "ready":
+                return
+            try:
+                self.live.step([session for _, session in hearing])
+            except Exception as e:  # noqa: BLE001 - live text stops; the recordings go on
+                log.exception("Live text failed")
+                with self._lock:
+                    self._live_state, self._live_error = "failed", (str(e).splitlines()[0][:300] if str(e) else type(e).__name__)
+                for stream, _ in hearing:
+                    stream.session = None
+                return
+            for stream, session in hearing:
+                stream.take_lines(session)
+                if getattr(session, "overrun", False):
+                    stream.session, stream.live_note = None, "Live text fell too far behind and stopped. The recording goes on."
+
+    def _settle(self, stream: Stream, session: LiveSession) -> None:
+        """Has the live engine settle a session's last phrase now, if it gets round to it in time."""
+        if self.live is None or self._live_state != "ready" or not self._live_lock.acquire(timeout=LAST_PHRASE_WAIT_S):
+            return
+        try:
+            if self._live_state == "ready":
+                self.live.step([session])
+                stream.take_lines(session)
+        except Exception as e:  # noqa: BLE001 - the lines so far stand
+            log.warning("Couldn't settle the last live phrase of stream %s: %s", stream.id, e)
+        finally:
+            self._live_lock.release()
+
+    def _save(self, stream: Stream, force: bool = False) -> None:
+        """Puts the stream's settled lines and its length so far into the session's files,
+        where the session page of any viewer finds them."""
+        count, length = len(stream.lines), stream.position_ms
+        if not force and count == stream.saved_lines and length == stream.saved_ms:
+            return
+        live = self.live
+        self.library.set_live_text(
+            stream.session_id, stream.rec_id, stream.lines[:count],
+            model=live.id if live else "live", model_name=f"Live text ({live.name})" if live else "Live text",
+            duration_ms=length, device=live.device if live else None,
+        )
+        stream.saved_lines, stream.saved_ms, stream.saved_at = count, length, time.monotonic()
+
+
+def check_format(body: Any) -> tuple[int, int, str, str | None, str | None]:
+    """What a request to start a stream asks for: sample rate, channels, source, session, title."""
+    if not isinstance(body, dict):
+        raise BadInput('expected {"format": "pcm_s16le", "sampleRate": 48000, "channels": 2}')
+    if body.get("format", PCM) != PCM:
+        raise BadInput(f"the only format streams take is {PCM}: 16-bit little-endian PCM, channels interleaved")
+    rate, channels = body.get("sampleRate"), body.get("channels")
+    if isinstance(rate, bool) or not isinstance(rate, int) or not 8_000 <= rate <= 192_000:
+        raise BadInput("sampleRate must be a whole number from 8000 to 192000")
+    if isinstance(channels, bool) or channels not in (1, 2):
+        raise BadInput("channels must be 1 or 2")
+    source = body.get("source", "")
+    if not isinstance(source, str) or len(source) > 200:
+        raise BadInput("source must be a short text saying what is recording")
+    session_id = body.get("sessionId")
+    if session_id is not None and not (isinstance(session_id, str) and fmt.SESSION_ID.fullmatch(session_id)):
+        raise BadInput("invalid session id")
+    title = body.get("title")
+    if title is not None and (not isinstance(title, str) or len(title) > 10_000):
+        raise BadInput("title must be text")
+    return rate, channels, " ".join(source.split()), session_id, (title.strip() or None) if title else None

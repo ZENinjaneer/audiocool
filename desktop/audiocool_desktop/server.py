@@ -7,22 +7,28 @@ Web UI: ``/`` serves a single-page app from ``static/``; it talks to ``/ui/api/.
 only served to this computer (loopback or one of its own addresses, with a matching Host
 header), and requests that change something must carry an ``X-AudioCool: 1`` header, which a
 cross-site page can't add without a CORS preflight that this server never approves.
+
+``remote_ui`` (off unless asked for) serves the web UI to other machines as well. It has no
+login, so that hands the library to whoever can reach the port; the Host header must still be
+one of this machine's addresses or names.
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
 import logging
 import os
 import secrets
 import shutil
+import socket
 import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import quote
 
 import segno
@@ -39,7 +45,9 @@ from . import media, models_cache, netinfo
 from . import sessionfmt as fmt
 from .app import App
 from .library import PHONE_MODEL, PHOTO_NAME, Entry, NotFound
+from .engines.live import can_do_live
 from .search import search_entries
+from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Conflict, Stream, check_format
 from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME
 from .sessionfmt import AUDIO_NAME, SESSION_ID, BadInput
 
@@ -77,6 +85,34 @@ async def read_json(request: Request, limit: int = JSON_LIMIT, required: bool = 
         return json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise BadInput(f"invalid JSON: {e}") from e
+
+
+async def read_body(request: Request, limit: int) -> bytes:
+    """A small request body, whole; refused once it is longer than ``limit``."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise BadInput("request body too large")
+    return bytes(body)
+
+
+def whole_number(request: Request, name: str) -> int | None:
+    """A query parameter that counts something (0 or more), or None if it isn't given."""
+    value = request.query_params.get(name)
+    if value is None:
+        return None
+    if not (value.isascii() and value.isdigit() and len(value) <= 18):
+        raise BadInput(f"{name} must be a whole number")
+    return int(value)
+
+
+def host_name(header: str) -> str:
+    """The host of a Host header without its port: "[::1]:8765" gives "::1"."""
+    host = header.strip().lower()
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
 def _fsync_close(f) -> None:
@@ -165,7 +201,10 @@ PHONE_MODELS = {"parakeet-unified-en-0.6b": "Parakeet 0.6B (phone)"}
 def recording_info(app: App, entry: Entry, rec: dict) -> dict:
     owned = entry.desktop_transcript(rec["id"])
     phone_model = rec.get("transcriptModel") if isinstance(rec.get("transcriptModel"), str) else None
-    if owned is not None:
+    if owned is not None and owned.get("live"):
+        # A stream's live text: shown as the transcript until the job's replaces it.
+        source, name = "live", owned.get("modelName") or "Live text"
+    elif owned is not None:
         source = "phone-edited" if owned.get("origin") == "phone" or owned["model"] == PHONE_MODEL else "desktop"
         name = PHONE_MODELS.get(owned["model"], "Phone") if source == "phone-edited" else (owned.get("modelName") or app.registry.name_of(owned["model"]))
     elif rec.get("transcript") is not None:
@@ -206,6 +245,8 @@ def session_summary(app: App, entry: Entry, jobs: list[dict]) -> dict:
         "recordings": recs,
         "activeJobs": active,
         "lastError": next((j["error"] for j in reversed(latest_jobs(jobs)) if j["status"] == "error" and j["error"] != "Cancelled"), None),
+        # Recordings streaming into it right now (see streams.py).
+        "streams": app.streams.for_session(entry.id),
     }
 
 
@@ -215,9 +256,9 @@ def qr_svg(content: str) -> str:
     return buf.getvalue().decode()
 
 
-def pair_info(app: App, port: int) -> dict:
+def pair_info(app: App, port: int, scheme: str = "http") -> dict:
     token = app.config.token
-    urls = [f"http://{ip}:{port}" for ip in netinfo.lan_addresses()]
+    urls = [f"{scheme}://{ip}:{port}" for ip in netinfo.lan_addresses()]
     codes = []
     for url in urls:
         content = f"audiocool://pair?url={quote(url, safe='')}&token={quote(token, safe='')}"
@@ -228,11 +269,18 @@ def pair_info(app: App, port: int) -> dict:
 # ---------------------------------------------------------------------------------------------
 
 
-def create_app(app: App, port: int = 8765) -> FastAPI:
+def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Iterable[str] = (), https: bool = False) -> FastAPI:
+    """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
+    server is reached by; ``https`` says the server is started with a certificate."""
     api = FastAPI(title="AudioCool Desktop", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     api.state.app = app
     lib = app.library
+    url_scheme = "https" if https else "http"
     local_addrs = netinfo.all_local_addresses()
+    own_names = {h.strip().lower() for h in hosts if h.strip()} | {"localhost"}
+    if remote_ui:  # (looking up the full name can take a moment, so only when it is needed)
+        node = os.uname().nodename.lower()
+        own_names |= {node, f"{node}.local", socket.getfqdn().lower()}
     failures: dict[str, list[float]] = {}  # address -> times of recent wrong pairing codes
     penalty: dict[str, asyncio.Lock] = {}
     last_prune = [0.0]
@@ -263,6 +311,19 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         node = os.uname().nodename.lower()
         return host in {"localhost", "127.0.0.1", "::1", "testserver", node, f"{node}.local", app.config.name.lower()} | local_addrs
 
+    def is_this_server(request: Request) -> bool:
+        """Whether a request from another machine names this server in its Host header: one of
+        its names, or any address (an address is nobody else's name). A page on another site
+        whose own name was made to resolve here (DNS rebinding) names itself, and is refused."""
+        host = host_name(request.headers.get("host") or "")
+        if host in own_names or host == app.config.name.lower():
+            return True
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return True
+
     @api.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
@@ -274,9 +335,17 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
                 return error(401, "missing or wrong pairing code", {"WWW-Authenticate": "Bearer"})
             return await call_next(request)
         if not is_local(request):
-            return PlainTextResponse(
-                f"The AudioCool Desktop web UI only opens on this computer: http://localhost:{port}/\n", status_code=403
-            )
+            if not remote_ui:
+                return PlainTextResponse(
+                    f"The AudioCool Desktop web UI only opens on this computer: http://localhost:{port}/\n"
+                    "To use it from another machine, see \"Hosting it on a server\" in desktop/README.md.\n", status_code=403
+                )
+            if not is_this_server(request):
+                name = host_name(request.headers.get("host") or "")[:120]
+                return PlainTextResponse(
+                    f"This AudioCool Desktop isn't known by the name {name!r}. Open it by its address, "
+                    f"or start it with --allow-host {name}\n", status_code=403
+                )
         if request.method not in SAFE_METHODS and request.headers.get("x-audiocool") != "1":
             return error(403, "missing X-AudioCool header")
         response = await call_next(request)
@@ -296,6 +365,11 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
     @api.exception_handler(NotFound)
     async def _missing(_: Request, exc: NotFound):
         return error(404, str(exc))
+
+    @api.exception_handler(Conflict)
+    async def _conflict(_: Request, exc: Conflict):
+        # A piece of a stream sent at the wrong offset: the sender carries on from the right one.
+        return JSONResponse({"error": f"wrong offset: {exc}", "offset": exc.offset, "durable": exc.durable}, status_code=409)
 
     @api.exception_handler(RequestValidationError)
     async def _invalid(_: Request, exc: RequestValidationError):
@@ -378,13 +452,84 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         return import_result(entry, created, transcribe in ("1", "true"))
 
     # ---------------------------------------------------------------------------------------
+    # Streams: recordings that arrive in pieces (streams.py). The phone API and the web UI's
+    # have the same routes, added to each below by stream_routes().
+
+    def lines_held(request: Request) -> int:
+        """?lines=N: how many of the stream's live lines the sender has, so only the rest are sent."""
+        return whole_number(request, "lines") or 0
+
+    async def stream_create(request: Request):
+        rate, channels, source, sid, title = check_format(await read_json(request))
+        if sid is not None:
+            entry_or_404(sid)
+        stream = await run_in_threadpool(app.streams.create, rate, channels, source, sid, title)
+        return JSONResponse(app.streams.state(stream), status_code=201)
+
+    def stream_list():
+        return {"streams": [s.info() for s in app.streams.all() if s.closed is None]}
+
+    def stream_get(stream_id: str, request: Request):
+        return app.streams.state(app.streams.get(stream_id), lines_held(request))
+
+    async def stream_append(stream_id: str, request: Request):
+        """The body is the next piece of PCM, to go at ?offset=N. No body: a keep-alive."""
+        stream: Stream = app.streams.get(stream_id)
+        offset, held = whole_number(request, "offset"), lines_held(request)
+        try:
+            data = await read_body(request, MAX_APPEND_S * stream.sample_rate * stream.frame_bytes)
+        except ClientDisconnect:
+            return Response(status_code=400)
+        await run_in_threadpool(stream.append, offset, data)
+        return app.streams.state(stream, held)
+
+    async def stream_finalize(stream_id: str, request: Request):
+        held = lines_held(request)
+        stream = await run_in_threadpool(app.streams.finalize, stream_id)
+        return app.streams.state(stream, held)
+
+    async def stream_end(stream_id: str):
+        result = await run_in_threadpool(app.streams.end, stream_id)
+        return {**result, "jobs": [queued_job(j) for j in result["jobs"]]}
+
+    async def stream_note(stream_id: str, request: Request):
+        """A note in the stream's session, as the phone writes one while it records:
+        {"text", "offsetMs"}, or {"mark": true, "offsetMs"} to mark the moment."""
+        body = await read_json(request)
+        if not isinstance(body, dict):
+            raise BadInput('expected {"text": "...", "offsetMs": 1234} or {"mark": true, "offsetMs": 1234}')
+        mark, offset = body.get("mark", False), body.get("offsetMs")
+        if not isinstance(mark, bool):
+            raise BadInput("mark must be true or false")
+        text = fmt.MARK_TEXT if mark else body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise BadInput('a note needs some text, or "mark": true to mark the moment')
+        if len(text) > 100_000:
+            raise BadInput("that note is too long")
+        if offset is not None and (isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= fmt.MAX_MS):
+            raise BadInput("offsetMs must be milliseconds from the start of the recording")
+        note = await run_in_threadpool(app.streams.add_note, stream_id, text.strip(), offset)
+        return JSONResponse({"note": note}, status_code=201)
+
+    def stream_routes(prefix: str) -> None:
+        api.add_api_route(f"{prefix}/streams", stream_create, methods=["POST"])
+        api.add_api_route(f"{prefix}/streams", stream_list, methods=["GET"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}", stream_get, methods=["GET"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}", stream_append, methods=["PATCH"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}/finalize", stream_finalize, methods=["POST"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}/end", stream_end, methods=["POST"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}/notes", stream_note, methods=["POST"])
+
+    # ---------------------------------------------------------------------------------------
     # Phone API
 
     @api.get("/api/v1/ping")
     def ping():
         # The phone sends its summaries' prompts here when this has a model for them.
         summaries = {"id": MODEL_ID, "name": MODEL_NAME} if app.summaries.ready else None
-        return {"app": APP_ID, "version": API_VERSION, "name": app.config.name, "models": app.registry.models(), "summaries": summaries}
+        return {"app": APP_ID, "version": API_VERSION, "name": app.config.name, "models": app.registry.models(), "summaries": summaries,
+                # A recording can be sent as it is made (the streams routes), in these formats.
+                "streams": {"formats": [PCM], "max": MAX_STREAMS}}
 
     @api.post("/api/v1/reply")
     async def reply(request: Request):
@@ -477,6 +622,8 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
     async def post_import(request: Request):
         return await receive_import(request)
 
+    stream_routes("/api/v1")
+
     @api.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def api_unknown(rest: str):
         raise NotFound("no such API endpoint")
@@ -504,6 +651,13 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
             "gpu": reg.gpu_name,
             "port": port,
             "activeJobs": app.jobs.active_count(),
+            # For the Record page: recordings streaming in now, the model that writes their live
+            # text (None: there is no live text) and what it runs on, and how this server is served.
+            "streams": len([s for s in app.streams.all() if s.closed is None]),
+            "liveModel": app.streams.live.name if app.streams.live else None,
+            "liveDevice": app.streams.live.device if app.streams.live else None,
+            "remoteUi": remote_ui,
+            "https": https,
         }
 
     @api.get("/ui/api/sessions")
@@ -549,6 +703,7 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
     @api.delete("/ui/api/sessions/{sid}")
     def ui_delete(sid: str):
         entry_or_404(sid)
+        app.streams.forget_session(sid)
         app.jobs.forget_session(sid)
         lib.delete(sid)
         return {"deleted": sid}
@@ -645,12 +800,12 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
 
     @api.get("/ui/api/pair")
     def ui_pair():
-        return pair_info(app, port)
+        return pair_info(app, port, url_scheme)
 
     @api.post("/ui/api/pair/reset")
     def ui_pair_reset():
         app.config.reset_token()
-        return pair_info(app, port)
+        return pair_info(app, port, url_scheme)
 
     @api.post("/ui/api/import/path")
     async def ui_import_path(request: Request):
@@ -710,10 +865,17 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
         await run_in_threadpool(app.summaries.delete)
         return app.summaries.status()
 
+    def live_models() -> list[str]:
+        """The models that can write live text: those that recognize a piece of audio by themselves."""
+        reg = app.registry
+        return [m for m in reg.order if can_do_live(reg.specs[m].factory(reg.device_for(reg.specs[m])))]
+
     @api.get("/ui/api/settings")
     def ui_settings():
         return {"library": str(lib.root), "name": app.config.name, "defaultModel": app.registry.default_id,
-                "libraryOverridden": app.config.library_overridden}
+                "libraryOverridden": app.config.library_overridden,
+                # The model for live text: None for the default model, which is how it starts out.
+                "liveModel": app.config.live_model, "liveModels": live_models()}
 
     @api.put("/ui/api/settings")
     async def ui_settings_put(request: Request):
@@ -730,6 +892,11 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
                 raise BadInput(f"unknown model {model!r}")
             app.config.update(defaultModel=model)
             app.registry.preferred_default = model
+        if "liveModel" in body:
+            model = body["liveModel"] or None  # nothing: the default model
+            if model is not None and model not in live_models():
+                raise BadInput(f"{model!r} isn't a model that can write live text")
+            app.config.update(liveModel=model)
         if "library" in body:
             if not isinstance(body["library"], str) or not body["library"].strip():
                 raise BadInput("the library folder can't be empty")
@@ -743,6 +910,8 @@ def create_app(app: App, port: int = 8765) -> FastAPI:
             else:
                 await run_in_threadpool(lib.refresh, True)  # same folder: just look at it again
         return ui_settings()
+
+    stream_routes("/ui/api")
 
     @api.api_route("/ui/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def ui_unknown(rest: str):

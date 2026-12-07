@@ -27,12 +27,16 @@ Runner = Callable[[dict, Callable[[float], None], Callable[[], bool]], dict | No
 
 
 class JobQueue:
-    def __init__(self, db_path: Path, runner: Runner, idle_callback: Callable[[], None] | None = None, idle_every_s: float = 30.0):
+    def __init__(self, db_path: Path, runner: Runner, idle_callback: Callable[[], None] | None = None, idle_every_s: float = 30.0,
+                 hold: Callable[[], bool] | None = None):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runner = runner
         self.idle_callback = idle_callback
         self.idle_every_s = idle_every_s
+        #: While this says so, no job is started (one that is running goes on): a recording is
+        #: streaming in, and its live text has the machine, as on the phone while it records.
+        self.hold = hold
         self._db = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
@@ -116,6 +120,11 @@ class JobQueue:
                 (limit,),
             ).fetchall()
             return [self._row(r) for r in active] + [self._row(r) for r in done]
+
+    @property
+    def busy(self) -> bool:
+        """Whether a job is running at this moment."""
+        return self._running is not None
 
     def active_count(self) -> int:
         with self._lock:
@@ -221,10 +230,11 @@ class JobQueue:
     def _loop(self) -> None:
         last_idle_check = time.monotonic()
         while not self._stop.is_set():
-            job = self._next()
+            held = self.hold is not None and self.hold()
+            job = None if held else self._next()
             if job is None:
                 self._idle.set()
-                self._wake.wait(timeout=5.0)
+                self._wake.wait(timeout=0.25 if held else 5.0)  # held: look again soon, a job may be waiting
                 self._wake.clear()
                 if self.idle_callback and time.monotonic() - last_idle_check > self.idle_every_s:
                     last_idle_check = time.monotonic()

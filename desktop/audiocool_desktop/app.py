@@ -8,8 +8,10 @@ from pathlib import Path
 from . import DESKTOP_DIR, audio, models_cache
 from .config import Config
 from .engines import Registry, is_gpu_failure
+from .engines.live import LiveEngine, default_live
 from .jobs import JobQueue
 from .library import Library
+from .streams import StreamManager
 from .summaries import Summaries
 
 log = logging.getLogger(__name__)
@@ -19,7 +21,11 @@ UNLOAD_AFTER_S = 600
 
 
 class App:
-    def __init__(self, config: Config, registry: Registry, start_worker: bool = True, summaries: Summaries | None = None):
+    def __init__(self, config: Config, registry: Registry, start_worker: bool = True, summaries: Summaries | None = None,
+                 live: LiveEngine | bool | None = True):
+        """``live`` is the engine that gives recordings text while they stream in: True for the
+        usual one (the registry's own model: the default one, or the settings' "liveModel"),
+        None for none, or a stand-in."""
         self.config = config
         self.registry = registry
         # Gemma 4 26B for the phone's summaries, once it's downloaded (see summaries.py).
@@ -31,18 +37,35 @@ class App:
             config.home / "jobs.db",
             runner=self.run_job,
             idle_callback=lambda: registry.unload_if_idle(UNLOAD_AFTER_S),
+            hold=lambda: self.streams.busy,
         )
+        # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
+        # stream that ends queues its recording for the default model, like an import. The live
+        # text comes from the registry's one loaded model too, once a job that is running has
+        # finished with it. The summary model makes way as it does for a transcription.
+        if live is True:
+            live = default_live(registry, wanted=lambda: config.live_model, busy=lambda: self.jobs.busy)
+        self.streams = StreamManager(
+            self.library,
+            queue=lambda session_id, rec_id: self.jobs.submit(session_id, rec_id, registry.default_id),
+            live=live or None,
+            before_live=self.summaries.release,
+        )
+        self.streams.recover()
         if start_worker:
             self.jobs.start()
 
     def close(self) -> None:
+        self.streams.close()
         self.jobs.close()
         self.registry.unload()
         self.summaries.close()
 
     def set_library(self, path: Path) -> None:
+        self.streams.end_all()  # they belong to the library that is being left
         self.config.update(library=str(path))
         self.library.set_root(self.config.library)
+        self.streams.recover()
 
     def run_job(self, job: dict, progress, cancelled) -> dict:
         """Transcribes one recording and stores the result (called on the worker thread)."""

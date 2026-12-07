@@ -6,8 +6,16 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 from .. import audio as audio_io
-from .base import Cancelled, Engine, IsCancelled, Progress, Result
+from .base import SR, Cancelled, Engine, IsCancelled, Progress, Result
+from .live import RerunLive
+from .segmenter import Word
+
+NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+#: ``recognize`` hears one word in every half second.
+WORD_S = 0.5
 
 
 class FakeEngine(Engine):
@@ -38,3 +46,49 @@ class FakeEngine(Engine):
             {"s": half, "e": max(duration_ms, half + 1), "t": f"Second half by {self.id}."},
         ]
         return Result(segments=segments, duration_ms=duration_ms, device=self.device)
+
+    def recognize(self, chunks: list[np.ndarray], offsets_s: list[float], progress: Progress, cancelled: IsCancelled) -> list[list[Word]]:
+        """A word for every half second of each chunk, counting up as a sentence: "One two three."."""
+        if self.fail:
+            raise RuntimeError(self.fail)
+        out = []
+        for chunk, offset in zip(chunks, offsets_s):
+            count = max(int(len(chunk) / SR / WORD_S), 1)
+            words = [Word(NUMBERS[i % len(NUMBERS)], offset + i * WORD_S, offset + i * WORD_S + 0.4) for i in range(count)]
+            words[0].text = words[0].text.capitalize()
+            words[-1].text += "."
+            out.append(words)
+        return out
+
+
+class EnergyDetector:
+    """Stands in for the speech detector: a window is speech when it is loud enough, so a test's
+    tone is a phrase and the silence after it ends one."""
+
+    def __init__(self, level: float = 0.02):
+        self.level = level
+
+    def probabilities(self, windows: np.ndarray) -> np.ndarray:
+        return (np.sqrt(np.mean(np.square(windows), axis=1)) >= self.level).astype(np.float32)
+
+
+class FakeLive(RerunLive):
+    """Live text for tests: the real phrase logic, hearing with ``EnergyDetector`` and
+    recognizing with a ``FakeEngine`` (kept as ``engine``, so a test can make it fail)."""
+
+    def __init__(self, live_id: str = "fake-live", name: str = "Fake live", **options):
+        self.engine = FakeEngine(live_id, name)
+        self.load_gate: threading.Event | None = None  # when set by a test, loading waits for it
+        self.fail_load: str | None = None
+        self.loads = 0
+        super().__init__(live_id, name, make=lambda device: self.engine, detector=EnergyDetector, **options)
+
+    def load(self) -> None:
+        if self.loaded:
+            return
+        if self.load_gate is not None:
+            self.load_gate.wait(10)
+        if self.fail_load:
+            raise RuntimeError(self.fail_load)
+        self.loads += 1
+        super().load()

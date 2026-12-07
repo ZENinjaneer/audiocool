@@ -288,6 +288,20 @@ def format_date(ms: int) -> str:
     return f"{dt.strftime('%b')} {dt.day}, {dt.year} · {hour}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
 
 
+#: The text of a note that only marks a moment (the app's MARK_TEXT).
+MARK_TEXT = "★ Marked"
+
+
+def default_title(ms: int) -> str:
+    """'Tue Sep 22, 3:05 PM' in local time: what the app calls a session until it is renamed."""
+    try:
+        dt = datetime.fromtimestamp(int(ms) / 1000)
+    except (OverflowError, OSError, ValueError):
+        return "Untitled"
+    hour = dt.hour % 12 or 12
+    return f"{dt.strftime('%a %b')} {dt.day}, {hour}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
+
+
 def time_label(session: dict, rec_id: str | None, offset_ms: int) -> str | None:
     """'03:12', or '#2 03:12' when the session has several recordings; None if the recording is gone."""
     number = recording_number(session, rec_id)
