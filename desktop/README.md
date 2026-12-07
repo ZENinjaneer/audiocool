@@ -4,10 +4,17 @@ A companion for the AudioCool Android app that runs on your PC. Over the same Wi
 sends its recording sessions (audio plus timestamped notes) to the desktop; the desktop
 transcribes them with much larger speech models on the GPU and sends the better transcripts
 back. In the browser you can browse, play, search and export everything. Recordings made
-elsewhere come in too: any audio or video file can be imported as a session.
+elsewhere come in too: any audio or video file can be imported as a session. And it records by
+itself: the page the web UI opens on records from the browser's microphone straight into the
+library, so the desktop can be used without the phone, on this computer or
+[hosted on a server](#hosting-it-on-a-server).
 
 ![Session page](docs/screenshots/session-light.png)
 
+- **Record** (the page the web UI opens on): from the browser's microphone into the library as
+  it is spoken, with all the microphone's channels, live text, notes linked to the moment they
+  were begun, and marks. When the recording stops it is an ordinary session, transcribed again
+  with the default model.
 - **Library** in the phone's backup layout (one folder per session), so a phone backup folder can
   be imported or used directly as the library.
 - **Import of any audio or video file** (m4a, mp3, wav, flac, ogg, mp4, mkv, webm…) as a session,
@@ -26,10 +33,11 @@ elsewhere come in too: any audio or video file can be imported as a session.
   CUDA 12.8 build and Google's 4-bit QAT model, pinned versions, checked by SHA-256) goes into
   `desktop/.cache/summaries`. The model loads on the first request (about 15 s) and unloads after
   five minutes without one, so the GPU is free for transcribing.
-- **Web UI** (this computer only): library, search with highlighted hits, a player with note
-  markers, a transcript that follows playback, inline editing, import, export (Markdown, SRT,
-  TXT), pairing with a QR code, and the job queue.
-- **Phone API** on port 8765, protected by the pairing code.
+- **Web UI** (this computer only, unless it is switched on for others): recording, library,
+  search with highlighted hits, a player with note markers, a transcript that follows playback,
+  inline editing, import, export (Markdown, SRT, TXT), pairing with a QR code, and the job queue.
+- **Phone API** on port 8765, protected by the pairing code. Any recorder can also send a
+  recording through it as it is made (the [streams](#streams-a-recording-sent-as-it-is-made) routes).
 
 ## Run it
 
@@ -53,19 +61,23 @@ and starts downloading the default model (about 6 GB, into `desktop/.cache/huggi
   Library:                  /home/you/AudioCool Library
   GPU:                      NVIDIA GeForce RTX 5090 Laptop GPU (CUDA)
   Default model:            Qwen3-ASR 1.7B
+  Live text (recording):    Qwen3-ASR 1.7B (GPU)
   Summaries for the phone:  Gemma 4 26B (ready)
 ────────────────────────────────────────────────────────────────
 ```
 
-Open the web UI, go to **Pair** and scan the QR code with the phone (or type the address and the
-code). Ctrl+C stops the server; the job queue picks up where it left off on the next start.
+Open the web UI: it opens on **Record**. To use the phone, go to **Pair** and scan the QR code
+with it (or type the address and the code). Ctrl+C stops the server; the job queue picks up where
+it left off on the next start, and so does a recording that was streaming in (below).
 
 Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run only),
-`--home DIR` (settings folder), `--no-prefetch`. Also `./run.sh test` and `./run.sh benchmark`.
+`--home DIR` (settings folder), `--no-prefetch`, and for [hosting it on a server](#hosting-it-on-a-server)
+`--remote-ui`, `--allow-host NAME`, `--https-cert FILE` with `--https-key FILE`, and
+`--https-self-signed`. Also `./run.sh test` and `./run.sh benchmark`.
 
 | Setting | Where |
 |---|---|
-| Pairing code, library folder, computer name, default model | `~/.config/audiocool-desktop/config.json` (change them on the Settings/Pair pages); `$AUDIOCOOL_HOME` moves this folder |
+| Pairing code, library folder, computer name, default model, the model for live text | `~/.config/audiocool-desktop/config.json` (change them on the Settings/Pair pages); `$AUDIOCOOL_HOME` moves this folder |
 | Job queue | `~/.config/audiocool-desktop/jobs.db` (SQLite) |
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
@@ -105,7 +117,73 @@ Remove-NetFirewallHyperVRule -Name "AudioCool-Desktop"
 ```
 
 The phone must be on the same network as the PC (not a guest network that isolates clients).
-The web UI only opens on the PC itself; other devices get only the token-protected API.
+The web UI only opens on the PC itself; other devices get only the token-protected API (unless
+the web UI is switched on for them, next).
+
+## Hosting it on a server
+
+AudioCool Desktop can run on one machine, a server with a GPU say, and be used from the browser
+of another: open it, press the red button, talk. Nothing about that is on by default. Two things
+stand between a browser on another machine and the Record page, and there are two ways past them.
+
+**1. The web UI answers only the computer it runs on.** `--remote-ui` (or
+`AUDIOCOOL_REMOTE_UI=1`) serves it to other machines as well.
+
+> **The web UI has no login.** With `--remote-ui`, anyone who can reach the port can read, play,
+> change and delete every recording and transcript in the library, record into it, see the
+> pairing code and change the settings. Use it only on a network where every machine and person
+> that can reach the port may do all of that. The server says so when it starts. If that isn't
+> your network, use the SSH tunnel below instead.
+
+The page must still be opened by one of the server's own addresses or names (its host name, its
+full name, `localhost`); a request that names anything else in its `Host` header is refused, so
+that a page on some other website can't read the library through a visitor's browser by having
+its own name point at the server. If you open the server by another name (an alias in your DNS),
+say so: `--allow-host recorder.example`, as often as needed.
+
+**2. Browsers give a page the microphone only over HTTPS or on `localhost`.** Over plain HTTP at
+the server's address the library works, but the Record page can't record, and says so. For HTTPS:
+
+- `--https-cert FILE --https-key FILE` serve with a certificate you have (PEM). One from an
+  authority your devices already trust, for the name you open the server by, is the best there is:
+  no warning anywhere, and the phone can pair over HTTPS too.
+- `--https-self-signed` makes one with the `openssl` command (which has to be installed) and
+  keeps it in the settings folder (`~/.config/audiocool-desktop/tls`): for the machine's host
+  name, its full name, `localhost`, its LAN addresses and any `--allow-host` names, good for a
+  little over a year, and made again when it has run out or the addresses have changed. The
+  browser warns that it doesn't know who signed it, once; tell it to go on. **The phone app
+  doesn't accept such a certificate**, so the phone can't pair with a server run this way.
+
+With either, everything is HTTPS: the web UI, the phone API and the address in the pairing QR code.
+
+```sh
+./run.sh --remote-ui --https-self-signed      # then open https://<server address>:8765/
+```
+
+**Or: an SSH tunnel, which needs neither switch.** On the machine with the browser:
+
+```sh
+ssh -L 8765:localhost:8765 you@server         # then open http://localhost:8765/
+```
+
+The browser then talks to its own `localhost`, which browsers treat as secure, so the microphone
+works; the server sees a request from itself, so the web UI is served without `--remote-ui`; and
+nothing crosses the network unencrypted. Start the server with `--host 127.0.0.1` if nothing else
+(the phone) needs to reach it. One caution for a server other people can log into: the web UI
+trusts every program on the machine it runs on, which there means every account.
+
+| Opened as | Switches on the server | Library | Recording | Who can use the web UI |
+|---|---|---|---|---|
+| `http://localhost:8765/` on the server itself | none | yes | yes | that machine |
+| `http://localhost:8765/` through `ssh -L` | none | yes | yes | that machine, and whoever has an SSH login |
+| `http://<server>:8765/` | `--remote-ui` | yes | no: the browser refuses the microphone | anyone who can reach the port |
+| `https://<server>:8765/` | `--remote-ui` and an HTTPS option | yes | yes | anyone who can reach the port |
+
+While a recording runs, the browser sends the microphone's audio to the server about four times
+a second and nothing is kept in the browser but the last second or two, so closing the tab or
+losing the network loses almost nothing: what arrived is in the library already. If the server
+can't be reached, the page keeps recording, holds the audio and sends it when the server answers
+again, even when the server was restarted in between.
 
 ## The library
 
@@ -129,6 +207,18 @@ desktop's transcripts survive and are merged back in. `session.json` stays in th
 with each recording's `transcriptModel` saying which model made its transcript (the desktop's id
 for desktop transcripts, whatever the phone sent otherwise), so a library folder can also go back
 into the phone's backup folder.
+
+A recording that arrives as a stream (the Record page, or any recorder using the
+[streams](#streams-a-recording-sent-as-it-is-made) routes) is in the library from its first
+moment, as a session the phone could have made while recording: `recording-N.aac` (ADTS AAC, the
+form the phone records in, with all the channels it was sent; 96 kbps a channel) growing as the
+audio arrives, synced to the disk about once a second, with no length yet. When the stream ends
+the file becomes `recording-N.m4a` without being encoded again and the recording gets its
+length. `audiocool-desktop.json` keeps what sent it under `streams`:
+`"streams": {"<recording id>": {"id": "<stream id>", "format": "pcm_s16le", "sampleRate": 48000, "channels": 2, "source": "Browser microphone: USB Audio", "state": "ended", "startedAt": 1790000000000, "endedAt": 1790000360000, "closed": "ended"}}`
+(`state` is `live` while it runs; `closed` says what ended it: `ended` by its sender, or `idle`
+after ten minutes without one). The text made while it streams is kept as the recording's
+transcript, marked `"live": true`, until the transcription job's replaces it.
 
 An `audiocool-desktop.json` that can't be read is never replaced by an empty one. While reading
 it fails (a network folder that has dropped out, say), the session is left out of the library
@@ -227,6 +317,41 @@ cached GPU memory is handed back after every job. If the GPU runs out of memory 
 program holds most of it), the batch is halved and retried, down to one chunk at a time; if CUDA
 still fails (or the driver errors), the job is retried on the CPU and the job list says so.
 Without CUDA, the CPU Parakeet is the default.
+
+**Live text.** While a recording streams in, the words that show are written by the default
+model, the best one there is: Qwen3-ASR 1.7B where there is a GPU. It is the very model, loaded
+once, that transcribes the recording afterwards, so nothing is loaded twice and the live words
+come from the model the saved transcript will come from. Live lines need no word timing, so
+Qwen3-ASR's aligner is left out of it. `"liveModel"` in `config.json` (Settings › Live text
+while recording) names another model for it; unset, it is the default model. Without a GPU the
+best model can't keep up with speech (Qwen3-ASR on a CPU runs at about real time), so live text
+is then the CPU Parakeet whatever is set, which there is the default model anyway.
+
+Each stream has a speech detector of its own (Silero, its recurrent state kept for as long as
+the stream runs), which finds phrases by the rules of the phone's live transcription: a phrase
+starts after a quarter of a second of speech, ends after half a second of silence, and is cut at
+its quietest moment if it runs past 12 s. The phrase that is open is recognized again once a
+second more of it has arrived, which gives the tail that may still change; a phrase that has
+ended is recognized a last time and settled as a line. If recognizing takes longer than that
+second, the updates come less often; no faster, weaker model takes over. All streams' phrases go
+to the model in one batch. The settled lines are saved every few seconds as the recording's
+transcript, marked as live text, so anyone looking at the session sees them.
+
+Live text is a preview and nothing depends on it. If the model can't be loaded or fails, the
+recording goes on without it. When the recording ends, the ordinary job transcribes all of it
+again with the default model, with its words timed, and that replaces the live text.
+Transcription jobs wait while any recording is streaming in, as they do on the phone while it
+records. A job that is already running goes on, and live text starts when it has finished,
+since the two use one loaded model.
+
+How far behind the live text runs has been measured on a CPU only (a Ryzen 5 220 laptop, six
+PyTorch threads, no GPU, so with the CPU Parakeet), by sending the 11 s test clip through the
+streams API at the speed it was recorded (`tools/live_lag.py`): the server's own figure with each
+answer had a median of 1.0 s and a worst case of 1.8 s; the first words of a phrase showed 1.8 s
+after the phrase began, and a line was settled 1.4 s after its last word (1.6 s at worst). The
+words of the live text were the same as the transcript's; the punctuation differed, because each
+phrase is recognized by itself. **Live text from Qwen3-ASR on a GPU has not been measured here**:
+`tools/live_lag.py --url … --token …` measures a running server.
 
 ### Measured speed and accuracy
 
@@ -383,11 +508,14 @@ adapters, the one with the default route first.
  "models": [{"id": "qwen3-asr-1.7b", "name": "Qwen3-ASR 1.7B", "default": true},
             {"id": "parakeet-tdt-0.6b-v3", "name": "Parakeet TDT 0.6B v3", "default": false},
             {"id": "parakeet-tdt-0.6b-v3-cpu", "name": "Parakeet TDT 0.6B v3 (CPU)", "default": false}],
- "summaries": {"id": "gemma-4-26b-a4b", "name": "Gemma 4 26B"}}
+ "summaries": {"id": "gemma-4-26b-a4b", "name": "Gemma 4 26B"},
+ "streams": {"formats": ["pcm_s16le"], "max": 4}}
 ```
 
 `summaries` is `null` until the summary model is downloaded (Settings). `models` has a fourth
 entry, `pandemonium`, once that optional model is [set up](#speaker-by-speaker-optional).
+`streams` says that a recording can be sent as it is made (below), in which formats, and how
+many at once.
 
 **`POST /api/v1/reply`** — body `{"prompt": "<text>", "maxTokens": 140}` → `{"text": "<the model's
 reply>", "model": "gemma-4-26b-a4b"}`. The phone's summary prompts, answered by Gemma 4 26B as a
@@ -483,6 +611,74 @@ and no jobs. 400 for a file that isn't audio or video (a playlist or concat scri
 names other files, is refused too), has no audio stream or can't be decoded, for a missing
 `name`, and for an empty or too large body.
 
+### Streams: a recording sent as it is made
+
+*An addition to the original contract.* A stream is one recording on its way in, from anything
+that can send while it records. Its one real operation is "append these bytes at this offset",
+in small requests about four times a second, so a dropped connection costs nothing: the sender
+asks where the stream is and carries on. The web UI's Record page uses the same routes, under
+`/ui/api/streams`.
+
+**`POST /api/v1/streams`** — body
+`{"format": "pcm_s16le", "sampleRate": 48000, "channels": 2, "source": "Field recorder", "sessionId": null, "title": null}`
+→ `201` with the stream's state (below), its `offset` 0. `format` is `pcm_s16le` (16-bit
+little-endian PCM, channels interleaved), the only one for now. `sampleRate` is 8000 to 192000;
+the audio is stored at that rate if AAC has it, else at the next AAC rate up (48 kHz at most).
+`channels` is 1 or 2, and both are kept. `source` (up to 200 characters) says what is recording.
+With a `sessionId` the recording is added to that session (404 if there is none); without, a
+session is made for it, called `title` or, like the phone's, after the day and time. From this
+moment the session is in the library, with the recording as `recording-N.aac` and no length yet.
+At most four streams run at once (400 for a fifth). 400 for any other format, rate or channel count.
+
+**`PATCH /api/v1/streams/{id}?offset=N`** — the raw body is the next piece of PCM and `N` the
+number of bytes sent before it → `200` with the state. The piece is encoded and appended to the
+recording at once. If `N` isn't where the stream is, nothing is written and the answer is
+`409 {"error": "wrong offset: …", "offset": <where it is>, "durable": <bytes>}`: send again from
+`offset`. That is the whole of resuming, whether an answer was lost, the connection dropped or
+the server was restarted. A piece must be whole samples (a multiple of 2 bytes × channels) and
+at most 30 s long, a stream at most 12 hours (400 otherwise). **No body is a keep-alive**: the
+state comes back and the stream stays open (`offset` may be left out). 404 once the stream has
+ended. `?lines=K` says the sender already has the first `K` live lines, so only later ones are sent.
+
+The state, which `GET /api/v1/streams/{id}` also gives (and `GET /api/v1/streams` lists the
+streams that are running):
+
+```json
+{"id": "9c41d07be2a35f68", "sessionId": "0f3a9c2e7b1d", "recordingId": "4be0a1c93d77",
+ "offset": 1152000, "durable": 1126400,
+ "lines": [{"id": 0, "s": 420, "e": 3980, "t": "Let's start with last week's numbers."}],
+ "buffer": "And then the", "bufferStart": 4600, "lagMs": 900,
+ "live": {"state": "ready", "model": "Qwen3-ASR 1.7B", "error": null}}
+```
+
+`offset` is how many bytes the server has; `durable` how many of them are synced to its disk in
+frames that play (within about a second of `offset`; a sender that keeps what it sent after
+`durable` can always resume). `lines` are the live text's settled lines, times in ms from the
+start of the recording; `buffer` is the phrase still being said, which may change, and
+`bufferStart` where it began; `lagMs` is how far the live text is behind the audio. `live.state`
+is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`.
+
+**`POST /api/v1/streams/{id}/finalize`** → the state. Settles the open phrase now instead of at
+the next silence; for a sender that pauses.
+
+**`POST /api/v1/streams/{id}/notes`** — body `{"text": "Budget is due on Friday", "offsetMs": 61200}`,
+or `{"mark": true, "offsetMs": 61200}` to mark the moment without writing anything →
+`201 {"note": {"id": "…", "text": "…", "createdAt": …, "recId": "…", "offsetMs": 61200}}`. The
+note goes into the session as the phone writes its notes, linked to `offsetMs` of the recording
+(left out: where the stream has got to); a mark is a note with the phone's text for one, "★ Marked".
+
+**`POST /api/v1/streams/{id}/end`** →
+`{"id": "…", "sessionId": "…", "recordingId": "…", "durationMs": 360021, "closed": "ended", "discarded": false, "jobs": [{"id": "…", "recordingId": "…", "model": "qwen3-asr-1.7b", "status": "queued"}]}`.
+The recording becomes `recording-N.m4a` without being encoded again, gets its length, and is
+queued for the default model, as if `transcribe` had been called. Asking again gives the same
+answer. A stream that never got any audio leaves no recording (`"discarded": true`), and no
+session either if the session was made for it and holds no note.
+
+A stream nobody has sent to for ten minutes ends by itself (`"closed": "idle"` in the sidecar),
+with the same result. A server that stops while a stream runs leaves a recording that plays up
+to its last whole frame; at its next start it picks the stream up under the same id, at the
+offset the disk bears out, and waits out what is left of the ten minutes for the sender.
+
 ### Differences from the original contract
 
 None in request/response shapes or status codes. Choices the contract left open:
@@ -503,6 +699,12 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
   for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
+- Addition: the streams routes, and `streams` in `ping`. A recording that is streaming in, or
+  whose transcription hasn't run yet, shows its live text as `transcript` (with a
+  `transcriptModel` such as `live-qwen3-asr-1.7b`) in `GET /api/v1/sessions/{id}`, but it
+  isn't listed in `transcriptModels` and counts as not `transcribed`: it is not a transcript the
+  desktop has made.
+- With HTTPS switched on (see Hosting), the phone API is served over HTTPS only.
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
 
@@ -511,11 +713,26 @@ None in request/response shapes or status codes. Choices the contract left open:
 Served at `http://localhost:8765/` to this computer only (loopback or the PC's own addresses,
 with a matching `Host` header, so other sites can't reach it through DNS rebinding); requests that
 change something must carry an `X-AudioCool: 1` header (a cross-site page can't send it without a
-CORS preflight, which is never approved). Plain HTML/CSS/JS in `audiocool_desktop/static`, no
-build step, no CDN: it works offline.
+CORS preflight, which is never approved). `--remote-ui` serves it to other machines too, with no
+login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
+`audiocool_desktop/static`, no build step, no CDN: it works offline.
 
+- **Record**, the page it opens on: a microphone picker, one button to start and to stop, pause,
+  a level meter for each channel and the time recorded. It asks the browser for the microphone
+  as it is (two channels; echo cancellation, noise suppression and automatic gain off) and shows
+  what the browser gave: how many channels, at what rate, from which microphone, and whether any
+  of that processing was left on. "Test the microphone" opens it without recording. The live
+  transcript shows the settled lines and, lighter, the phrase still being said; a quiet line
+  under it says which model writes them and which makes the transcript that is kept. A note typed
+  while recording is linked to the moment its first letter was typed, and "Mark" marks a moment
+  without writing anything; both go into the session as the phone's notes do. Stopping opens
+  the session, where the recording is being transcribed with the default model. The recording
+  goes on while other pages are open (the navigation shows its time), and a tab that is closed
+  ends it, saved. Where the browser won't give the page the microphone (plain HTTP on another
+  machine), the page says why and what to do. How many channels arrive is up to the browser and
+  the microphone, which is why the page shows it.
 - **Library**: sessions grouped by date with duration, note count and transcription status
-  (live progress while transcribing).
+  (live progress while transcribing, and "Recording" while one is streaming in).
 - **Search** (top bar, or press `/`): every word must match, case- and accent-insensitive, in
   notes, transcripts, titles and text read from photos; hits are highlighted, and clicking one
   opens the session and plays from that moment.
@@ -534,8 +751,8 @@ build step, no CDN: it works offline.
   big files); a switch for transcribing new audio straight away; the new session opens when its
   file is in.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
-  progress, cancel), **Settings** (computer name shown to the phone, default model, library
-  folder, model status and limitations).
+  progress, cancel), **Settings** (computer name shown to the phone, default model, the model for
+  live text, library folder, model status and limitations).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -565,9 +782,19 @@ CPU after a CUDA error), AAC decoding of both containers (files made with PyAV),
 and video (what is copied, remuxed or encoded, channels, duplicates, both routes; every file is
 made in the test), the web UI's API
 (search, exports, edits, ranges, import, settings), the optional speaker-by-speaker model with a
-stand-in for its worker process, and one end-to-end run of the phone's calls with
+stand-in for its worker process, streams (the life of one, a piece sent at a stale offset, a
+server killed in mid-stream and picked up again, one stopped in good order, a stream nobody
+sends to, notes and marks, live text from the fake engine, jobs waiting meanwhile, the web UI's
+routes and the phone's unchanged), the ADTS writer (frames, channels, a file cut short, a writer
+taking over another's file), the phrase finder and the speech detector a stream keeps (against
+the whole-file detector, on the JFK clip), hosting (other machines refused without the switch
+and served with it, the Host rule, the banner's warning, a self-signed certificate and a real
+HTTPS server using it), and one end-to-end run of the phone's calls with
 the real default model on a short real clip (JFK's "ask not what your country can do for you",
 public domain, `tests/data/jfk.m4a`).
+
+The Record page itself is checked in a real browser by `tools/record_check.py` (below), which is
+not part of the suite: it needs Chrome.
 
 ## Tools
 
@@ -576,6 +803,13 @@ public domain, `tests/data/jfk.m4a`).
   upload, transcribe, print the transcript), handy for trying the API.
 - `tools/screenshots.py`: screenshots of every page, light and dark (needs `pip install playwright`
   and `playwright install chromium`).
+- `tools/record_check.py`: records through the Record page in headless Chrome with a fake
+  microphone (a generated stereo WAV), against a server with the fake engines, then checks the
+  session that came out: the recording's channels, rate and length, the note and the mark and
+  their moments, the live text and the job's transcript. `--shots DIR` saves screenshots along
+  the way. Needs Chrome or Chromium; nothing to install.
+- `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
+  and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
   ([Speaker by speaker](#speaker-by-speaker-optional)); `tools/pandemonium-requirements.txt` pins it.
 
@@ -590,8 +824,12 @@ public domain, `tests/data/jfk.m4a`).
 | `audiocool_desktop/sessionfmt.py` | session.json validation, voices and speaker turns, Markdown/SRT/TXT exports |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |
 | `audiocool_desktop/media.py` | probing audio and video files and storing them as recordings (copy, remux or encode) |
+| `audiocool_desktop/streams.py` | recordings that arrive in pieces: append at an offset, ending, picking up after a restart, live text and its saving |
+| `audiocool_desktop/adts.py` | AAC written as ADTS frames while the audio arrives; counting a file's whole frames |
+| `audiocool_desktop/engines/live.py` | live text: the interface, the phrase finder, and the engine that recognizes the open phrase again as it grows |
+| `audiocool_desktop/tls.py` | the self-signed certificate for `--https-self-signed` |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
-| `audiocool_desktop/static/` | the web UI |
+| `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css` and `pcm-worklet.js` (the capture, on the browser's audio thread) |
 
 ## Limitations
 
@@ -599,7 +837,16 @@ public domain, `tests/data/jfk.m4a`).
   languages, Parakeet v3 25 European languages).
 - One transcription at a time; a long queue on the CPU takes a while.
 - Search scans the library in memory (fine for thousands of sessions, not millions).
-- The web UI has no login: it relies on being reachable only from this computer.
+- The web UI has no login: it relies on being reachable only from this computer, and with
+  `--remote-ui` on whoever can reach the port being welcome to all of it.
+- Recording in the browser: live text has no speaker labels, and its lines carry no word
+  timing; notes can be added while recording but not edited or deleted afterwards in the web UI; a
+  recording can't be continued after the tab that made it is gone; only Chrome with a fake
+  microphone has been tried, no other browser and no real microphone yet.
+- Streams take 16-bit PCM only (the phone, which records AAC, doesn't stream yet). A recording
+  streamed into a session that the phone also sends is dropped from that session's
+  `session.json` the next time the phone sends it (the audio file stays in the folder): the
+  phone's copy of a session replaces its recordings and notes.
 - Speaker labels (diarization) come only from the optional Pandemonium model; the other models
   don't tell speakers apart. Voices can't be named in the web UI yet.
 - Of an imported video only the audio is kept, and only its first audio track.
