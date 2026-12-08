@@ -29,7 +29,9 @@ recording didn't hear), and goes through the session's page in headless Chrome a
 13. a voice's sample where it is named: a few seconds of its longest turn, then of another, the
     playback back where it was afterwards and the transcript and the name field left in place;
 14. a wide window that the meeting doesn't fit in: the page doesn't scroll, the conversation
-    scrolls in its card, a link to a moment, following and scrolling by hand, Page Down.
+    scrolls in its card, a link to a moment, following and scrolling by hand, Page Down;
+15. Settings, letting agents in (MCP): the token, hidden until asked for, the command for Claude
+    Code, the token at work, and taken back.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -732,6 +734,28 @@ def main() -> int:
         tab.wait(f"{card}.scrollTop === 0", timeout=5, what="Home to take the card to its start")
         check(tab.js("scrollY") == 0, "Page Down and Home scroll the conversation, not the page")
         shot("14-fits-the-window")
+
+        print("15. Settings: letting agents in (MCP)")
+        open_page("#/settings", "#agents h2")
+        tab.wait("!!document.querySelector('#agent-on')", what="the button that lets agents in")
+        check(ui("GET", "/agents")["token"] is None and client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404,
+              "agents aren't let in until somebody says so")
+        tab.click("#agent-on")
+        tab.wait("!!document.querySelector('#agent-token')", what="the token")
+        token = ui("GET", "/agents")["token"]
+        check(token not in tab.text("#agents") and "•" in tab.text("#agent-token"), "letting them in makes a token, hidden until it is asked for, in the command too")
+        tab.click("#agent-show")
+        tab.wait(f"document.querySelector('#agent-token').textContent === {token!r}", what="the token to show")
+        command = tab.text("#agent-command")
+        check(command == f'claude mcp add --transport http audiocool {base}/mcp --header "Authorization: Bearer {token}"', f"the command for Claude Code has this server's address and the token ({command[:58]}…)")
+        listed = client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        check(listed.status_code == 200 and len(listed.json()["result"]["tools"]) == 12, "and the token lets an agent in")
+        tab.js("window.confirm = () => true")
+        tab.click("#agent-off")
+        tab.wait("!!document.querySelector('#agent-on')", what="agents to be shut out")
+        check(ui("GET", "/agents")["token"] is None and client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404,
+              "and letting no agent in takes the token back")
+        shot("15-agents")
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

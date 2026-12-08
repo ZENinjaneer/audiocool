@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from . import APP_ID, API_VERSION, __version__
-from . import media, models_cache, naming, netinfo, people, screen, screenread
+from . import agents, media, models_cache, naming, netinfo, people, screen, screenread
 from . import sessionfmt as fmt
 from .app import App
 from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES
@@ -285,9 +285,12 @@ def pair_info(app: App, port: int, scheme: str = "http") -> dict:
 # ---------------------------------------------------------------------------------------------
 
 
-def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Iterable[str] = (), https: bool = False) -> FastAPI:
+def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Iterable[str] = (), https: bool = False,
+               certificate: Path | None = None) -> FastAPI:
     """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
-    server is reached by; ``https`` says the server is started with a certificate."""
+    server is reached by; ``https`` says the server is started with a certificate, and
+    ``certificate`` is that certificate's file where it was made here (self-signed), for an
+    agent's computer to trust."""
     api = FastAPI(title="AudioCool Desktop", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     api.state.app = app
     lib = app.library
@@ -340,9 +343,28 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             return False
         return True
 
+    def own_origin(origin: str) -> bool:
+        """Whether a web page's origin is this server's own."""
+        host = host_name(origin.split("://", 1)[-1])
+        return host in own_names or host in local_addrs or host in ("localhost", "127.0.0.1", "::1") or host == app.config.name.lower()
+
     @api.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
+        if path == "/mcp":
+            # Agents (agents.py): with the agent token, from any machine that can reach the port.
+            # A web page's request carries its Origin, and none but this server's own is let in.
+            origin = request.headers.get("origin")
+            if origin and not own_origin(origin):
+                return error(403, "no web page may use /mcp")
+            if app.config.agent_token is None:
+                return error(404, "agents aren't let in here: Settings › Agents makes a token for them")
+            auth = request.headers.get("authorization", "")
+            scheme, _, token = auth.partition(" ")
+            if scheme.lower() != "bearer" or not token or not app.config.check_agent_token(token):
+                await throttle_failure(request.client.host if request.client else "?")
+                return error(401, "missing or wrong agent token", {"WWW-Authenticate": "Bearer"})
+            return await call_next(request)
         if path.startswith("/api/"):
             auth = request.headers.get("authorization", "")
             scheme, _, token = auth.partition(" ")
@@ -791,6 +813,61 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     def ui_session(sid: str):
         return ui_detail(entry_or_404(sid))
 
+    # -- agents (MCP, agents.py) ---------------------------------------------------------------
+
+    agent_tools = agents.Agents(app, agents.Hooks(
+        detail=lambda entry: ui_detail(entry),
+        search=lambda query, limit: search_entries(lib.entries(), query, limit=limit),
+        name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember),
+        transcribe=lambda entry, model: submit_jobs(entry, {"model": model} if model else {}),
+        tell_voices_apart=lambda entry: tell_voices_apart(entry),
+    ))
+
+    @api.post("/mcp")
+    async def mcp(request: Request):
+        """The Model Context Protocol's endpoint (Streamable HTTP, a JSON answer to each POST)."""
+        try:
+            body = json.loads(await request.body() or b"null")
+        except ValueError:
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}, status_code=400)
+        page = f"{url_scheme}://{request.headers.get('host')}" if (remote_ui or is_local(request)) and request.headers.get("host") else ""
+        status, found = await run_in_threadpool(agents.answer, agent_tools, body, page)
+        return Response(status_code=202) if found is None else JSONResponse(found, status_code=status)
+
+    @api.get("/mcp")
+    @api.delete("/mcp")
+    def mcp_other():
+        """No event stream is offered, and there is no session to end."""
+        return JSONResponse({"error": "POST JSON-RPC messages here"}, status_code=405, headers={"Allow": "POST"})
+
+    def ui_agents_state() -> dict:
+        return {"token": app.config.agent_token, "path": "/mcp", "certificate": certificate is not None and certificate.is_file(),
+                "tools": [{"name": t.name, "title": t.title, "readOnly": t.read_only} for t in agent_tools.tools]}
+
+    @api.get("/ui/api/agents")
+    def ui_agents():
+        """Whether agents are let in (the token, shown here), where they connect, and with what."""
+        return ui_agents_state()
+
+    @api.post("/ui/api/agents/token")
+    def ui_agents_token():
+        """Lets agents in, with a new token: one given before stops working."""
+        app.config.make_agent_token()
+        return ui_agents_state()
+
+    @api.delete("/ui/api/agents/token")
+    def ui_agents_off():
+        """Lets no agent in any more."""
+        app.config.drop_agent_token()
+        return ui_agents_state()
+
+    @api.get("/ui/api/agents/certificate")
+    def ui_agents_certificate():
+        """This server's own certificate (made here, self-signed), for an agent's computer to trust."""
+        if certificate is None or not certificate.is_file():
+            raise NotFound("this server has no certificate of its own")
+        return FileResponse(certificate, media_type="application/x-pem-file", filename="audiocool-certificate.pem")
+
     @api.patch("/ui/api/sessions/{sid}")
     async def ui_rename(sid: str, request: Request):
         entry_or_404(sid)
@@ -837,19 +914,29 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         remember = body.get("remember", False)
         if not isinstance(remember, bool):
             raise BadInput("remember must be true or false")
+        await run_in_threadpool(name_voice, sid, number, name, remember)
+        return ui_detail(entry_or_404(sid))
+
+    def name_voice(sid: str, number: int, name: str, remember: bool) -> str:
+        """Names a voice of a session (the page, and the agents' name_speaker), linking it to the
+        person of the voice library of that name, or, ``remember``, adding its voice to the
+        library as that person's; the name as it is spelled then."""
+        name = naming.clean_name(name)
+        if not name:
+            raise BadInput("a name is needed")
         if remember:
-            person = await run_in_threadpool(app.remember_voice, sid, number, name)
+            person = app.remember_voice(sid, number, name)
         else:
             person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
         if person:
             name = person["name"]  # as that person is spelled
-        await run_in_threadpool(lib.name_voice, sid, number, name, person["id"] if person else None)
+        lib.name_voice(sid, number, name, person["id"] if person else None)
         if remember:
             # Other voices here may be the same person: match again with the new print.
             for rec in entry_or_404(sid).session.get("recordings", []):
                 if fmt.speaker_turns(rec):
                     app.jobs.submit(sid, rec["id"], VOICES, kind=VOICES)
-        return ui_detail(entry_or_404(sid))
+        return name
 
     @api.delete("/ui/api/sessions/{sid}/voices/{voice}")
     async def ui_clear_voice(sid: str, voice: str):
@@ -901,14 +988,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         lines then go to the voices it heard. A meeting's screen names them, where there is
         one; otherwise you do, or the voice library. 400 with the reason when it can be run on
         none of the session's recordings."""
-        entry = entry_or_404(sid)
+        return {"jobs": tell_voices_apart(entry_or_404(sid))}
+
+    def tell_voices_apart(entry: Entry) -> list[dict]:
+        """Queues the telling apart of a session's voices (the page's button, and the agents'):
+        the jobs; BadInput with the reason when it can be done for none of its recordings."""
         if app.registry.speaker_model is None:
             raise BadInput("no model that tells voices apart is set up (README, \"Speaker by speaker\")")
-        jobs = app.queue_speakers(sid, again=True)
+        jobs = app.queue_speakers(entry.id, again=True)
         if not jobs:
             reasons = [found["why"] for found in app.tell_voices(entry)["recordings"].values() if found["why"]]
             raise BadInput(reasons[0] if reasons else "this session has no recordings")
-        return {"jobs": jobs}
+        return jobs
 
     @api.get("/ui/api/sessions/{sid}/screen/{rid}/frame")
     async def ui_screen_frame(sid: str, rid: str, t: int = 0, box: str | None = None):

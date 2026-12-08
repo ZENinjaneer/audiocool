@@ -2276,6 +2276,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         </section>
         <section class="card card-pad" id="summaries"></section>
         <section class="card card-pad stack" id="who"></section>
+        <section class="card card-pad stack" id="agents"></section>
       </form>`);
     // Who is who: its switches, and the voice library with its people.
     const renderWho = async () => {
@@ -2360,6 +2361,41 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (st.state === 'downloading' || st.running) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
+    // Agents (MCP, agents.py on the server): whether AI agents are let in, where they connect, with what.
+    let showToken = false;
+    const renderAgents = async () => {
+      const box = $('#agents', el);
+      if (!box || !document.body.contains(box)) return;
+      let st;
+      try { st = await api('/agents'); } catch (err) { return; }
+      const url = `${location.origin}${st.path}`;
+      const command = (token) => `claude mcp add --transport http audiocool ${url} --header "Authorization: Bearer ${token}"`;
+      const hidden = '•'.repeat(16);
+      box.innerHTML = out(html`
+        <div><h2>Agents (MCP)</h2>
+          <p class="muted small">AI agents, such as Claude Code, can use this library through the Model Context Protocol: list and search the meetings, read their transcripts, summaries and action items, name speakers, rename meetings, and have summaries and transcriptions made. Nothing they can do deletes. An agent reads what it asks for, and one that runs a cloud model sends that to its provider.</p></div>
+        ${st.token ? html`
+          <dl class="kv"><dt>Address</dt><dd class="mono">${url}</dd>
+            <dt>Token</dt><dd><span class="mono" id="agent-token">${showToken ? st.token : hidden}</span> <button class="link small" type="button" id="agent-show">${showToken ? 'Hide' : 'Show'}</button></dd></dl>
+          <div><span class="muted small">For Claude Code, in a terminal:</span><pre class="cmd" id="agent-command">${command(showToken ? st.token : hidden)}</pre></div>
+          ${st.certificate ? html`<p class="muted small">This server's certificate is its own (self-signed), so the agent's computer has to trust it: <a href="/ui/api/agents/certificate" download>download it</a> and start Claude Code with <span class="mono">NODE_EXTRA_CA_CERTS=</span> set to where you saved it.</p>` : ''}
+          <div class="row wrap"><button class="btn sm" type="button" id="agent-copy">${icon('copy')}Copy the command</button>
+            <button class="btn sm" type="button" id="agent-new">${icon('refresh')}New token…</button>
+            <button class="btn sm danger" type="button" id="agent-off">Let no agent in…</button></div>`
+          : html`<div class="row wrap"><button class="btn primary" type="button" id="agent-on">Let agents in</button><span class="muted small">Makes a token for them, which you can change or take back here.</span></div>`}`);
+      const act = async (method, said) => {
+        try { await api('/agents/token', { method }); toast(said); } catch (err) { toast(err.message, 'err'); }
+        renderAgents();
+      };
+      $('#agent-on', box)?.addEventListener('click', () => act('POST', 'Agents can come in with the token'));
+      $('#agent-new', box)?.addEventListener('click', () => { if (confirm('Make a new token? Agents set up with the old one stop working until they have the new one.')) act('POST', 'New token made'); });
+      $('#agent-off', box)?.addEventListener('click', () => { if (confirm('Let no agent in any more? The token stops working.')) act('DELETE', 'No agent can come in now'); });
+      $('#agent-show', box)?.addEventListener('click', () => { showToken = !showToken; renderAgents(); });
+      $('#agent-copy', box)?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(command(st.token)); toast('Command copied'); } catch (err) { toast(command(st.token)); }
+      });
+    };
+    renderAgents();
     let saved = { name: s.name, yourName: s.yourName || '', defaultModel: s.defaultModel, library: s.library, liveModel: s.liveModel || '' };
     $('#form', el).addEventListener('submit', async (e) => {
       e.preventDefault();

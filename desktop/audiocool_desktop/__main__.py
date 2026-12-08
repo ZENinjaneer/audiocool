@@ -162,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         uvicorn.run(
-            create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None),
+            create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
+                       certificate=cert if args.https_self_signed else None),
             host=args.host, port=args.port, log_level="warning", access_log=False,
             ssl_certfile=str(cert) if cert else None, ssl_keyfile=str(key) if key else None,
         )

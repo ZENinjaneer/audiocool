@@ -121,6 +121,30 @@ class Config:
             return self._data["token"]
 
     @property
+    def agent_token(self) -> str | None:
+        """What an AI agent shows to use /mcp (agents.py); None while agents aren't let in. It is
+        apart from the pairing code, so that either can be changed without the other."""
+        value = self._data.get("agentToken")
+        return value if isinstance(value, str) and len(value) >= 20 else None
+
+    def make_agent_token(self) -> str:
+        """Lets agents in, with a new token (the one before, if any, no longer works)."""
+        with self._lock:
+            self._data["agentToken"] = secrets.token_urlsafe(24)
+            self._save()
+            return self._data["agentToken"]
+
+    def drop_agent_token(self) -> None:
+        """Lets no agent in any more."""
+        with self._lock:
+            if self._data.pop("agentToken", None) is not None:
+                self._save()
+
+    def check_agent_token(self, presented: str) -> bool:
+        token = self.agent_token
+        return token is not None and secrets.compare_digest(presented.strip().encode(), token.encode())
+
+    @property
     def library(self) -> Path:
         if self._library_override is not None:
             return self._library_override

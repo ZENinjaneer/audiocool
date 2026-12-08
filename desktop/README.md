@@ -996,6 +996,53 @@ took for somebody's task. The transcript sets the limit: that one was lowercase,
 and full of misheard words. On the video call, with a punctuated transcript and named
 speakers, eight of the nine items with an owner were commitments that person made.
 
+## Agents (MCP)
+
+AI agents, Claude Code among them, can use the library through the
+[Model Context Protocol](https://modelcontextprotocol.io): read the meetings and do what the
+session page does that loses nothing. It is off until Settings › Agents (MCP) › "Let agents in"
+makes a token for them; the same place shows the address, the token and a command to paste,
+makes a new token (the old one stops working) and lets no agent in any more.
+
+```sh
+claude mcp add --transport http audiocool https://this-server:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+Where the server serves HTTPS with a certificate made here (`--https-self-signed`), the agent's
+computer has to trust that certificate first: Settings offers it for download, and Claude Code
+takes it from `NODE_EXTRA_CA_CERTS`.
+
+**Tools.** Reading:
+
+- `list_meetings`: newest first, each with its id, title, date, length, people, the start of its
+  summary and how many action items; by words, by a person, by dates.
+- `get_meeting`: the speakers (the name each voice goes by, where it came from, its share of the
+  speaking), the summary with its topics, decisions, open questions and action items (owners, due
+  date, moment, quote, whether the transcript bears it out), the notes, the page's address.
+- `get_transcript`: a line for each speaker's turn, `[12:34] Name: words`, in pages (the answer
+  says where the next starts); a stretch of time, one speaker, one recording.
+- `search`: the library's search, each hit with its meeting, moment and speaker.
+- `list_action_items`: the action items of many meetings at once; by owner (or `nobody`), by dates,
+  with or without the ones the transcript doesn't bear out.
+- `list_people`, `list_jobs`: the voice library and the names in the meetings; what the server
+  is doing.
+
+Doing, as the session page would: `name_speaker` (and `remember` the voice), `rename_meeting`,
+`summarize`, `transcribe`, `tell_voices_apart`. Nothing deletes, and the tools say so to the
+agent (`readOnlyHint`, `destructiveHint` false).
+
+**The protocol.** Streamable HTTP in its simplest form: a POST of one JSON-RPC 2.0 message, or a
+list of them, answered with JSON; notifications are answered 202; GET (an event stream) and
+DELETE (a session) are refused, as there is neither. Methods: `initialize` (versions 2025-06-18,
+2025-03-26 and 2024-11-05), `ping`, `tools/list`, `tools/call`. A tool that can't do what is
+asked says why in its result (`isError`); an unknown tool or method is a JSON-RPC error.
+
+**Who gets in.** The agent token, apart from the phone's pairing code, is needed from every
+machine, this one too; `/mcp` answers machines on the network the way the phone API does, and
+wrong tokens are slowed down as wrong pairing codes are. A web page can't use it: a request with
+an `Origin` that isn't this server's is refused. An agent reads whatever it asks for, and one
+that runs a cloud model sends that to its provider: making the token is that choice.
+
 ## API (phone)
 
 Base URL `http://<PC address>:8765`. JSON in and out unless noted. Every `/api/v1` route needs
@@ -1314,8 +1361,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   with a click; cancel a step, or all of a meeting's waiting and running ones), **Settings**
   (computer name shown to the phone, your name for the meetings you record, default model, the
   model for live text, library folder, model status and limitations, the summary model and whether
-  it summarizes a session by itself, and Who is who: keeping a video's picture, the voice library
-  and the people in it).
+  it summarizes a session by itself, Who is who: keeping a video's picture, the voice library and
+  the people in it, and whether agents are let in: [Agents (MCP)](#agents-mcp)).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -1407,6 +1454,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | | |
 |---|---|
 | `audiocool_desktop/server.py` | HTTP routes (phone API, web UI API), auth, uploads, import |
+| `audiocool_desktop/agents.py` | agents (MCP): the JSON-RPC messages at `/mcp` and the tools |
 | `audiocool_desktop/library.py` | library folders, merging desktop data into sessions, imports |
 | `audiocool_desktop/jobs.py` | SQLite job queue and the worker thread |
 | `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`; the optional `pandemonium.py` and the worker it runs in another environment, `pandemonium_worker.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
