@@ -18,7 +18,11 @@ recording didn't hear), and goes through the session's page in headless Chrome a
 9. recordings without a picture: one with no speakers yet, which the button gives them; one whose
    speakers can't be told apart; one not transcribed yet, whose voices are told apart by
    themselves once it is;
-10. an audio-only meeting of five voices.
+10. an audio-only meeting of five voices;
+11. the summary (tests/test_recap.py's meeting, a stand-in for the summary model's server): the
+    tab that offers it, its wait behind other jobs, a failure and trying again, the summary with
+    its topics, action items and owners, a moment and a quote played, an owner renamed, a summary
+    left behind by a change, the tab at phone width, its switch in Settings, its job on Jobs.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -27,6 +31,7 @@ beyond the app's own environment. The browser is driven as in record_check.py.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import tempfile
@@ -102,7 +107,10 @@ def main() -> int:
     from audiocool_desktop.engines import ModelSpec, Registry
     from audiocool_desktop.engines.fake import FakeLive
     from audiocool_desktop.server import create_app
+    from audiocool_desktop.summaries import Summaries
     from standins import FakeEmbedder, FakeReader, TalkersEngine, WordsEngine, meeting_frame, write_meeting
+    from test_recap import DETAIL, OUTLINE, action, meeting
+    from test_summaries import fake_launcher, make_ready
 
     work = Path(tempfile.mkdtemp(prefix="audiocool-session-check-"))
     port = free_port()
@@ -127,7 +135,11 @@ def main() -> int:
                        limitations=LIMITATIONS if getattr(e, "speakers", False) else ()) for e in engines]
     config = Config(work / "home", library=work / "library")
     config.update(name="Studio PC")
-    app = App(config, Registry(specs, cuda=False), live=FakeLive(), reader=FakeReader(PEOPLE), embedder=FakeEmbedder())
+    # The summary model's files are this check's own, in its folder (never desktop/.cache, where a
+    # real download goes): not there until part 11 puts a stand-in for them, and run by a stand-in
+    # for its server that first writes far too slowly.
+    summaries = Summaries(work / "summaries", launcher=fake_launcher(work, "slow"))
+    app = App(config, Registry(specs, cuda=False), live=FakeLive(), reader=FakeReader(PEOPLE), embedder=FakeEmbedder(), summaries=summaries)
     server = uvicorn.Server(uvicorn.Config(create_app(app, port=port), host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -352,6 +364,7 @@ def main() -> int:
         open_page(f"#/session/{sid}", "#transcript .line", 390, 844, True)
         check(tab.js("document.documentElement.scrollWidth") == 390 == tab.js("innerWidth"), "at phone width the page is as wide as the window")
         check(tab.js("getComputedStyle(document.querySelector('#side')).display") == "none" and tab.js("!!document.querySelector('#transcript').offsetParent"), "it opens on the transcript")
+        check(tab.js("getComputedStyle(document.querySelector('#model-by')).display") == "none", "the line under the title leaves the model out, dot and all")
         tab.click('#view-tabs .tab[data-side="speakers"]')
         check(tab.js("!!document.querySelector('#tab-speakers').offsetParent && !document.querySelector('#transcript').offsetParent"), "and the Speakers tab takes the transcript's place")
         check(tab.js(PAST_THE_EDGE) == [] and tab.js("document.documentElement.scrollWidth") == 390, f"with every button of it inside the window ({tab.js(PAST_THE_EDGE)})")
@@ -434,6 +447,130 @@ def main() -> int:
         named = tab.js("[...document.querySelectorAll('#transcript .turn .who')].map(e => e.textContent)")
         check(named[0] == named[5] == ADA and named[1] == "Speaker 2", "naming a speaker in the transcript names every turn of theirs")
         shot("9-five-voices")
+
+        print("11. The summary")
+        # The summary model set up, in this check's folder (its server a stand-in that first writes
+        # far too slowly: a model not all on the GPU), and not run by itself; a meeting of three
+        # unnamed voices.
+        ui("PUT", "/settings", json={"autoRecap": False})
+        make_ready(app.summaries)
+        assert str(app.summaries.model_path).startswith(str(work)), "the summary model's stand-in belongs in the check's own folder"
+        mid = "e1b2c3d4e5f6"
+        from_phone(mid, "Tue Sep 22, 3:05 PM", 55)
+        heard_said = meeting(names=False)["recordings"][0]
+        app.library.set_transcript(mid, "r1", heard_said["transcript"], "fake-best", "Fake best", line_voices=[turn[2] - 1000 for turn in heard_said["speakers"]])
+        selected = "document.querySelector('#side-tabs .tab[aria-selected=\"true\"]').dataset.side"
+        open_page(f"#/session/{mid}", "#transcript .line")
+        check(tab.js(side_tabs)[0] == "Summary" and tab.js(selected) == "speakers",
+              f"a session the summary model could summarize has a Summary tab first, and opens on its speakers while it has no summary ({tab.js(side_tabs)})")
+        tab.click('#side-tabs .tab[data-side="summary"]')
+        check("No summary of this session yet." in tab.text("#tab-summary") and tab.js("!!document.querySelector('#tab-summary [data-recap]')"), "the tab offers to write one")
+        # Asked for while another session's job holds the queue, it waits its turn.
+        talkers.gate = threading.Event()
+        try:
+            ui("POST", "/sessions/a1b2c3d4e5f6/speakers")
+            tab.click("#tab-summary [data-recap]")
+            tab.wait("(document.querySelector('#recap-job') || {textContent: ''}).textContent.includes('Waiting to be written')", what="the summary to wait its turn")
+            check("after the other jobs of this session" in tab.text("#recap-job"), "asked for, it waits for the other jobs, and the tab says so")
+        finally:
+            talkers.gate.set()
+        tab.wait("!!document.querySelector('#tab-summary .recap-state.err')", timeout=60, what="the summary to fail")
+        talkers.gate = None
+        check("far too slow" in tab.text("#tab-summary .recap-state.err") and tab.js("!!document.querySelector('#tab-summary .recap-state.err [data-recap]')"),
+              f"a summary that couldn't be written says why, with a way to try again ({tab.text('#tab-summary .recap-state.err')[:90]!r})")
+        # With the model all on the GPU, the stand-in answers as test_recap.py's model does (the people
+        # are "Speaker 1" to "Speaker 3", as the transcript has them), and with one item more that
+        # the transcript doesn't bear out.
+        app.summaries._launcher = fake_launcher(work)
+        with open(work / "replies.jsonl", "a") as f:
+            for reply in (OUTLINE, {**DETAIL, "actions": DETAIL["actions"] + [action("00:43", "I will bring the cake on Monday", "Bring a cake", ALAN)]}):
+                said = json.dumps({"content": reply})
+                for number, who in enumerate((ADA, GRACE, ALAN), start=1):
+                    said = said.replace(who, f"Speaker {number}")
+                f.write(said + "\n")
+        tab.click("#tab-summary .recap-state.err [data-recap]")
+        tab.wait("!!document.querySelector('#tab-summary .recap-text')", timeout=60, what="the summary")
+        made = ui("GET", f"/sessions/{mid}")["recap"]
+        check(tab.text("#tab-summary .recap-text") == OUTLINE["summary"] and tab.text("#title") == OUTLINE["title"],
+              f"the summary is written, and names the session that was named after its date ({tab.text('#title')!r})")
+        check(tab.js("!document.querySelector('#banner .job-banner')"), "and the failure before it is no longer reported over the transcript")
+        topics = tab.js("[...document.querySelectorAll('#tab-summary .recap-list')][0].querySelectorAll('.recap-item').length")
+        times = tab.js("[...[...document.querySelectorAll('#tab-summary .recap-list')][0].querySelectorAll('.recap-item .chip')].map(e => e.textContent)")
+        check(topics == len(made["topics"]) == 4 and times == ["00:00", "00:17", "00:38", "—"] and tab.js("[...document.querySelectorAll('#tab-summary .recap-list')][0].querySelectorAll('button').length") == 3,
+              f"the topics have their times, and a time the meeting doesn't have is none, with nothing to click ({times})")
+        tasks = tab.js("[...document.querySelectorAll('#tab-summary .action .action-task')].map(e => e.textContent)")
+        owned = [a["task"] for a in made["actions"] if a["status"] == "checked" and a["owners"]]
+        nobody = [a["task"] for a in made["actions"] if a["status"] == "checked" and not a["owners"]]
+        maybe = [a["task"] for a in made["actions"] if a["status"] != "checked"]
+        check(tasks == owned + nobody + maybe and nobody == ["Find a bigger room"] and maybe == ["Bring a cake"],
+              f"the action items: those somebody is to do, then those nobody took on, then those the transcript doesn't bear out ({tasks})")
+        subs = tab.js("[...document.querySelectorAll('#tab-summary .recap-sub')].map(e => e.textContent)")
+        check(subs == ["Needed, nobody took it on · 1", "Possibly · 1"] and tab.js("document.querySelectorAll('#tab-summary .action.possible').length") == 1
+              and tab.text("#tab-summary .action.possible .action-note") == (next(a for a in made["actions"] if a["status"] != "checked")["note"] or ""),
+              f"each under its heading, the doubtful one set apart with the reason ({subs})")
+        owners = tab.js("[...document.querySelectorAll('#tab-summary .action')].map(a => [...a.querySelectorAll('.owner')].map(o => o.textContent))")
+        check(owners[:3] == [[o["name"] for o in a["owners"]] for a in made["actions"] if a["status"] == "checked" and a["owners"]] and ["Speaker 2"] in owners,
+              f"each with its owners as the server names them ({owners[:3]})")
+        rail = tab.js("document.querySelector('#transcript .who[data-name-voice=\"1001\"]').closest('.turn').getAttribute('style')")
+        swatch = tab.js("[...document.querySelectorAll('#tab-summary .owner')].find(o => o.textContent === 'Speaker 2').getAttribute('style').split(';')[0]")
+        check(rail.split(";")[0] == swatch, f"an owner has their colour in the transcript ({swatch})")
+        check(tab.js("[...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === 'Edsger' && o.querySelector('.swatch.hollow'))"),
+              "somebody named aloud who isn't one of the voices is an owner without a colour")
+        due = tab.js("[...document.querySelectorAll('#tab-summary .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('.due').textContent")
+        check(due.startswith("tomorrow morning, "), f"with the date as it was said, and the day it is ({due!r})")
+        check(tab.js(PAST_THE_EDGE) == [], f"nothing in the tab runs past its edge ({tab.js(PAST_THE_EDGE)})")
+        shot("11-summary")
+        # A topic plays from where it starts and takes the transcript there; a quote plays its words.
+        tab.click('#tab-summary .recap-item[data-seek="17000"]')
+        tab.wait(f"{now} > 16.5 && !document.getElementById('audio').paused", what="the audio to play from the topic")
+        tab.wait("(document.querySelector('#transcript .line.active') || {dataset: {}}).dataset.i === '2'", what="the topic's line to be the one played")
+        time.sleep(0.8)
+        check(16.5 < tab.js(now) < 20 and tab.js("(() => { const r = document.querySelector('#transcript .line.active').getBoundingClientRect(); return r.top > 60 && r.bottom < innerHeight - 70; })()"),
+              f"a click on a topic plays from it, with its line in view ({tab.js(now):.1f} s)")
+        tab.js("document.getElementById('audio').pause()")
+        quote = "[...document.querySelectorAll('#tab-summary .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('button.quote')"
+        tab.js(f"{quote}.click()")
+        tab.wait(f"{now} > 24 && !document.getElementById('audio').paused", what="the audio to play from the quote")
+        check(24 < tab.js(now) < 27, f"a click on an action item's quote plays the words it rests on ({tab.js(now):.1f} s)")
+        tab.js("document.getElementById('audio').pause()")
+        # The owner is a voice: naming the voice names the owner, without a reload.
+        tab.click('#transcript .who[data-name-voice="1001"]')
+        tab.wait("!!document.querySelector('#transcript .name-pop input')", what="the name field")
+        tab.type(GRACE)
+        tab.press_enter()
+        tab.wait(f"[...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === {GRACE!r})", what="the owner to be called by the new name")
+        check(tab.js("![...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === 'Speaker 2')") and tab.js(selected) == "summary",
+              "naming a speaker in the transcript names them in the summary's action items, with the Summary tab still open")
+        # A line corrected afterwards leaves the summary standing, said to be from before the change.
+        fix = heard_said["transcript"][6]
+        ui("PATCH", f"/sessions/{mid}/recordings/r1/transcript/6", json={"text": "We need a much bigger room for the launch.", "s": fix["s"]})
+        tab.wait("(document.querySelector('#tab-summary .recap-state') || {textContent: ''}).textContent.includes('Written before')", timeout=15, what="the summary to be said to be from before the change")
+        check(tab.js("!!document.querySelector('#tab-summary .recap-state [data-recap]') && !document.querySelector('#tab-summary .side-foot [data-recap]')"),
+              "a summary left behind by a change says so, with one button to write it again")
+        open_page(f"#/session/{mid}", "#transcript .line")
+        check(tab.js(selected) == "summary", "a session with a summary opens on it")
+        open_page(f"#/session/{mid}", "#transcript .line", 390, 844, True)
+        check(tab.js("[...document.querySelectorAll('#view-tabs .tab')].map(t => t.textContent.trim())")[:2] == ["Transcript", "Summary"] and tab.js("!!document.querySelector('#transcript').offsetParent"),
+              "at phone width it opens on the transcript, with the summary the next tab")
+        tab.click('#view-tabs .tab[data-side="summary"]')
+        check(tab.js("!!document.querySelector('#tab-summary .recap-text').offsetParent") and tab.js(PAST_THE_EDGE) == [] and tab.js("document.documentElement.scrollWidth") == 390,
+              f"where the Summary tab takes the transcript's place, inside the window ({tab.js(PAST_THE_EDGE)})")
+        shot("11-summary-phone")
+        tab.click('#tab-summary .recap-item[data-seek="38000"]')
+        tab.wait(f"{now} > 37.5", what="the audio to play from the topic")
+        check(tab.js("!!document.querySelector('#transcript').offsetParent && !document.querySelector('#tab-summary').offsetParent"),
+              "and a topic clicked there shows the transcript at it")
+        tab.js("document.getElementById('audio').pause()")
+        open_page("#/settings", "#auto-recap")
+        check(tab.js("document.querySelector('#auto-recap').checked") is False, "Settings has the switch for summaries written by themselves, as it is set")
+        tab.click("#auto-recap")
+        deadline = time.monotonic() + 5
+        while ui("GET", "/settings")["autoRecap"] is not True and time.monotonic() < deadline:
+            time.sleep(0.1)
+        check(ui("GET", "/settings")["autoRecap"] is True, "and switches it")
+        open_page("#/jobs", ".job .c-model")
+        rows = tab.js("[...document.querySelectorAll('.job:not(.job-head)')].filter(r => r.textContent.includes('Planning the spring release')).map(r => r.querySelector('.c-model').textContent.trim())")
+        check(rows and all(r == "Writing the summary" for r in rows) and "recording 0" not in tab.text(".jobs"), f"the Jobs page calls the summary's jobs what they do ({rows})")
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

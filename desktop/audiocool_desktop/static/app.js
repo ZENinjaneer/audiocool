@@ -141,8 +141,11 @@
     'voiceprint+screen': { words: 'recognized by voice, and read from the screen', icons: ['wave', 'screen'] },
     context: { words: 'from what was said', icons: ['speech'] },
   };
-  /** What a job that isn't a transcription is doing. */
-  const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart' };
+  /** What a job that isn't a transcription is doing, what it is for (said while it runs), and
+   * what is said when it is done. A summary (the recap) is the session's, not a recording's. */
+  const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart', recap: 'Writing the summary' };
+  const JOB_AIMS = { screen: 'working out who is who', voices: 'working out who is who', speakers: 'working out who is who' };
+  const JOB_DONE = { screen: 'The screen has been read', voices: 'Voices matched', speakers: 'Voices told apart', recap: 'Summary written' };
   const jobDoes = (j, what) => JOB_KINDS[j.kind] || what;
 
   function closeMenus(except) {
@@ -563,6 +566,7 @@
           <aside class="card side" id="side" aria-label="About this session">
             <div class="tabs" role="tablist" aria-label="About this session" id="side-tabs"></div>
             <div class="tab-panels" id="tab-panels">
+              <div class="tab-panel" id="tab-summary" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-speakers" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-stats" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-notes" role="tabpanel" hidden><div class="notes" id="notes"></div></div>
@@ -578,6 +582,7 @@
         <button class="now-pill" type="button" id="now-pill" hidden>${icon('arrowdown')}<span></span></button>`);
       bindHead();
       renderPlayer();
+      renderSummary();
       renderSpeakers();
       renderStats();
       renderNotes();
@@ -655,17 +660,22 @@
     }
 
     // -- tabs: the panel beside the transcript -----------------------------------------
-    const TABS = { speakers: 'Speakers', stats: 'Stats', notes: 'Notes', details: 'Details' };
+    const TABS = { summary: 'Summary', speakers: 'Speakers', stats: 'Stats', notes: 'Notes', details: 'Details' };
     let tabsThere = ['notes', 'details'];
 
     function renderTabs() {
       const { order } = voiceColours();
       const scr = rec() && data.who.screens[rec().id];
       const engine = speakerEngine();
-      tabsThere = [(order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats', 'notes', 'details'].filter(Boolean);
-      // The panel opens on its first tab; where that would be Speakers with nobody told apart yet
-      // (the tab is there to offer it), and the session has notes, on the notes.
-      if (!tabsThere.includes(sideTab)) sideTab = !order.length && !scr && s().notes.length ? 'notes' : tabsThere[0];
+      const rc = recapOf();
+      tabsThere = [summaryThere() && 'summary', (order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats', 'notes', 'details'].filter(Boolean);
+      // The panel opens on the summary where there is one (or one is being written): it is what
+      // a meeting is opened for. Otherwise on its first other tab; where that would be Speakers
+      // with nobody told apart yet (the tab is there to offer it), and the session has notes,
+      // on the notes.
+      if (!tabsThere.includes(sideTab)) {
+        sideTab = rc && (rc.text || rc.job) ? 'summary' : !order.length && !scr && s().notes.length ? 'notes' : tabsThere.find((k) => k !== 'summary');
+      }
       const counts = { speakers: order.length, notes: s().notes.length };
       const asks = toConfirm().length;
       const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
@@ -858,6 +868,123 @@
         playNote(n);
       }));
       activeNote = null;
+    }
+
+    // -- summary: what the meeting was about, and what is to happen after it -------------
+    /** The session's summary (the server's recap): a paragraph, the topics, the decisions, the
+     * action items and the questions left open, written by the summary model and checked against
+     * the transcript there. An item's owner, task and date are the model's reading, so each item
+     * has the words it rests on, which a click plays. */
+    const recapOf = () => data.recap || null;
+    /** Whether the panel has a Summary tab: there is a summary, one is being written or failed to
+     * be, or the summary model could write one. Without that model a session has no tab for it. */
+    function summaryThere() {
+      const rc = recapOf();
+      return !!rc && (!!rc.text || !!rc.job || !!rc.error || (!!rc.available && !!rc.possible));
+    }
+    /** "Fri, Dec 11" for a day the server worked out ("2026-12-11"), with the year if it isn't this one. */
+    function fmtDay(iso) {
+      const [y, m, d] = String(iso).split('-').map(Number);
+      if (!y || !m || !d) return '';
+      return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(y !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+    }
+    /** What the job writing the summary is doing: while it waits for the session's other jobs, and as it reads. */
+    function recapJobHtml(job) {
+      const run = job.status === 'running', done = Math.round((job.progress || 0) * 100);
+      return html`<div class="recap-doing"><strong>${run ? job.phase || JOB_KINDS.recap : 'Waiting to be written'}</strong>
+        <span class="muted">${run ? ` · ${done}%` : ' · after the other jobs of this session'}</span></div>
+        <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div>`;
+    }
+    /** Brings the job's line up to date where the tab is drawn, without drawing the page again. */
+    function renderRecapJob() {
+      const box = $('#recap-job', el), job = recapOf() && recapOf().job;
+      if (box && job) box.innerHTML = out(recapJobHtml(job));
+    }
+    /** How an owner came to have the task, where it isn't that they said they would. */
+    const HOW = { assigned: ['asked', 'Somebody else asked them to'], implied: ['implied', 'Implied, not said outright'] };
+
+    function renderSummary() {
+      const box = $('#tab-summary', el);
+      if (!box) return;
+      const rc = recapOf();
+      if (!rc || !summaryThere()) { box.innerHTML = ''; return; }
+      const { slots } = voiceColours();
+      const job = rc.job;
+      // A moment of the summary: its time, and a click plays from it and takes the transcript
+      // there (``go``: on a narrow window, in the transcript's place). One the transcript doesn't
+      // have (the model's time was wrong) has no time and no click.
+      const row = (x) => (x.ms == null
+        ? html`<li><div class="recap-item"><span class="chip">—</span><span>${x.text}</span></div></li>`
+        : html`<li><button class="recap-item linked" type="button" data-seek="${x.ms}" data-rec="${x.recordingId}" data-go title="Play from ${x.time}"><span class="chip">${x.time}</span><span>${x.text}</span></button></li>`);
+      const list = (title, items) => (items.length ? html`<div class="panel-head"><h3>${title}</h3><span class="muted small">${items.length}</span></div><ol class="recap-list">${items.map(row)}</ol>` : '');
+      // An owner as a speaker is shown: their colour and name (a person named aloud who isn't one
+      // of the voices has a hollow mark). The name is the voice's, so it follows a rename.
+      const owner = (o) => html`<span class="owner" style="${colour(o.voice != null ? slots[o.voice] : 0)}" title="${o.name}: the model's reading of who is to do it"><span class="swatch ${o.voice == null || slots[o.voice] == null ? 'hollow' : ''}"></span>${o.name}</span>`;
+      const action = (a) => {
+        const how = a.owners.length ? HOW[a.how] : null;
+        const meta = [
+          a.owners.length ? html`<span class="owners">${a.owners.map(owner)}</span>` : '',
+          a.due ? html`<span class="due" title="When it is due, as it was said">${icon('clock')}${a.due.said}${a.due.date ? `, ${fmtDay(a.due.date)}` : ''}</span>` : '',
+          how ? html`<span class="how" title="${how[1]}">${how[0]}</span>` : '',
+        ].filter(Boolean);
+        const quote = !a.quote ? '' : a.ms == null ? html`<div class="quote"><q>${a.quote}</q></div>`
+          : html`<button class="quote" type="button" data-seek="${a.ms}" data-rec="${a.recordingId}" title="Hear it, from ${a.time}">${icon('play')}<q>${a.quote}</q><span class="chip">${a.time}</span></button>`;
+        return html`<li class="action ${a.status === 'checked' ? '' : 'possible'}">
+          <div class="action-task">${a.task}</div>
+          ${meta.length ? html`<div class="action-meta">${meta}</div>` : ''}${quote}
+          ${a.status !== 'checked' && a.note ? html`<div class="action-note">${a.note}</div>` : ''}</li>`;
+      };
+      // Those somebody is to do, then those only said to be needed, then, set apart, those the
+      // transcript doesn't bear out.
+      const acts = rc.actions || [];
+      const owned = acts.filter((a) => a.status === 'checked' && a.owners.length);
+      const nobody = acts.filter((a) => a.status === 'checked' && !a.owners.length);
+      const possible = acts.filter((a) => a.status !== 'checked');
+      const group = (items, head, why) => (items.length ? html`${head ? html`<div class="recap-sub">${head}<span class="muted"> · ${items.length}</span></div>${why ? html`<p class="recap-why">${why}</p>` : ''}` : ''}<ol class="actions-list">${items.map(action)}</ol>` : '');
+
+      let state = '';
+      if (job) state = html`<div class="recap-state" id="recap-job">${recapJobHtml(job)}</div>`;
+      else if (rc.error) {
+        state = html`<div class="recap-state err">${icon('alert')}<div><strong>The summary couldn't be written.</strong> ${rc.error}</div>
+          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Try again</button>` : ''}</div>`;
+      } else if (rc.text && rc.stale) {
+        state = html`<div class="recap-state">${icon('info')}<div>Written before the transcript or its speakers last changed.</div>
+          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
+      }
+
+      if (!rc.text) {
+        // No summary yet: being written, failed (said above), or to be asked for.
+        box.innerHTML = out(html`${state}
+          ${job ? html`<p class="recap-why">The summary, the topics, the decisions and the action items appear here when it is done.</p>`
+            : rc.error ? '' : html`<div class="recap-empty"><p>No summary of this session yet.</p>
+              <p class="recap-why">The summary model reads the transcript on this computer for what the meeting was about, the decisions made, who is to do what, and the questions left open.</p>
+              <button class="btn sm primary" type="button" data-recap>${icon('note')}Summarize</button></div>`}`);
+        return;
+      }
+      const by = `Written by ${rc.modelName || 'the summary model'}${rc.at ? `, ${ago(rc.at)}` : ''}.`;
+      box.innerHTML = out(html`${state}
+        <p class="recap-text">${rc.text}</p>
+        ${list('Topics', rc.topics || [])}
+        <div class="panel-head"><h3>Action items</h3><span class="muted small">${acts.length}</span></div>
+        ${acts.length ? html`${group(owned)}
+          ${group(nobody, 'Needed, nobody took it on')}
+          ${group(possible, 'Possibly', 'The transcript doesn’t bear these out as the model read them: check them against what was said.')}`
+          : html`<p class="recap-why">None were found.</p>`}
+        ${list('Decisions', rc.decisions || [])}
+        ${list('Open questions', rc.questions || [])}
+        <div class="side-foot"><span class="small muted">${by} It is the model’s reading of the meeting: before relying on an item, check it against the words it rests on.${!job && !rc.possible && rc.why ? ` ${rc.why}` : ''}</span>
+          ${!job && rc.possible && !rc.stale ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`);
+    }
+
+    /** Has the summary model write the session's summary (again): a job after the session's others. */
+    async function writeRecap(b) {
+      b.disabled = true;
+      try {
+        const res = await api(`/sessions/${encodeURIComponent(sid)}/recap`, { method: 'POST' });
+        res.jobs.forEach((j) => wasActive.add(j.id));
+        toast(JOB_KINDS.recap);
+        await refresh(true);
+      } catch (err) { toast(err.message, 'err'); if (b.isConnected) b.disabled = false; }
     }
 
     // -- speakers: who is who ----------------------------------------------------------
@@ -1254,6 +1381,7 @@
           return;
         }
         if ('tellVoices' in b.dataset) { queue(b, '/speakers', 'Telling the voices apart'); return; }
+        if ('recap' in b.dataset) { writeRecap(b); return; }
         if (b.id === 'read-screen') { queue(b, '/who', 'Reading the screen again'); return; }
         if (b.id === 'drop-screen') {
           if (!confirm("Delete the picture kept of this recording? The names read from it stay; it can't be read again, and the moments shown as evidence go.")) return;
@@ -1261,9 +1389,14 @@
           return;
         }
         if (b.dataset.seek) {
+          // A moment of the summary also takes the transcript there, following the playback;
+          // a topic, a decision or a question (``go``) shows the transcript on a narrow window.
+          const fromSummary = !!b.closest('#tab-summary');
+          if ('go' in b.dataset && pane === 'side') showTab('transcript');
           const i = s().recordings.findIndex((x) => x.id === b.dataset.rec);
           if (i >= 0 && i !== recIdx) { recIdx = i; redraw(); }
           seekTo(Math.max(0, Number(b.dataset.seek) - LINE_LEAD_MS), true);
+          if (fromSummary) setTimeout(() => setFollow(true), 150);
           return;
         }
         if (b.dataset.reviewMs) { const ms = Number(b.dataset.reviewMs); if (Number.isFinite(ms)) seekTo(Math.max(0, ms), true); return; }
@@ -1541,10 +1674,13 @@
         const j = run || active[0];
         const done = Math.round(j.progress * 100);
         const what = nRecs > 1 ? `recording ${recNum(j.recordingId)} of ${nRecs}` : 'the recording';
-        const doing = JOB_KINDS[j.kind] ? `${JOB_KINDS[j.kind]}${nRecs > 1 ? ` of recording ${recNum(j.recordingId)}` : ''}` : `Transcribing ${what}`;
+        // (A summary is the session's: it has no recording.)
+        const doing = JOB_KINDS[j.kind] ? `${JOB_KINDS[j.kind]}${nRecs > 1 && j.recordingId ? ` of recording ${recNum(j.recordingId)}` : ''}` : `Transcribing ${what}`;
+        const said = [JOB_KINDS[j.kind] ? (run ? JOB_AIMS[j.kind] : JOB_KINDS[j.kind]) : modelName(j.model), run && j.phase, run && `${done}%`,
+          active.length > 1 && `${active.length - 1} more queued`].filter(Boolean);
         box.innerHTML = out(html`<div class="card job-banner">
           <div class="grow"><strong>${run ? doing : 'Waiting in the queue'}</strong>
-            <span class="muted"> · ${JOB_KINDS[j.kind] ? (run ? 'working out who is who' : JOB_KINDS[j.kind]) : modelName(j.model)}${run && j.phase ? ` · ${j.phase}` : ''}${run ? ` · ${done}%` : ''}${active.length > 1 ? ` · ${active.length - 1} more queued` : ''}</span>
+            <span class="muted">${said.length ? ` · ${said.join(' · ')}` : ''}</span>
             <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div></div>
           <button class="btn sm" type="button" id="cancel-job">Cancel</button></div>`);
         $('#cancel-job', box).addEventListener('click', async () => {
@@ -1568,7 +1704,10 @@
      * jobs that parts of the page speak of are at work (the model that tells voices apart, the
      * reading of the screen). A job of those starts and ends without the session changing. */
     const atWork = (d) => ['speakers', 'screen'].filter((kind) => d.jobs.some((j) => j.kind === kind && (j.status === 'queued' || j.status === 'running')));
-    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d)]);
+    /** The summary as the page is drawn from it: its job by whether it waits or runs (how far it
+     * has got is brought up to date where it is shown, without drawing the page again). */
+    const recapSig = (rc) => (rc ? { ...rc, job: rc.job ? rc.job.status : null } : null);
+    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d), recapSig(d.recap)]);
 
     async function refresh(force = false) {
       const fresh = await api(`/sessions/${encodeURIComponent(sid)}`);
@@ -1577,7 +1716,9 @@
       // Job news first, so nothing is missed while an edit holds back the redraw.
       for (const j of fresh.jobs.filter((x) => wasActive.has(x.id) && x.status === 'done')) {
         wasActive.delete(j.id);
-        toast(JOB_KINDS[j.kind] ? { screen: 'The screen has been read', voices: 'Voices matched', speakers: 'Voices told apart' }[j.kind] : `Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
+        toast(JOB_KINDS[j.kind] ? JOB_DONE[j.kind] : `Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
+        // The same work failing before it (a summary tried again, say) is no longer news.
+        fresh.jobs.filter((x) => x.status === 'error' && x.kind === j.kind && x.recordingId === j.recordingId && x.createdAt <= j.createdAt).forEach((x) => wasActive.delete(x.id));
       }
       fresh.jobs.filter((j) => j.status === 'queued' || j.status === 'running').forEach((j) => wasActive.add(j.id));
       // Something is being typed or picked: a name, a correction, the title, a menu's choice.
@@ -1590,7 +1731,7 @@
         return;
       }
       data = fresh;
-      if (changed) redraw(); else renderBanner();
+      if (changed) redraw(); else { renderBanner(); renderRecapJob(); }
       lastSig = sessionSig;
       if (force) renderBanner();
     }
@@ -1701,12 +1842,12 @@
             <div>${badge(j)}</div>
             <div style="min-width:0">
               <div class="title">${j.sessionTitle ? html`<a href="#/session/${encodeURIComponent(j.sessionId)}">${j.sessionTitle}</a>` : html`<span class="muted">Deleted session</span>`}
-                ${j.recordingCount > 1 ? html`<span class="muted small"> · recording ${j.recordingNumber}</span>` : ''}</div>
+                ${j.recordingCount > 1 && j.recordingNumber > 0 ? html`<span class="muted small"> · recording ${j.recordingNumber}</span>` : ''}</div>
               ${j.status === 'running' ? html`<div class="progress" style="margin-top:6px"><div style="width:${Math.max(2, Math.round(j.progress * 100))}%"></div></div>${j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}` : ''}
               ${j.status === 'error' && j.error !== 'Cancelled' ? html`<div class="err-text">${j.error}</div>` : ''}
               ${j.info ? html`<div class="muted small">${j.info}</div>` : ''}
             </div>
-            <div class="c-model small">${j.modelName}${j.device ? html`<span class="muted"> · ${j.device === 'cuda' ? 'GPU' : 'CPU'}</span>` : ''}</div>
+            <div class="c-model small">${jobDoes(j, j.modelName)}${j.device ? html`<span class="muted"> · ${j.device === 'cuda' ? 'GPU' : 'CPU'}</span>` : ''}</div>
             <div class="c-time small muted">${ago(j.createdAt)}${took(j) ? html`<br>took ${took(j)}` : ''}</div>
             <div>${j.status === 'queued' || j.status === 'running' ? html`<button class="btn sm" data-cancel="${j.id}">Cancel</button>` : ''}</div>
           </div>`)}
@@ -1952,7 +2093,8 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       }));
     };
     renderWho();
-    // Summaries for the phone: the model's download, and whether it's running.
+    // Summaries: the model's download, whether it's running, and whether it summarizes a session by itself.
+    let autoRecap = s.autoRecap !== false;
     const renderSummaries = async () => {
       const box = $('#summaries', el);
       if (!box || !document.body.contains(box)) return;
@@ -1962,11 +2104,21 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       const pct = Math.round(st.progress * 100);
       box.innerHTML = out(html`
         <h2>Summaries for the phone</h2>
-        <p class="muted small">When the phone can reach this computer, it has ${st.model} write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. It runs only while the phone needs it.</p>
+        <p class="muted small">When the phone can reach this computer, it has ${st.model} write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. The same model writes each session's summary here, with its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.</p>
         ${st.state === 'ready' ? html`<div class="row small"><span class="badge ok">ready</span>${st.running ? html`<span class="badge accent">running</span>` : ''}${st.lastSeconds != null ? html`<span class="muted">last reply took ${st.lastSeconds} s</span>` : ''}<span style="flex:1"></span><button class="btn sm danger" type="button" id="sum-delete">Delete (frees ${gb} GB)</button></div>` : ''}
         ${st.state === 'downloading' ? html`<div class="stack"><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div><div class="row small"><span class="muted">Downloading ${st.model}: ${pct}% of ${gb} GB</span><span style="flex:1"></span><button class="btn sm" type="button" id="sum-cancel">Stop</button></div></div>` : ''}
         ${st.state === 'missing' || st.state === 'error' ? html`<div class="row">${st.error ? html`<span class="badge warn">${st.error}</span>` : ''}<button class="btn primary" type="button" id="sum-download">Download ${st.model} (${gb} GB)</button></div>` : ''}
-        ${st.state === 'unsupported' ? html`<p class="muted small">Not available on this computer: it needs Linux on x86-64 (WSL counts).</p>` : ''}`);
+        ${st.state === 'unsupported' ? html`<p class="muted small">Not available on this computer: it needs Linux on x86-64 (WSL counts).</p>`
+          : html`<div class="stack" style="margin-top:12px;gap:4px"><label class="toggle"><input type="checkbox" id="auto-recap" ${autoRecap ? 'checked' : ''}>Summarize a session by itself once its recordings are transcribed</label>
+            <span class="muted small">After the transcription and the telling apart of voices, and again when either leaves another transcript. Switched off, a session's Summary tab has a button for it.</span></div>`}`);
+      $('#auto-recap', box)?.addEventListener('change', async (e) => {
+        try {
+          const res = await api('/settings', { method: 'PUT', json: { autoRecap: e.target.checked } });
+          autoRecap = res && typeof res.autoRecap === 'boolean' ? res.autoRecap : e.target.checked;
+          toast('Saved');
+        } catch (err) { toast(err.message, 'err'); }
+        renderSummaries();
+      });
       const act = (id, path, method) => $(id, box)?.addEventListener('click', async () => {
         try { await api(path, { method }); } catch (err) { toast(err.message, 'err'); }
         renderSummaries();

@@ -851,6 +851,20 @@ still called after the file it was imported from or after its date; a title you 
 gave stays. `GET /ui/api/sessions/{id}` has it as `recap`, with whether one can be written and
 the job that is writing one, and the Markdown and text exports (and `notes.md`) start with it.
 
+**On the page.** The session's page has a Summary tab, first in the panel beside the
+transcript, and the page opens on it once there is a summary. It holds the summary, the topics
+(a click plays from where one starts and takes the transcript there), the action items, the
+decisions and the open questions. An action item shows its owners as the speakers are shown,
+in their colour, its due date as it was said with the day it is, and the words it rests on,
+which a click plays. Those somebody is to do come first, then those nobody took on, then, set
+apart and with the reason, the possible ones. Owners are the voices' names, so naming a voice
+renames them in place. The tab says when the summary waits for the session's other jobs or is
+being written, when it failed and why, and when the transcript or its speakers have changed
+since it was written, with a button to write it again; its foot says which model wrote it and
+when. A session has no Summary tab while the summary model isn't set up, unless it already has
+a summary. The switch for writing summaries by themselves is in Settings › Summaries for the
+phone.
+
 Measured on two real meetings on an RTX A5000, with the model loaded (loading it takes 6 s
 more): a 54-minute meeting of five people in one room (10,750 words, 17,800 tokens) took 50 s
 in nine replies, a 33-minute video call (4,970 words, 8,000 tokens) 30 s in five. The model's
@@ -1120,26 +1134,34 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
 - **Search** (top bar, or press `/`): every word must match, case- and accent-insensitive, in
   notes, transcripts, titles and text read from photos; hits are highlighted, and clicking one
   opens the session and plays from that moment.
-- **Session**: player with note markers on the seek bar (hover for the note, click to play from
-  just before it), speed control, keyboard (`Space`, `←`/`→`); notes with timestamps (click to
-  play), including photos of slides and the text read from them; transcript with timestamps,
-  current line highlighted and followed during playback
-  (scrolling by hand pauses following), the model that made it, and inline editing (double-click
-  a line or use the pencil; Enter saves, Esc cancels); the speaker beside each line when the
-  recording has speaker turns ("Speaker 1", or the voice's name; click it to name the voice),
-  the Speakers card with each voice's name, where it came from, its suggestions and the
-  screen's evidence ([Who is who](#who-is-who)), and the model's limitations
-  above a transcript by a model that has some; the title is editable in place;
-  "Transcribe" with a model picker (which shows a model's limitations when it is picked) and live
-  progress; export as Markdown, plain text or SRT, with the speakers and the limitations.
+- **Session**: the transcript is the page, read as a conversation: who is speaking once a turn
+  ("Speaker 1", or the voice's name; click it to name the voice), with their colour down the
+  turn, and the time of each paragraph in the margin. A click on a line or a time plays from
+  it; the line and the word being said are marked and followed during playback (scrolling by
+  hand stops following, and "Back to" returns to the playback). Double-click a line, or use its
+  pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom of the
+  window: note markers on the seek bar (hover for the note, click to play from just before it),
+  speed, Follow, and the keyboard (`Space`, `←`/`→`). Beside the transcript is a panel of tabs:
+  **Summary** ([The recap](#the-recap)); **Speakers**, each voice with its name, where the name
+  came from, its share of the speaking, the names waiting to be confirmed and the screen's
+  evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words, turns, words
+  a minute); **Notes**, with their moments, photos of slides and the text read from them; and
+  **Details**, about the transcript, the screen and the recording. What to know about a
+  transcript (the model's limitations, stretches with sound but no words, somebody not in the
+  recording) is a line each above it, and each can be put away. The title is editable in place;
+  "Transcribe" with a model picker (which shows a model's limitations when it is picked) and
+  live progress, copying the folder's path and deleting are in the "⋯" menu; export as Markdown,
+  plain text or SRT, with the summary, the speakers and the limitations. At phone width the
+  transcript and the panel's tabs are tabs of their own.
 - **Import**: audio and video files and phone backups, by drag and drop (several files at once,
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its
   file is in.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
   progress, cancel), **Settings** (computer name shown to the phone, default model, the model for
-  live text, library folder, model status and limitations, and Who is who: keeping a video's
-  picture, the voice library and the people in it).
+  live text, library folder, model status and limitations, the summary model and whether it
+  summarizes a session by itself, and Who is who: keeping a video's picture, the voice library
+  and the people in it).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -1203,6 +1225,13 @@ not part of the suite: it needs Chrome.
   session that came out: the recording's channels, rate and length, the note and the mark and
   their moments, the live text and the job's transcript. `--shots DIR` saves screenshots along
   the way. Needs Chrome or Chromium; nothing to install.
+- `tools/session_check.py`: goes through a session's page in headless Chrome as a person would,
+  against a server with stand-in models and drawn meetings: the transcript and its speakers,
+  playing, the panel's tabs against the server's figures, naming speakers and answering a room's
+  question, correcting a line, the notices, the keyboard and a narrow window, telling voices
+  apart, and the summary (written by a stand-in for the summary model's server: waiting, failing,
+  written, its moments and owners, a rename, a change after it). `--shots DIR` saves screenshots.
+  Needs Chrome or Chromium; Chrome is started muted.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model

@@ -589,6 +589,56 @@ span.who:hover { background: none; }
 .side .btn { height: auto; min-height: 36px; max-width: 100%; padding-block: 5px; white-space: normal; text-align: left; line-height: 1.3; }
 .side .btn.sm { min-height: 30px; padding-block: 4px; }
 
+/* ---- session: summary ------------------------------------------------------------------- */
+
+/* What the meeting was about and what is to happen after it: a paragraph, then lists whose
+   items each have their moment (a click plays from it). An action item shows its owner as a
+   speaker is shown, and the words it rests on; one the transcript doesn't bear out is set
+   apart, paler and dashed, with the reason. */
+.recap-text { margin: 0 0 6px; font-size: 14.5px; line-height: 1.55; color: var(--text); }
+.recap-list { list-style: none; margin: 0 -8px; padding: 0; }
+.recap-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 14px; line-height: 1.45; color: var(--text); text-align: left;
+}
+.recap-item.linked { cursor: pointer; }
+.recap-item.linked:hover { background: var(--bg-hover); }
+.recap-item.linked .chip { color: var(--accent-text); }
+.recap-sub { font-weight: 620; font-size: 13px; color: var(--text-2); margin: 14px 0 6px; }
+.recap-why { margin: 0 0 8px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.actions-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.action { border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px 8px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.action-task { font-weight: 620; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.action-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--text-2); }
+.owners { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.owner { display: inline-flex; align-items: center; gap: 6px; font-weight: 560; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.due { display: inline-flex; align-items: center; gap: 4px; }
+.due svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.how { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; line-height: 18px; }
+.quote {
+  display: flex; align-items: baseline; gap: 7px; width: 100%; border: 0; background: none; padding: 2px 0; margin: 0;
+  font: inherit; font-size: 13px; line-height: 1.45; color: var(--text-2); text-align: left;
+}
+button.quote { cursor: pointer; }
+.quote q { font-style: italic; min-width: 0; overflow-wrap: anywhere; }
+.quote svg { width: 11px; height: 11px; fill: currentColor; color: var(--accent-text); flex: none; align-self: center; }
+.quote .chip { margin-left: auto; min-width: 0; padding-left: 4px; }
+button.quote:hover q { color: var(--text); text-decoration: underline; text-decoration-color: var(--border-strong); }
+button.quote:hover .chip { color: var(--accent-text); }
+.action.possible { border-style: dashed; }
+.action.possible .action-task { font-weight: 560; color: var(--text-2); }
+.action-note { font-size: 12.5px; color: var(--warn); line-height: 1.4; }
+/* The state of the summary, over it: being written, failed, or written before a change. */
+.recap-state { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--bg-sunken); border: 1px solid var(--border); font-size: 13px; line-height: 1.45; color: var(--text-2); }
+.recap-state > div { flex: 1 1 200px; min-width: 0; }
+.recap-state > svg { width: 17px; height: 17px; margin-top: 1px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.recap-state.err { background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 30%, var(--border)); }
+.recap-state.err > svg { stroke: var(--err); }
+.recap-state .progress { flex: 1 1 100%; margin-top: 2px; }
+.recap-state strong { color: var(--text); font-weight: 620; }
+.recap-doing { flex: 1 1 100%; }
+.recap-empty p:first-child { margin: 0 0 4px; font-weight: 600; color: var(--text); }
+
 /* ---- session: statistics ---------------------------------------------------------------- */
 
 /* A row for each speaker, most speech first: the name, two bars on one scale (the share of the
@@ -812,7 +862,7 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .notice { padding-left: 12px; }
   .tab-panel { padding: 12px 14px 16px; }
   .bar-row { grid-template-columns: minmax(0, 1fr) 124px; }
-  .session-meta .model-label, .session-meta .sep:last-of-type { display: none; }
+  .session-meta #model-by { display: none; }  /* the model, with the dot before it (under Details) */
   .line .edit-btn { right: -13px; }
   .split-btn { flex: 1 1 100%; min-width: 0; }
   .split-btn .select { flex: 1; min-width: 0; width: 0; }
