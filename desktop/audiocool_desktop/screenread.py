@@ -12,6 +12,11 @@ The timeline is used in two ways:
   to the name whose tile was marked when it was said, and the lines are cut where the speaker
   changes.
 
+A meeting recorded from a browser has the microphone of the person recording on a channel of its
+own (channels.py). The moments that are the microphone's alone are that person speaking, whatever
+tile the app has marked then: the screen gives their words to nobody else, and takes those
+moments for evidence about nobody.
+
 Three parts, each replaceable:
 
 - a **detector** knows one app's layout: where the tiles are in a frame, which of them is marked
@@ -629,11 +634,20 @@ def _on_grid(stretches: Iterable[tuple[int, int]], cells: int) -> np.ndarray:
     return out
 
 
-def measure(tiles: list[dict], turns: list[tuple[int, int, int]], nobody: Iterable[tuple[int, int]] = ()) -> dict:
+def _fit(flags: np.ndarray, cells: int) -> np.ndarray:
+    out = np.zeros(cells, bool)
+    out[:min(cells, len(flags))] = flags[:cells]
+    return out
+
+
+def measure(tiles: list[dict], turns: list[tuple[int, int, int]], nobody: Iterable[tuple[int, int]] = (), mine: np.ndarray | None = None) -> dict:
     """Sets a timeline (``timeline``) against a recording's speaker turns ``(start ms, end ms,
     voice)``. ``nobody`` are the stretches of speech that are no voice's (lines of the
     transcript nobody was heard saying): somebody is speaking then, so no voice has that time
-    to itself and no tile marked then is marked in silence. Returns the part of
+    to itself and no tile marked then is marked in silence. ``mine`` flags the moments on the
+    grid that are the microphone's alone, in a meeting recorded with the microphone of the
+    person recording beside the meeting's sound (channels.py): that person is speaking then,
+    whichever tile is marked, so those moments are evidence about nobody. Returns the part of
     ``names.evidence[<recording>].screen`` that is measured::
 
         {"tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 532000, "silentMs": 72000, "silent": [...]}, ...],
@@ -642,10 +656,11 @@ def measure(tiles: list[dict], turns: list[tuple[int, int, int]], nobody: Iterab
                              "together": {"1001": 1200}}}}
 
     Of a voice, ``aloneMs`` is the speech it had to itself, a second into each stretch (the
-    app's mark lags); ``markedMs`` how much of that some tile was marked; ``names`` how that
-    divides among the names, with a few moments of each to show; ``together`` how long it spoke
-    at the same time as each other voice. A tile's ``silentMs`` is the time it was marked while
-    the recording has no speech at all, and ``silent`` a few moments of that to show.
+    app's mark lags), the microphone's moments left out; ``markedMs`` how much of that some
+    tile was marked; ``names`` how that divides among the names, with a few moments of each to
+    show; ``together`` how long it spoke at the same time as each other voice. A tile's
+    ``silentMs`` is the time it was marked while the recording has no speech at all, and
+    ``silent`` a few moments of that to show.
     """
     nobody = [(start, end) for start, end in nobody if end > start]
     cells = max([-(-end // GRID_MS) for _, end, _ in turns] + [-(-end // GRID_MS) for tile in tiles for _, end, _ in tile["marked"]]
@@ -655,11 +670,13 @@ def measure(tiles: list[dict], turns: list[tuple[int, int, int]], nobody: Iterab
     talkers = sum((speaking[voice].astype(np.int16) for voice in voices), _on_grid(nobody, cells).astype(np.int16))
     lit = [_on_grid(((s, e) for s, e, _ in tile["marked"]), cells) for tile in tiles]
     marked_at_once = sum((flags.astype(np.int16) for flags in lit), np.zeros(cells, np.int16))
+    unscreened = _fit(mine, cells) if mine is not None else np.zeros(cells, bool)
     result: dict = {"tiles": [], "voices": {}}
     for voice in voices:
         alone = speaking[voice] & (talkers == 1)
         for start, _ in _runs(alone, 1):
             alone[start:start + LAG_MS // GRID_MS] = False
+        alone &= ~unscreened
         entry: dict = {"speechMs": int(speaking[voice].sum()) * GRID_MS, "aloneMs": int(alone.sum()) * GRID_MS,
                        "markedMs": int((alone & (marked_at_once > 0)).sum()) * GRID_MS, "names": [],
                        "together": {str(other): int((speaking[voice] & speaking[other]).sum()) * GRID_MS for other in voices if other != voice}}
@@ -699,7 +716,7 @@ def _moments(tile: dict, when: np.ndarray, inside: int = 0) -> list[dict]:
     return out
 
 
-def speakers(tiles: list[dict], segments: list[dict]) -> tuple[list[dict], list[int]] | None:
+def speakers(tiles: list[dict], segments: list[dict], mine: np.ndarray | None = None) -> tuple[list[dict], list[int]] | None:
     """Tells a transcript's speakers apart by the screen alone, for a transcript that doesn't:
     every word goes to the participant whose tile was marked when it was said, and a line is
     cut where the speaker changes. Returns the lines and, for each, the index into ``tiles``
@@ -710,6 +727,11 @@ def speakers(tiles: list[dict], segments: list[dict]) -> tuple[list[dict], list[
     mark comes late: the words a participant says in the ``LEAD_MS`` before their mark appears
     are theirs from the last pause on. Words said while no tile is marked go with the words
     beside them. A line without word timing goes whole to whoever was marked for most of it.
+
+    ``mine`` flags the moments on the grid that are the microphone's alone, in a meeting
+    recorded with the microphone of the person recording beside the meeting's sound
+    (channels.py). A word said mostly in such moments is that person's, whichever tile is
+    marked: its index is ``len(tiles)``, one past the tiles.
     """
     stretches = []  # (start, end, tile), the dropouts of each tile's mark bridged
     for index, tile in enumerate(tiles):
@@ -758,6 +780,12 @@ def speakers(tiles: list[dict], segments: list[dict]) -> tuple[list[dict], list[
             for i in early:
                 if i >= at:
                     owners[i] = tile
+    # The words on the microphone alone are the person recording's, whoever's tile is marked.
+    if mine is not None and mine.any():
+        for i, (_, start, end) in enumerate(words):
+            first, last = start // GRID_MS, max(-(-end // GRID_MS), start // GRID_MS + 1)
+            if 2 * int(mine[min(first, len(mine)):min(last, len(mine))].sum()) > last - first:
+                owners[i] = len(tiles)
     # Words said while nothing is marked go with the words beside them; then the lines are cut
     # where the speaker changes.
     return turns.cut(segments, words, spans, timed, owners)

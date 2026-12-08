@@ -4,6 +4,8 @@ A voice (``{"id": 1000}`` in the session's ``voices``) can get a name from sever
 
     you         a name given in the web UI, or a suggestion accepted there
     phone       a name the phone has for the voice (given in the app)
+    microphone  the voice is on the microphone of the person recording a meeting, and not in
+                the meeting's sound: it is that person (channels.py)
     voiceprint  the voice sounds like a person in the voice library (people.py)
     screen      a meeting app marked the tile with that name while the voice spoke (screenread.py)
     context     the name was said aloud around the voice's turns
@@ -12,6 +14,14 @@ The first two are a person's word and are simply taken, the desktop's before the
 others are machines: each leaves its measurements in the sidecar (``names.evidence``, by
 recording and source), and this module turns them into claims, "this voice is Ada Lovelace",
 clear or not.
+
+The microphone is the strongest of them. A meeting app never sends anybody their own voice, so a
+voice that is on the microphone and not in the meeting's sound is the person recording, or
+somebody at their microphone with them; the name is the one set for that person in Settings
+("Your name"), or ``RECORDER_LABEL`` when none is. When the microphone is clear, its name is
+applied whatever the other sources say (one that names somebody else is shown as disagreeing).
+When it isn't, it holds the others back from naming the voice somebody else, as they hold each
+other back.
 
 The voiceprint and the screen are peers: the screen is direct evidence about this meeting, a
 print is evidence from an earlier one. A name is applied by itself when one of them is clear
@@ -26,7 +36,7 @@ The sidecar's ``names``::
     "names": {
       "given":    {"1000": {"name": "Ada Lovelace", "at": 1790000000000, "person": "p4f2…", "from": "screen"}},
       "rejected": {"1001": ["Grace Hopper"]},
-      "evidence": {"<recording id>": {"voiceprint": {...}, "screen": {...}, "context": {...}}}
+      "evidence": {"<recording id>": {"microphone": {...}, "voiceprint": {...}, "screen": {...}, "context": {...}}}
     }
 
 ``given`` holds what a person said in the web UI (``from``: the source of a suggestion that was
@@ -40,12 +50,32 @@ import copy
 import re
 from typing import Any
 
-YOU, PHONE, VOICEPRINT, SCREEN, CONTEXT = "you", "phone", "voiceprint", "screen", "context"
-#: The machine sources, in the order they are listed.
-MACHINES = (VOICEPRINT, SCREEN, CONTEXT)
+YOU, PHONE, MICROPHONE, VOICEPRINT, SCREEN, CONTEXT = "you", "phone", "microphone", "voiceprint", "screen", "context"
+#: The machine sources, in the order they are listed: the most trusted first.
+MACHINES = (MICROPHONE, VOICEPRINT, SCREEN, CONTEXT)
 #: The two that can apply a name by themselves, and do so together when they agree.
 PEERS = (VOICEPRINT, SCREEN)
 NAME_MAX = 120
+#: What the person recording a meeting is called where no name is set for them (Settings, "Your name").
+RECORDER_LABEL = "You"
+
+# -- the microphone -----------------------------------------------------------------------------
+# What is measured (channels.py) is physical: a moment is the microphone's when the microphone is
+# much louder than the meeting's sound, each against its own background. The doubt is not about
+# a moment but about a voice: the speaker turns can put a little of somebody else into it, and
+# somebody else can be at the microphone too.
+#: A voice is judged on the speech it had to itself in which something is heard. With less than
+#: this, the microphone says nothing about it.
+MIC_MIN_MS = 3_000
+#: The share of that speech that was the microphone's, from which the voice is suggested to be
+#: the person recording...
+MIC_SUGGEST = 0.5
+#: ...and said to be, given MIC_STRONG_MS of it and no other voice at the microphone.
+MIC_STRONG = 0.8
+MIC_STRONG_MS = 10_000
+#: Another voice is at the microphone too when this much of its own speech is the microphone's
+#: (and MIC_SUGGEST of it): then the microphone can't say which of them records.
+MIC_ROOM_MS = 10_000
 
 # -- voiceprints ----------------------------------------------------------------------------------
 # Measured on two recordings, each cut in two, the voices of the second half set against the
@@ -147,6 +177,44 @@ def clean(raw: Any) -> dict | None:
 
 def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value else None
+
+
+def microphone_claims(found: dict) -> dict[str, list[dict]]:
+    """What the microphone says (channels.py): a voice whose speech is on the microphone of the
+    person recording a meeting, and not in the meeting's sound, is that person, called by the
+    name set for them (``name``) or ``RECORDER_LABEL``. It is clear about a voice of which
+    ``MIC_STRONG`` of what it said alone was the microphone's, if nobody else is at the
+    microphone: another voice with real speech there (``MIC_ROOM_MS``) makes it a suggestion,
+    for each of them, as it does for a voice that is often in the meeting's sound too."""
+    named = clean_name(found.get("name"))
+    name = named or RECORDER_LABEL
+    voices = found.get("voices")
+    top: dict[str, tuple[float, float]] = {}
+    for voice, v in (voices.items() if isinstance(voices, dict) else ()):
+        heard, mic = (_number(v.get(key)) if isinstance(v, dict) else None for key in ("heardMs", "micMs"))
+        if heard is None or mic is None or heard < MIC_MIN_MS or mic < MIC_SUGGEST * heard:
+            continue
+        top[voice] = (mic, heard)
+    at_mic = [voice for voice, (mic, _) in top.items() if mic >= MIC_ROOM_MS]
+    out: dict[str, list[dict]] = {}
+    for voice, (mic, heard) in top.items():
+        share = min(mic / heard, 1.0)
+        others = [other for other in at_mic if other != voice]
+        clear = share >= MIC_STRONG and mic >= MIC_STRONG_MS
+        why = (f"{round(share * 100)}% of what this voice said alone ({_duration(mic)} of {_duration(heard)}) was on the microphone of the "
+               f"person recording, and not in the meeting's sound.")
+        if not named:
+            why += f" No name is set for that person (Settings, Your name), so the voice is called {RECORDER_LABEL}."
+        claim = {"source": MICROPHONE, "name": name, "strong": clear and not others, "confidence": round(share, 3), "why": why}
+        if others:
+            claim["note"] = (f"{'Another voice is' if len(others) == 1 else f'{len(others)} other voices are'} on the microphone alone as well: "
+                             f"somebody was at it with the person recording, or one person is heard as several voices.")
+        elif share < MIC_STRONG:
+            claim["note"] = "Much of what it said is in the meeting's sound as well: it may be more than one person's speech."
+        elif not clear:
+            claim["note"] = "Too little of what it said is on the microphone to be sure."
+        out[voice] = [claim]
+    return out
 
 
 def voiceprint_claims(found: dict) -> dict[str, list[dict]]:
@@ -288,7 +356,7 @@ def context_claims(found: dict) -> dict[str, list[dict]]:
     return out
 
 
-CLAIMS = {VOICEPRINT: voiceprint_claims, SCREEN: screen_claims, CONTEXT: context_claims}
+CLAIMS = {MICROPHONE: microphone_claims, VOICEPRINT: voiceprint_claims, SCREEN: screen_claims, CONTEXT: context_claims}
 
 
 def _duration(ms: float) -> str:
@@ -325,7 +393,8 @@ def resolve(sidecar: dict, voices: list[int], phone_names: dict[int, str] | None
 
     ``{"name", "source", "confidence", "person", "why", "evidence": [claims that agree],
     "suggestions": [claims not applied], "conflict": bool, "room": {...} or None}``. ``source``
-    is "you", "phone", a machine source, or two that agree ("voiceprint+screen"). A suggestion
+    is "you", "phone", a machine source, or several that agree ("voiceprint+screen",
+    "microphone+voiceprint", in the order of ``MACHINES``). A suggestion
     marked ``conflict`` says somebody else than the name in use, or than another source: the
     page shows it as a disagreement. ``phone_names`` are the names the phone has for its voices.
 
@@ -356,15 +425,23 @@ def resolve(sidecar: dict, voices: list[int], phone_names: dict[int, str] | None
         elif phone:
             result.update(name=phone, source=PHONE, confidence=1.0)
         else:
-            # The voiceprint and the screen are peers: one that is clear applies its name, unless
-            # the other names somebody else, however faintly. Then neither does.
+            # The microphone is the strongest: clear, it applies its name whatever the others
+            # say, and those that say the same are named with it. Otherwise the voiceprint and
+            # the screen are peers: one that is clear applies its name, unless another source
+            # names somebody else, however faintly (the microphone too). Then none does.
+            mic = [c for c in mine if c["source"] == MICROPHONE]
             peers = [c for c in mine if c["source"] in PEERS]
-            clear = [c for c in peers if c["strong"]]
-            if clear and len({_key(c["name"]) for c in peers}) == 1:
-                agreeing = sorted({c["source"] for c in peers}, key=MACHINES.index)
-                result.update(name=clear[0]["name"], source="+".join(agreeing), confidence=max(c["confidence"] for c in peers),
-                              person=next((c["person"] for c in peers if c.get("person")), None),
-                              why=" ".join(dict.fromkeys(c["why"] for c in peers)))
+            if mic and mic[0]["strong"]:
+                lead, backing = mic[0], [mic[0]] + [c for c in peers if same_name(c["name"], mic[0]["name"])]
+            else:
+                clear = [c for c in peers if c["strong"]]
+                backing = mic + peers
+                lead = clear[0] if clear and len({_key(c["name"]) for c in backing}) == 1 else None
+            if lead is not None:
+                agreeing = sorted({c["source"] for c in backing}, key=MACHINES.index)
+                result.update(name=lead["name"], source="+".join(agreeing), confidence=max(c["confidence"] for c in backing),
+                              person=next((c["person"] for c in backing if c.get("person")), None),
+                              why=" ".join(dict.fromkeys(c["why"] for c in backing)))
         agree = [c for c in mine if result["name"] and same_name(c["name"], result["name"])]
         others = [c for c in mine if not (result["name"] and same_name(c["name"], result["name"]))]
         disagree = len({_key(c["name"]) for c in others}) > 1 or (bool(result["name"]) and bool(others))

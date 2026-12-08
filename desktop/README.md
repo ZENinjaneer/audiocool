@@ -14,7 +14,10 @@ library, so the desktop can be used without the phone, on this computer or
 - **Record** (the page the web UI opens on): from the browser's microphone into the library as
   it is spoken, with all the microphone's channels, live text, notes linked to the moment they
   were begun, and marks. When the recording stops it is an ordinary session, transcribed again
-  with the default model.
+  with the default model. Or **a meeting on screen** ([Recording a meeting](#recording-a-meeting)):
+  a Google Meet or Teams call in a browser tab, or the whole screen, with the meeting's sound on
+  one channel and your microphone on the other, and its picture, from which who was speaking is
+  read. Your own voice is told apart by your microphone and named for you.
 - **Library** in the phone's backup layout (one folder per session), so a phone backup folder can
   be imported or used directly as the library.
 - **Import of any audio or video file** (m4a, mp3, wav, flac, ogg, mp4, mkv, webm…) as a session,
@@ -28,8 +31,8 @@ library, so the desktop can be used without the phone, on this computer or
   words said while someone else is talking are kept and every line says who spoke. It has
   limitations of its own, which are shown wherever it is used, and runs in its own Python environment.
 - **Who is who** (see [Who is who](#who-is-who)): the voices of a recording get names from you,
-  from the names a recorded meeting shows on its screen, and from voices you asked to have
-  remembered. An imported video of a video call is read without asking and ends up with named
+  from the names a recorded meeting shows on its screen, from your microphone in a meeting you
+  record on the Record page, and from voices you asked to have remembered. An imported video of a video call is read without asking and ends up with named
   speakers, also on a transcript by a model that doesn't tell voices apart. A name a machine gave
   is marked as such, with what it rests on, and is yours to change.
 - **Summaries for the phone** (optional; Settings › Summaries for the phone): Google's Gemma 4
@@ -198,6 +201,66 @@ losing the network loses almost nothing: what arrived is in the library already.
 can't be reached, the page keeps recording, holds the audio and sends it when the server answers
 again, even when the server was restarted in between.
 
+## Recording a meeting
+
+The Record page records a meeting on screen as well as a microphone: a call in Google Meet,
+Microsoft Teams or any other app. Choose **A meeting on screen** above the red button. The
+browser then asks what to share, and the recording gets two channels: your microphone on the
+first and the meeting's sound on the second. So you are in the transcript as well as everybody
+else, which a screen recorder that takes only the computer's sound leaves out, and the two
+channels tell your voice from the others'. The picture goes along as single frames, two a second,
+and who was speaking is read from it as from an imported video ([The screen](#the-screen)).
+
+1. Join the meeting, in a browser tab or in its desktop app.
+2. On the Record page, choose *A meeting on screen*, tick *I'm wearing headphones* if you are,
+   and press the red button.
+3. In the browser's dialog choose the meeting: its tab, with **Also share tab audio** left on,
+   or on Windows the entire screen with **Also share system audio** switched on (see below). The
+   browser goes to what is shared, and the Record page records on in the background. It shows a
+   small view of what is shared and a level for each channel, *You* and *Meeting*.
+4. Press *Stop and save* when it is over. Stopping the sharing from the browser's bar, or closing
+   the meeting's tab, stops and saves too.
+
+The recording is then transcribed and its screen read without asking: the participants are named
+by their tiles, and you by your microphone. If what was shared comes without sound, nothing is
+recorded yet: the page says so and offers to choose again, to record your microphone alone with
+the picture (nobody else is heard then), or to cancel. Pausing stops the sound and the picture
+together. The picture costs about 2 MB a minute for a 720p meeting; when Settings says not to keep
+a video's picture, none is kept and the recording is its two channels.
+
+**What a browser can share.** Only a tab or the whole screen comes with its sound, and only in
+some browsers:
+
+| What is shared | Chrome, Edge | Firefox, Safari |
+|---|---|---|
+| A browser tab (Meet, or Teams on the web) | with its sound, if *Also share tab audio* is on | without sound |
+| The entire screen | with all the computer's sound on Windows, if *Also share system audio* is on; elsewhere usually without | without sound |
+| A single window | without sound: browsers can't take the sound of one window | without sound |
+
+So a meeting held in the browser is best shared as its tab, from Chrome or Edge: only the
+meeting's sound is recorded, and only its picture. A meeting in a desktop app (the Teams app, Zoom)
+is recorded with its sound only by sharing the entire screen with the system's sound, which Chrome
+and Edge do on Windows. Then everything the computer plays is in the meeting's channel,
+notification sounds included, and everything on the screen is in the picture. Firefox and Safari
+share pictures only: with them, as with a single window, the recording is your microphone alone
+with the picture. A browser on a phone can't share a screen at all. Like the microphone, sharing
+needs the page to be opened over HTTPS or on `localhost` ([Hosting it on a server](#hosting-it-on-a-server)).
+
+**Headphones or loudspeakers.** The meeting's sound is taken from the browser, not through the air,
+so it is clean either way; what differs is what else reaches your microphone. With headphones,
+tick *I'm wearing headphones*: the microphone is recorded as it is. On loudspeakers leave it
+unticked. The browser's echo cancellation then takes the meeting's sound, which the loudspeakers
+play into the room, out of your microphone again, as the meeting app itself does; the page says
+whether the browser did. What echo cancellation leaves is the meeting once more, fainter, on your
+channel; that is not taken for you ([The microphone](#the-microphone)). Headphones are better
+all the same: none of the others reaches your microphone, and nothing of your voice is cancelled
+when you talk over somebody.
+
+**Your name.** Settings › *Your name* is what your voice is called in the meetings you record
+here; without one it is "You". The name goes with your voice wherever the session goes: the
+transcript, the exports and the phone. Setting or changing it renames your voice in the meetings
+recorded before as well, except where you named that voice yourself.
+
 ## The library
 
 ```
@@ -234,7 +297,10 @@ length. `audiocool-desktop.json` keeps what sent it under `streams`:
 `"streams": {"<recording id>": {"id": "<stream id>", "format": "pcm_s16le", "sampleRate": 48000, "channels": 2, "source": "Browser microphone: USB Audio", "state": "ended", "startedAt": 1790000000000, "endedAt": 1790000360000, "closed": "ended"}}`
 (`state` is `live` while it runs; `closed` says what ended it: `ended` by its sender, or `idle`
 after ten minutes without one). The text made while it streams is kept as the recording's
-transcript, marked `"live": true`, until the transcription job's replaces it.
+transcript, marked `"live": true`, until the transcription job's replaces it. A meeting recorded
+on the Record page also says what its channels are, `"channelRoles": ["recorder", "meeting"]`,
+and the pictures of its screen wait beside the audio in `screen-N.frames` as they arrive, until
+the job that reads the screen makes them into `screen-N.mp4`.
 
 An `audiocool-desktop.json` that can't be read is never replaced by an empty one. While reading
 it fails (a network folder that has dropped out, say), the session is left out of the library
@@ -514,6 +580,7 @@ says who they are. A voice's name can come from:
 |---|---|---|
 | You | A name typed on the session page, or a suggestion accepted there | Always |
 | The phone | A name the phone has for the voice (given in the app) | When you gave none here |
+| The microphone | In a meeting recorded on the Record page, the voice on your microphone and not in the meeting's sound is you: "Your name" in Settings, or "You" | When it is clear and no other voice is on the microphone too ([The microphone](#the-microphone)); the strongest of the machines |
 | The screen | The name on the tile a meeting app marked as speaking while the voice spoke | When it is clear, the tile has that one voice (a tile with several is a [room](#rooms)), and the voice library doesn't say somebody else |
 | The voice library | A person whose remembered voice the voice sounds like | When it is clear, and the screen doesn't say somebody else |
 | What was said | A name said aloud around the voice's turns | Never; it would only suggest. Not built yet: the resolver has its place |
@@ -522,12 +589,15 @@ The screen and the voice library are peers: the screen is direct evidence about 
 voiceprint is evidence from an earlier one. When one of them is clear and the other agrees or
 has nothing to say, the name is applied (with both marks when both say it). When they name
 different people, neither name is applied, however sure each is, and the page shows both as a
-disagreement for you to settle. Whatever is not applied is a suggestion: accept it (it is then a
-name you gave) or reject it (it is not offered for that voice again). A wrong name is worse
-than no name, so every rule leans towards leaving a voice "Speaker 2".
+disagreement for you to settle. The microphone stands above both: when it is clear its name is
+applied whatever they say, and one that says somebody else is shown as disagreeing; when it is
+not clear, it holds them back from naming the voice somebody else, as they hold each other back.
+Whatever is not applied is a suggestion: accept it (it is then a name you gave) or reject it (it
+is not offered for that voice again). A wrong name is worse than no name, so every rule leans
+towards leaving a voice "Speaker 2".
 
 **On the session page** the Speakers card lists the voices: each with its name, a small mark
-when a machine gave it (a screen, a wave, or both) with the reason in words, how long it spoke,
+when a machine gave it (a microphone, a screen, a wave, or several) with the reason in words, how long it spoke,
 its suggestions with Accept and "Not …", and for the screen a few moments as cropped frames (click
 one to hear it). Clicking a speaker's label in the transcript, or Name/Rename, opens a field:
 type a name or pick one already known (the people of the voice library and every name used in
@@ -584,6 +654,47 @@ video file, what the phone sent, a recording made on the Record page. No picture
 Measured on a 54-minute recording of five people in one room on one microphone (an RTX A5000 in
 a shared machine): the transcription took 115 s and the engine's turns 56 s after it. Of the
 890 lines, 888 went to five voices; the other two, 3 of the 8,987 words, were nobody's.
+
+### The microphone
+
+A meeting recorded on the Record page ([Recording a meeting](#recording-a-meeting)) knows whose
+each channel is: the first is the microphone of the person recording, the second the meeting's
+sound. A meeting app never sends anybody their own voice, so that person is heard on the
+microphone and not in the meeting's sound. Everybody else is in the meeting's sound, and reaches
+the microphone only as an echo of the loudspeakers or, for somebody in the same room who is in the
+meeting on a laptop of their own, through the air. That makes the microphone the surest of the
+machine sources, and its rule (`channels.py`) is this:
+
+- **A moment** (a tenth of a second) **is the microphone's** when the microphone is at least
+  12 dB above its own background, and at least 15 dB further above it than the meeting's sound is
+  above its own. A channel's background is the level it stays above for all but the quietest
+  twentieth of the recording, and no less than -70 dBFS: a fan behind the microphone or a hiss in
+  the meeting counts as silence, and the two channels compare however loud each was captured.
+- **A voice heard on both channels at once is not, by that alone, the person recording.** Where
+  the meeting's sound is within 15 dB of the microphone's, the moment counts for nobody: an echo
+  of the loudspeakers is always weaker on the microphone than in the meeting it echoes, somebody
+  in the room comes through the meeting app at a speaking level as well, and you talking over
+  somebody is both of you. Only where the meeting is quiet, or far quieter than the microphone,
+  does a moment count for you.
+- **A voice is the person recording** when at least four fifths of what it said alone (where
+  anything is heard) is the microphone's, 10 s of it at least, and no other voice has 10 s or
+  more of its own on the microphone. It is named by "Your name" in Settings, or "You", with the
+  microphone's mark and the reason in words: "97% of what this voice said alone (8 min 12 s of
+  8 min 27 s) was on the microphone of the person recording, and not in the meeting's sound."
+  Short of that (at least half of what it said, and 3 s), or with a second voice on the
+  microphone (somebody at it with you, or you heard as two voices), it is only suggested, for
+  each such voice.
+- **The screen leaves your words to the microphone.** Meeting apps are slow to move their mark,
+  and you often answer somebody whose tile is still marked. So where the speakers are made from
+  the screen alone, what is said on the microphone alone is a speaker of its own, whichever tile
+  is marked; where a model heard the voices, those moments count for nobody in what the screen
+  measures. Your own tile, marked while you speak, doesn't name you either: Settings does.
+
+The two channels' levels are measured from the recording's audio when its speakers are first put
+together (about 5 s for an hour of meeting) and kept in memory while its jobs come in. What
+comes of them is kept as evidence (`microphone` in `names.evidence`, with the name it was
+measured under, which changes with the setting) and found again when the speaker turns change.
+Somebody else alone at your microphone while you say nothing would be taken for you.
 
 ### The screen
 
@@ -689,7 +800,8 @@ how long. A notice above the transcript says that this person appears to have sp
 that long, that the recording has no sound from them, and that if it is your own tile your
 microphone was probably not captured. Both show a few frames of the tile, marked, from inside
 such a stretch. A tile marked only briefly, or never (somebody who didn't speak), is not
-pointed out. The capture measured above had one such tile.
+pointed out. The capture measured above had one such tile. A meeting recorded on the Record page
+has your microphone in it, so your own tile is not one of these.
 
 ### The voice library
 
@@ -745,6 +857,8 @@ last bit for the same audio (on a PC; not compared on a phone).
   "given":    {"1000": {"name": "Ada Lovelace", "at": 1790000000000, "person": "p4f2a9c81d3e", "from": "screen", "phoneName": "Ada"}},
   "rejected": {"1001": ["Grace Hopper"]},
   "evidence": {"<recording id>": {
+    "microphone": {"roles": ["recorder", "meeting"], "name": "Sam Osei", "turns": "…", "heardMs": 2410000, "micMs": 702000,
+                   "voices": {"1002": {"aloneMs": 610000, "heardMs": 540000, "micMs": 531000}}},
     "screen":     {"detector": "google-meet", "turns": "…",
                    "tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 532000, "silentMs": 72000}],
                    "voices": {"1000": {"speechMs": 610000, "aloneMs": 467000, "markedMs": 461000, "together": {"1001": 1200},
@@ -763,7 +877,9 @@ last bit for the same audio (on a PC; not compared on a phone).
 `given` is what you said (`from`: the source of a suggestion you accepted; `person`: who it is in
 the voice library; `phoneName`: what the phone called the voice then). `evidence` is what each
 machine source measured, with the speaker turns it is about (`turns`): it is dropped when those
-change, and found again. A tile's `silentMs` is how long it was marked with no speech in the
+change, and found again. Of a voice, the microphone's `heardMs` is how much of what it said alone
+anything is heard in, and `micMs` how much of that was the microphone's; `name` is "Your name" as
+it was set (none: "You"). A tile's `silentMs` is how long it was marked with no speech in the
 recording, and a match's `pieces` how like the stored voice each ten-second piece of the voice
 is. The thresholds are applied when the page is shown (`naming.py`), not when the evidence is
 kept. The top-level `turns` is what the speaker engine heard in a recording when it was run
@@ -771,8 +887,9 @@ for its turns alone, the voices as it numbers them: it stays when the transcript
 and is dropped with the transcript when the recording's audio is replaced by other audio.
 
 In `session.json`, a voice named by a machine carries where the name came from, `{"id": 1000,
-"name": "Ada Lovelace", "nameSource": "screen"}` (`voiceprint`, `screen` or
-`voiceprint+screen`), and a voice that is one of several at a tile carries the tile's name,
+"name": "Ada Lovelace", "nameSource": "screen"}` (`microphone`, `voiceprint`, `screen`, or
+several that agree joined by `+`, as `voiceprint+screen` or `microphone+voiceprint`), and a voice
+that is one of several at a tile carries the tile's name,
 `{"id": 1001, "room": "Ada Lovelace"}`. A recording whose speakers didn't come from the model
 that wrote its transcript says what told them apart: `"speakersFrom": "screen"`, or the id of
 the model whose turns they are (`"pandemonium"`). Its `speakers` then has a turn for each line
@@ -1019,6 +1136,10 @@ With a `sessionId` the recording is added to that session (404 if there is none)
 session is made for it, called `title` or, like the phone's, after the day and time. From this
 moment the session is in the library, with the recording as `recording-N.aac` and no length yet.
 At most four streams run at once (400 for a fifth). 400 for any other format, rate or channel count.
+A stream of two channels may say what they are, `"channelRoles": ["recorder", "meeting"]` (or
+the other way round): the microphone of whoever records, and the sound of the meeting they are
+in. Who is who then knows that person's voice ([The microphone](#the-microphone)). Anything else
+there is a 400; left out, the channels are just channels.
 
 **`PATCH /api/v1/streams/{id}?offset=N`** — the raw body is the next piece of PCM and `N` the
 number of bytes sent before it → `200` with the state. The piece is encoded and appended to the
@@ -1035,7 +1156,8 @@ streams that are running):
 
 ```json
 {"id": "9c41d07be2a35f68", "sessionId": "0f3a9c2e7b1d", "recordingId": "4be0a1c93d77",
- "offset": 1152000, "durable": 1126400,
+ "offset": 1152000, "durable": 1126400, "channelRoles": ["recorder", "meeting"],
+ "picture": {"fps": 2, "maxBytes": 2097152, "maxWidth": 1920, "frames": 23},
  "lines": [{"id": 0, "s": 420, "e": 3980, "t": "Let's start with last week's numbers."}],
  "buffer": "And then the", "bufferStart": 4600, "lagMs": 900,
  "live": {"state": "ready", "model": "Qwen3-ASR 1.7B", "error": null}}
@@ -1046,7 +1168,22 @@ frames that play (within about a second of `offset`; a sender that keeps what it
 `durable` can always resume). `lines` are the live text's settled lines, times in ms from the
 start of the recording; `buffer` is the phrase still being said, which may change, and
 `bufferStart` where it began; `lagMs` is how far the live text is behind the audio. `live.state`
-is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`.
+is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`. `channelRoles`
+is what the stream said its channels are (null: nothing). `picture` says whether this server keeps
+pictures of the sender's screen and how (below), with how many it has; null when Settings says
+not to keep a video's picture, and then a sender needn't send any.
+
+**`POST /api/v1/streams/{id}/frames?at=N`** — the raw body is one picture of what the sender has
+on its screen, a JPEG, WebP or PNG of at most 2 MB and 4096 pixels a side, taken `N` ms into the
+recording on the recording's own clock (pauses not counted) →
+`200 {"kept": true, "frames": 24, "at": 12000}`. One picture is kept for each half second of the
+recording: another for a half second that has one, or for an earlier one, isn't kept
+(`"kept": false`), so a picture sent twice is harmless. A picture from more than 2 s beyond the
+audio that has arrived is answered `409 {"error": "…", "durationMs": <how far the audio has got>}`:
+send it again once the audio has. 400 for anything that isn't such a picture. The pictures wait
+beside the audio as they arrive, survive a restart of the server with the stream, and are made
+into the reduced copy of the recording's picture ([The screen](#the-screen)) by the job that reads
+the screen, queued when the stream ends: a moment with no picture shows the one before it.
 
 **`POST /api/v1/streams/{id}/finalize`** → the state. Settles the open phrase now instead of at
 the next silence; for a sender that pauses.
@@ -1058,11 +1195,13 @@ note goes into the session as the phone writes its notes, linked to `offsetMs` o
 (left out: where the stream has got to); a mark is a note with the phone's text for one, "★ Marked".
 
 **`POST /api/v1/streams/{id}/end`** →
-`{"id": "…", "sessionId": "…", "recordingId": "…", "durationMs": 360021, "closed": "ended", "discarded": false, "jobs": [{"id": "…", "recordingId": "…", "model": "qwen3-asr-1.7b", "status": "queued"}]}`.
+`{"id": "…", "sessionId": "…", "recordingId": "…", "durationMs": 360021, "closed": "ended", "discarded": false, "frames": 720, "jobs": [{"id": "…", "recordingId": "…", "model": "qwen3-asr-1.7b", "status": "queued"}]}`.
 The recording becomes `recording-N.m4a` without being encoded again, gets its length, and is
-queued for the default model, as if `transcribe` had been called. Asking again gives the same
-answer. A stream that never got any audio leaves no recording (`"discarded": true`), and no
-session either if the session was made for it and holds no note.
+queued for the default model, as if `transcribe` had been called; `frames` is how many pictures
+of the screen came with it, and with any, the reading of the screen is queued after the
+transcription (not listed in `jobs`). Asking again gives the same answer. A stream that never
+got any audio leaves no recording (`"discarded": true`), nor its pictures, and no session either
+if the session was made for it and holds no note.
 
 A stream nobody has sent to for ten minutes ends by itself (`"closed": "idle"` in the sidecar),
 with the same result. A server that stops while a stream runs leaves a recording that plays up
@@ -1102,6 +1241,9 @@ None in request/response shapes or status codes. Choices the contract left open:
   `transcriptModel` such as `live-qwen3-asr-1.7b`) in `GET /api/v1/sessions/{id}`, but it
   isn't listed in `transcriptModels` and counts as not `transcribed`: it is not a transcript the
   desktop has made.
+- Addition: `channelRoles` when a stream is started, and the pictures of a sender's screen
+  (`POST /api/v1/streams/{id}/frames`, `picture` in a stream's state, `frames` in the answer to
+  `end` and in the list of streams), for a meeting recorded with its screen.
 - With HTTPS switched on (see Hosting), the phone API is served over HTTPS only.
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
@@ -1128,7 +1270,10 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   goes on while other pages are open (the navigation shows its time), and a tab that is closed
   ends it, saved. Where the browser won't give the page the microphone (plain HTTP on another
   machine), the page says why and what to do. How many channels arrive is up to the browser and
-  the microphone, which is why the page shows it.
+  the microphone, which is why the page shows it. Above the button it offers *The microphone* or
+  *A meeting on screen* ([Recording a meeting](#recording-a-meeting)); for a meeting it says what
+  to choose in the browser's dialog for the sound to come along, asks about headphones, and while
+  recording shows a small view of what is shared beside a level for *You* and one for *Meeting*.
 - **Library**: sessions grouped by date with duration, note count and transcription status
   (live progress while transcribing, and "Recording" while one is streaming in).
 - **Search** (top bar, or press `/`): every word must match, case- and accent-insensitive, in
@@ -1158,10 +1303,10 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   big files); a switch for transcribing new audio straight away; the new session opens when its
   file is in.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
-  progress, cancel), **Settings** (computer name shown to the phone, default model, the model for
-  live text, library folder, model status and limitations, the summary model and whether it
-  summarizes a session by itself, and Who is who: keeping a video's picture, the voice library
-  and the people in it).
+  progress, cancel), **Settings** (computer name shown to the phone, your name for the meetings
+  you record, default model, the model for live text, library folder, model status and
+  limitations, the summary model and whether it summarizes a session by itself, and Who is who:
+  keeping a video's picture, the voice library and the people in it).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -1202,7 +1347,11 @@ the phone's shape, the exports, the job waiting for every other job, a model tha
 too slowly refused with the reason), streams (the life of one, a piece sent at a stale offset, a
 server killed in mid-stream and picked up again, one stopped in good order, a stream nobody
 sends to, notes and marks, live text from the fake engine, jobs waiting meanwhile, the web UI's
-routes and the phone's unchanged), the ADTS writer (frames, channels, a file cut short, a writer
+routes and the phone's unchanged), a meeting recorded from a browser (its two channels, the
+pictures of its screen sent as it records and made into the copy that is read, a server killed
+meanwhile; the person recording told by the microphone, the levels at which a moment is theirs,
+a voice on both channels not taken for them, their words not given to the participant marked on
+the screen, "Your name" and what follows a change of it), the ADTS writer (frames, channels, a file cut short, a writer
 taking over another's file), the phrase finder and the speech detector a stream keeps (against
 the whole-file detector, on the JFK clip), hosting (other machines refused without the switch
 and served with it, the Host rule, the banner's warning, a self-signed certificate and a real
@@ -1210,8 +1359,8 @@ HTTPS server using it), and one end-to-end run of the phone's calls with
 the real default model on a short real clip (JFK's "ask not what your country can do for you",
 public domain, `tests/data/jfk.m4a`).
 
-The Record page itself is checked in a real browser by `tools/record_check.py` (below), which is
-not part of the suite: it needs Chrome.
+The Record page itself is checked in a real browser by `tools/record_check.py` and, for a
+meeting on screen, `tools/meeting_check.py` (below), which are not part of the suite: they need Chrome.
 
 ## Tools
 
@@ -1232,6 +1381,12 @@ not part of the suite: it needs Chrome.
   apart, and the summary (written by a stand-in for the summary model's server: waiting, failing,
   written, its moments and owners, a rename, a change after it). `--shots DIR` saves screenshots.
   Needs Chrome or Chromium; Chrome is started muted.
+- `tools/meeting_check.py`: records a meeting through the Record page in headless Chrome, sharing
+  a tab that shows a drawn video call: the choice and what the page says, a share without sound,
+  a meeting recorded with its sound (who is on which channel and when, the picture kept and read,
+  each mark at its moment, the voices named, yours from your microphone), the shared tab closed
+  while recording, and the server killed and started again. Chrome runs muted, which silences a
+  shared tab, so the meeting's sound is a tone made in the page in its place.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
@@ -1249,7 +1404,8 @@ not part of the suite: it needs Chrome.
 | `audiocool_desktop/naming.py` | who is who: what each source's evidence comes to, and which name a voice goes by |
 | `audiocool_desktop/recap.py` | a session's recap: what the summary model is asked, the checks on what it answers, the days of due dates, the recap as the phone's `summary` |
 | `audiocool_desktop/summaries.py` | the summary model: its download, llama.cpp's server and its life, replies as text (for the phone) or held to a JSON schema |
-| `audiocool_desktop/screen.py` | the reduced copy kept of an imported video's picture, and single frames out of it |
+| `audiocool_desktop/screen.py` | the reduced copy kept of a recording's picture (an imported video's, or made of the pictures a stream sent), and single frames out of it |
+| `audiocool_desktop/channels.py` | a meeting recorded with the microphone beside it: the two channels' levels, which moments are the microphone's alone, and how much of each voice's speech |
 | `audiocool_desktop/screenread.py` | reading a meeting's screen: layouts (detectors), the text reader, the timeline of marked tiles, speech measured against it, speakers told apart by it |
 | `audiocool_desktop/people.py` | the voice library (`people.json`), voiceprints with the phone's model, matching |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |
@@ -1279,7 +1435,16 @@ not part of the suite: it needs Chrome.
   phone's copy of a session replaces its recordings and notes.
 - Speaker turns heard in the sound come only from the optional Pandemonium model. The other
   models' transcripts get speakers only from a meeting's screen, where a video of one was
-  imported, and those are whoever the meeting app marked.
+  imported or a meeting recorded, and those are whoever the meeting app marked, and in a meeting
+  recorded on the Record page the person recording.
+- Recording a meeting has been tried in headless Chrome with a drawn meeting, muted: a muted
+  Chrome silences a shared tab, so the meeting's sound was a tone made in the page, and its
+  microphone a file. Not yet tried: a real meeting's sound through the whole page, the browser's
+  own dialog and its "Stop sharing" bar, the system's sound on Windows, echo cancellation against
+  real loudspeakers, other browsers, and a recording longer than five minutes in a background
+  tab. Telling the person recording apart by the microphone has been tried with tones, not yet
+  on a real meeting; somebody else alone at your microphone while you say nothing would be taken
+  for you, and two people at one microphone are only asked about.
 - The recap is as good as the summary model and the transcript let it be: it misses tasks that
   are taken on in passing, lists as action items things that were only said to be needed (as
   nobody's), and now and then takes a remark for a decision. The checks keep a wrong owner and

@@ -41,14 +41,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from . import APP_ID, API_VERSION, __version__
-from . import media, models_cache, naming, netinfo, people, screenread
+from . import media, models_cache, naming, netinfo, people, screen, screenread
 from . import sessionfmt as fmt
 from .app import App
 from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES
 from .library import PHONE_MODEL, PHOTO_NAME, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
-from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Conflict, Stream, check_format
+from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_format
 from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME
 from .sessionfmt import AUDIO_NAME, SESSION_ID, BadInput
 
@@ -235,6 +235,9 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         "device": owned.get("device") if owned else None,
         "quality": owned.get("quality") if owned else None,
         "segments": len(rec.get("transcript") or []),
+        # What its two channels are, for a meeting recorded from a browser: ["recorder", "meeting"]
+        # (the microphone of whoever recorded it, and the meeting's sound). None: nothing is known.
+        "channelRoles": entry.channel_roles(rec["id"]),
     }
 
 
@@ -384,6 +387,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         # A piece of a stream sent at the wrong offset: the sender carries on from the right one.
         return JSONResponse({"error": f"wrong offset: {exc}", "offset": exc.offset, "durable": exc.durable}, status_code=409)
 
+    @api.exception_handler(Ahead)
+    async def _ahead(_: Request, exc: Ahead):
+        # A picture of a moment the stream's audio hasn't reached: the sender sends it again later.
+        return JSONResponse({"error": str(exc), "durationMs": exc.position_ms}, status_code=409)
+
     @api.exception_handler(RequestValidationError)
     async def _invalid(_: Request, exc: RequestValidationError):
         return error(400, "invalid request")
@@ -477,10 +485,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return whole_number(request, "lines") or 0
 
     async def stream_create(request: Request):
-        rate, channels, source, sid, title = check_format(await read_json(request))
+        rate, channels, source, sid, title, roles = check_format(await read_json(request))
         if sid is not None:
             entry_or_404(sid)
-        stream = await run_in_threadpool(app.streams.create, rate, channels, source, sid, title)
+        stream = await run_in_threadpool(app.streams.create, rate, channels, source, sid, title, roles)
         return JSONResponse(app.streams.state(stream), status_code=201)
 
     def stream_list():
@@ -499,6 +507,21 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             return Response(status_code=400)
         await run_in_threadpool(stream.append, offset, data)
         return app.streams.state(stream, held)
+
+    async def stream_frame(stream_id: str, request: Request):
+        """The body is one picture of what the sender has on its screen (JPEG, WebP or PNG),
+        ?at=N ms into the recording. One is kept for each half second of the recording."""
+        app.streams.get(stream_id)
+        at = whole_number(request, "at")
+        if at is None:
+            raise BadInput("at is required: how many ms into the recording the picture was taken")
+        try:
+            data = await read_body(request, screen.MAX_PICTURE_BYTES)
+        except ClientDisconnect:
+            return Response(status_code=400)
+        if not data:
+            raise BadInput("the request has no body: send one picture")
+        return await run_in_threadpool(app.streams.add_picture, stream_id, at, data)
 
     async def stream_finalize(stream_id: str, request: Request):
         held = lines_held(request)
@@ -533,6 +556,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         api.add_api_route(f"{prefix}/streams", stream_list, methods=["GET"])
         api.add_api_route(f"{prefix}/streams/{{stream_id}}", stream_get, methods=["GET"])
         api.add_api_route(f"{prefix}/streams/{{stream_id}}", stream_append, methods=["PATCH"])
+        api.add_api_route(f"{prefix}/streams/{{stream_id}}/frames", stream_frame, methods=["POST"])
         api.add_api_route(f"{prefix}/streams/{{stream_id}}/finalize", stream_finalize, methods=["POST"])
         api.add_api_route(f"{prefix}/streams/{{stream_id}}/end", stream_end, methods=["POST"])
         api.add_api_route(f"{prefix}/streams/{{stream_id}}/notes", stream_note, methods=["POST"])
@@ -677,6 +701,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "liveDevice": app.streams.live.device if app.streams.live else None,
             "remoteUi": remote_ui,
             "https": https,
+            # What the voice on the microphone of a meeting recorded here is called: the name set
+            # in Settings (None: none is), else the plain label.
+            "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL,
         }
 
     @api.get("/ui/api/sessions")
@@ -1111,7 +1138,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # Whether a recording that was just transcribed has its voices told apart by itself.
                 "autoTellVoices": app.config.auto_tell_voices,
                 # Whether a session's recap is written by itself once its recordings are transcribed.
-                "autoRecap": app.config.auto_recap}
+                "autoRecap": app.config.auto_recap,
+                # What the voice on the microphone of a meeting recorded from a browser is called
+                # (naming.py): None, as it is unless set, for the plain label ("You").
+                "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL}
 
     @api.put("/ui/api/settings")
     async def ui_settings_put(request: Request):
@@ -1138,6 +1168,14 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 if not isinstance(body[switch], bool):
                     raise BadInput(f"{switch} must be true or false")
                 app.config.update(**{switch: body[switch]})
+        if "yourName" in body:
+            if body["yourName"] is not None and not isinstance(body["yourName"], str):
+                raise BadInput("yourName must be text, or null for none")
+            mine, before = naming.clean_name(body["yourName"]) or None, app.config.your_name
+            if mine != before:
+                app.config.update(yourName=mine)
+                # The voices already taken for the person recording are called by it too.
+                await run_in_threadpool(lib.rename_recorder, mine, before)
         if "library" in body:
             if not isinstance(body["library"], str) or not body["library"].strip():
                 raise BadInput("the library folder can't be empty")

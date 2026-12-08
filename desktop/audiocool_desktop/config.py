@@ -135,6 +135,14 @@ class Config:
         return self._data["name"]
 
     @property
+    def your_name(self) -> str | None:
+        """The name of the person who records meetings from the browser here ("yourName" in
+        config.json): their voice, on the microphone, is called by it (naming.py). None, as it
+        is unless set, for the plain label naming.RECORDER_LABEL."""
+        value = self._data.get("yourName")
+        return " ".join(value.split()) if isinstance(value, str) and value.strip() else None
+
+    @property
     def glossary(self) -> str | None:
         """Names and terms for the speech model, e.g. "Ada Lovelace, ZEPHYR, ACME" ("glossary" in config.json)."""
         value = self._data.get("glossary")
@@ -192,7 +200,7 @@ class Config:
                 if key == "library":
                     self._library_override = None
                     self._data["library"] = str(Path(value).expanduser())
-                elif key in ("defaultModel", "liveModel"):
+                elif key in ("defaultModel", "liveModel", "yourName"):
                     if value:
                         self._data[key] = value
                     else:

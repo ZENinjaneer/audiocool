@@ -22,6 +22,17 @@ While a stream runs, a live engine (engines/live.py) hears it too and gives line
 settled plus a tail that may still change. The settled lines are saved every few seconds as the
 recording's transcript, marked as live, until the job's transcript replaces them. Transcription
 jobs wait while any stream is running, as they wait on the phone while it records.
+
+A stream of two channels can say what they are (``channelRoles``): one the microphone of
+whoever is recording, the other the sound of the meeting they are in. That is kept with the
+stream and stays with the recording, and is what tells that person's voice from the others'
+(channels.py).
+
+A stream can bring a picture as well as sound: a meeting recorded from a browser sends what is
+on the screen as single pictures, about two a second, each with its moment on the recording's
+clock. They are kept beside the audio as they arrive (``screen-N.frames``, see screen.py), and
+when the stream has ended the reduced copy an imported video gets is made of them, by the job
+that then reads the screen.
 """
 
 from __future__ import annotations
@@ -36,7 +47,7 @@ from typing import Any, Callable
 
 import av
 
-from . import adts, media
+from . import adts, media, screen
 from . import sessionfmt as fmt
 from .engines.base import SR
 from .engines.live import LiveEngine, LiveSession
@@ -64,6 +75,12 @@ MAX_APPEND_S = 30
 MAX_STREAM_S = 12 * 3600
 #: How long ending a stream waits for the live engine to settle the last phrase.
 LAST_PHRASE_WAIT_S = 10.0
+#: What a channel of a two-channel stream can be said to be: the microphone of the person
+#: recording, and the sound of the meeting they are in (everybody else).
+RECORDER, MEETING = "recorder", "meeting"
+#: A picture may be from this much later than the audio that has arrived, and no later: its
+#: sender stamps it with the recording's clock, which runs a moment ahead of the audio it has sent.
+PICTURE_AHEAD_MS = 2000
 
 
 class Conflict(Exception):
@@ -74,14 +91,29 @@ class Conflict(Exception):
         self.offset, self.durable = offset, durable
 
 
+class Ahead(Exception):
+    """A picture arrived for a moment the audio hasn't reached; the API answers 409 with how
+    far the audio has got."""
+
+    def __init__(self, position_ms: int):
+        super().__init__(f"the audio has only got to {position_ms} ms: send the audio of a moment before its picture")
+        self.position_ms = position_ms
+
+
 class Stream:
     """One recording on its way in. ``lock`` lets one thread at a time write to it."""
 
     def __init__(self, stream_id: str, session_id: str, rec: dict, folder: Path, sample_rate: int, channels: int,
-                 source: str, writer: adts.Writer, base: int = 0, lines: list[dict] | None = None):
+                 source: str, writer: adts.Writer, base: int = 0, lines: list[dict] | None = None, roles: list[str] | None = None):
         self.id, self.session_id, self.rec_id, self.file = stream_id, session_id, rec["id"], rec["file"]
         self.folder, self.source = folder, source
         self.sample_rate, self.channels, self.frame_bytes = sample_rate, channels, 2 * channels
+        #: What the channels are, if the sender said: ["recorder", "meeting"], or the other way round.
+        self.roles = list(roles) if roles else None
+        #: The pictures that came with the sound, once one has (see screen.FrameFile).
+        self.pictures: screen.FrameFile | None = None
+        if (folder / screen.frames_name_for(self.file)).exists():  # a stream picked up after a restart
+            self.pictures = screen.FrameFile(folder / screen.frames_name_for(self.file))
         self.started_ms = int(rec.get("createdAt") or fmt.now_ms())
         self.lock = threading.RLock()
         self.writer = writer
@@ -134,8 +166,25 @@ class Stream:
             if self.writer.closed:
                 return
             self.writer.sync()
+            if self.pictures is not None:
+                self.pictures.sync()
             self.synced_at = time.monotonic()
             self.durable = min(self.offset, self.base + self.writer.settled_samples * self.frame_bytes)
+
+    def add_picture(self, at_ms: int, data: bytes) -> bool:
+        """Keeps a picture of the moment ``at_ms`` on the recording's clock; False if the
+        stream has that half second's picture already (or a later one's)."""
+        with self.lock:
+            if self.closed is not None:
+                raise NotFound("that stream has ended")
+            self.last_seen = time.monotonic()
+            if at_ms < 0:
+                raise BadInput("at must be milliseconds from the start of the recording")
+            if at_ms > self.position_ms + PICTURE_AHEAD_MS:
+                raise Ahead(self.position_ms)
+            if self.pictures is None:
+                self.pictures = screen.FrameFile(self.folder / screen.frames_name_for(self.file))
+            return self.pictures.add(at_ms, data)
 
     def hear(self, session: LiveSession) -> None:
         """Starts live text from the audio that arrives from now on."""
@@ -153,9 +202,10 @@ class Stream:
     def info(self) -> dict:
         return {
             "id": self.id, "sessionId": self.session_id, "recordingId": self.rec_id, "source": self.source,
-            "format": PCM, "sampleRate": self.sample_rate, "channels": self.channels,
+            "format": PCM, "sampleRate": self.sample_rate, "channels": self.channels, "channelRoles": self.roles,
             "startedAt": self.started_ms, "durationMs": self.position_ms,
             "idleMs": int((time.monotonic() - self.last_seen) * 1000),
+            "frames": self.pictures.count if self.pictures is not None else 0,
         }
 
 
@@ -164,13 +214,15 @@ class StreamManager:
 
     ``queue(session id, recording id)`` queues a finished recording's transcription and returns
     the job. ``live`` is the engine for live text (None: streams are only recorded);
-    ``before_live`` is called before it is loaded.
+    ``before_live`` is called before it is loaded. ``keep_pictures`` says whether the pictures
+    a stream sends are kept (a setting).
     """
 
     def __init__(self, library: Library, queue: Callable[[str, str], dict | None], live: LiveEngine | None = None,
                  before_live: Callable[[], None] | None = None, tick_s: float = TICK_S, idle_close_s: float = IDLE_CLOSE_S,
-                 max_streams: int = MAX_STREAMS):
+                 max_streams: int = MAX_STREAMS, keep_pictures: Callable[[], bool] = lambda: True):
         self.library, self._queue, self.live, self._before_live = library, queue, live, before_live
+        self.keep_pictures = keep_pictures
         self.tick_s, self.idle_close_s, self.max_streams = tick_s, idle_close_s, max_streams
         self._lock = threading.RLock()  # guards the two dicts and the live engine's state
         self._streams: dict[str, Stream] = {}
@@ -202,22 +254,27 @@ class StreamManager:
             raise NotFound("no such stream: it has ended, or never was")
         return stream
 
-    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None) -> Stream:
-        """Starts a stream into ``session_id``, or into a new session."""
+    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
+               roles: list[str] | None = None) -> Stream:
+        """Starts a stream into ``session_id``, or into a new session. ``roles`` says what its
+        two channels are, where the sender knows."""
         with self._lock:
             if len(self._streams) >= self.max_streams:
                 raise BadInput(f"{self.max_streams} recordings are streaming already; end one of them first")
             stream_id = secrets.token_hex(8)
             about = {"id": stream_id, "format": PCM, "sampleRate": sample_rate, "channels": channels, "source": source}
+            if roles:
+                about["channelRoles"] = list(roles)
             entry, rec = self.library.start_recording(session_id, about, title)
             try:
                 writer = adts.Writer(entry.folder / rec["file"], sample_rate, channels)
             except BaseException:
                 self.library.discard_recording(entry.id, rec["id"])
                 raise
-            stream = Stream(stream_id, entry.id, rec, entry.folder, sample_rate, channels, source, writer)
+            stream = Stream(stream_id, entry.id, rec, entry.folder, sample_rate, channels, source, writer, roles=roles)
             self._streams[stream_id] = stream
-        log.info("Stream %s: %s, %d Hz, %d channel(s), into %s/%s", stream_id, source or "unnamed source", sample_rate, channels, entry.folder.name, rec["file"])
+        log.info("Stream %s: %s, %d Hz, %d channel(s)%s, into %s/%s", stream_id, source or "unnamed source", sample_rate, channels,
+                 f" ({' and '.join(roles)})" if roles else "", entry.folder.name, rec["file"])
         self._look_after()
         return stream
 
@@ -237,6 +294,25 @@ class StreamManager:
             self._settle(stream, session)
         return stream
 
+    def add_picture(self, stream_id: str, at_ms: int, data: bytes) -> dict:
+        """Takes a picture of what the stream's sender had on its screen ``at_ms`` into the
+        recording: ``data`` is a JPEG, WebP or PNG. One is kept for each half second of the
+        recording, and none from further on than its audio has got (``Ahead``). The answer says
+        whether this one was kept and how many are."""
+        stream = self.get(stream_id)
+        if not self.keep_pictures():
+            with stream.lock:
+                stream.last_seen = time.monotonic()
+            return {"kept": False, "frames": 0, "at": at_ms}
+        if len(data) > screen.MAX_PICTURE_BYTES:
+            raise BadInput(f"a frame can be {screen.MAX_PICTURE_BYTES // 2**20} MB at most")
+        try:
+            screen.picture_form(data)
+        except ValueError as e:
+            raise BadInput(str(e)) from e
+        kept = stream.add_picture(at_ms, data)
+        return {"kept": kept, "frames": stream.pictures.count if stream.pictures is not None else 0, "at": at_ms}
+
     def add_note(self, stream_id: str, text: str, offset_ms: int | None = None) -> dict:
         """A note in the stream's session, linked to ``offset_ms`` of its recording (else to now)."""
         stream = self.get(stream_id)
@@ -254,6 +330,11 @@ class StreamManager:
         return {
             "id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id,
             "offset": stream.offset, "durable": stream.durable,
+            "channelRoles": stream.roles,
+            # Whether this server keeps pictures a stream sends, and how: how many a second of the
+            # recording, how large each may be, and how many it has. None: it keeps none.
+            "picture": {"fps": screen.FPS, "maxBytes": screen.MAX_PICTURE_BYTES, "maxWidth": screen.MAX_WIDTH,
+                        "frames": stream.pictures.count if stream.pictures is not None else 0} if self.keep_pictures() else None,
             "lines": [{"id": i, "s": line["s"], "e": line["e"], "t": line["t"]} for i, line in enumerate(lines[have:], have)],
             "buffer": tail["t"] if tail else "",
             "bufferStart": tail["s"] if tail else None,
@@ -276,6 +357,8 @@ class StreamManager:
             if stream.result is None:
                 stream.closed = closed
                 stream.writer.close()
+                if stream.pictures is not None:
+                    stream.pictures.close()
                 session, stream.session = stream.session, None
                 if session is not None:
                     session.finalize()
@@ -284,7 +367,7 @@ class StreamManager:
                     stream.result = self._finish(stream, closed)
                 except NotFound as e:  # the session was deleted, or the phone sent it without this recording
                     log.warning("Stream %s ended, but its session no longer has the recording (%s)", stream.id, e)
-                    stream.result = {"id": stream.id, "sessionId": None, "recordingId": None, "durationMs": 0, "closed": closed, "discarded": True, "jobs": []}
+                    stream.result = {"id": stream.id, "sessionId": None, "recordingId": None, "durationMs": 0, "closed": closed, "discarded": True, "frames": 0, "jobs": []}
             result = stream.result
         with self._lock:
             self._streams.pop(stream_id, None)
@@ -299,13 +382,14 @@ class StreamManager:
 
     def _finish(self, stream: Stream, closed: str) -> dict:
         """Turns the stream's .aac into the session's finished recording and queues its job."""
-        answer = {"id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id, "durationMs": 0, "closed": closed, "discarded": False, "jobs": []}
+        answer = {"id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id, "durationMs": 0, "closed": closed, "discarded": False,
+                  "frames": stream.pictures.count if stream.pictures is not None else 0, "jobs": []}
         folder, aac = stream.folder, stream.folder / stream.file
         frames, valid = adts.whole_frames(aac) if aac.is_file() else (0, 0)
         if frames == 0:  # nothing ever arrived: no recording was made
             if not self.library.discard_recording(stream.session_id, stream.rec_id):
                 answer["sessionId"] = None
-            return {**answer, "recordingId": None, "discarded": True}
+            return {**answer, "recordingId": None, "discarded": True, "frames": 0}
         if valid != aac.stat().st_size:  # a frame the server was killed in the middle of
             with open(aac, "rb+") as f:
                 f.truncate(valid)
@@ -333,6 +417,8 @@ class StreamManager:
                 with stream.lock:
                     stream.closed, stream.session = "deleted", None
                     stream.writer.abandon()
+                    if stream.pictures is not None:
+                        stream.pictures.abandon()
                 with self._lock:
                     self._streams.pop(stream.id, None)
         if not self._streams:
@@ -381,7 +467,8 @@ class StreamManager:
         live = entry.desktop_transcript(rec_id)
         lines = live["segments"] if live and live.get("live") else []
         stream_id = about.get("id") if isinstance(about.get("id"), str) and about.get("id") else secrets.token_hex(8)
-        stream = Stream(stream_id, entry.id, rec, entry.folder, rate, channels, str(about.get("source") or ""), writer, base=offset, lines=lines)
+        roles = check_roles(about.get("channelRoles"), channels, strict=False)
+        stream = Stream(stream_id, entry.id, rec, entry.folder, rate, channels, str(about.get("source") or ""), writer, base=offset, lines=lines, roles=roles)
         stream.last_seen = time.monotonic() - idle
         with self._lock:
             self._streams[stream.id] = stream
@@ -401,6 +488,8 @@ class StreamManager:
                     continue
                 stream.closed, stream.session = "stopped", None
                 try:
+                    if stream.pictures is not None:
+                        stream.pictures.close()
                     stream.writer.close()
                     self._save(stream, force=True)
                     self.library.update_stream(stream.session_id, stream.rec_id, base={"frames": stream.writer.frames, "offset": stream.offset})
@@ -540,8 +629,21 @@ class StreamManager:
         stream.saved_lines, stream.saved_ms, stream.saved_at = count, length, time.monotonic()
 
 
-def check_format(body: Any) -> tuple[int, int, str, str | None, str | None]:
-    """What a request to start a stream asks for: sample rate, channels, source, session, title."""
+def check_roles(value: Any, channels: int, strict: bool = True) -> list[str] | None:
+    """What a stream's channels are said to be: None if nothing is said, else the two roles in
+    the channels' order. Anything else is refused (``strict``) or taken for nothing said."""
+    if value is None:
+        return None
+    if channels == 2 and isinstance(value, list) and sorted(str(role) for role in value) == sorted((RECORDER, MEETING)) and all(isinstance(role, str) for role in value):
+        return list(value)
+    if strict:
+        raise BadInput(f'channelRoles must be ["{RECORDER}", "{MEETING}"] (or the other way round) for a stream of two channels, or left out')
+    return None
+
+
+def check_format(body: Any) -> tuple[int, int, str, str | None, str | None, list[str] | None]:
+    """What a request to start a stream asks for: sample rate, channels, source, session, title
+    and what the channels are."""
     if not isinstance(body, dict):
         raise BadInput('expected {"format": "pcm_s16le", "sampleRate": 48000, "channels": 2}')
     if body.get("format", PCM) != PCM:
@@ -560,4 +662,5 @@ def check_format(body: Any) -> tuple[int, int, str, str | None, str | None]:
     title = body.get("title")
     if title is not None and (not isinstance(title, str) or len(title) > 10_000):
         raise BadInput("title must be text")
-    return rate, channels, " ".join(source.split()), session_id, (title.strip() or None) if title else None
+    roles = check_roles(body.get("channelRoles"), channels)
+    return rate, channels, " ".join(source.split()), session_id, (title.strip() or None) if title else None, roles

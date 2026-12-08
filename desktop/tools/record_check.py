@@ -135,14 +135,19 @@ class Tab:
 
 
 class Chrome:
-    """Headless Chrome with a fake microphone that plays ``wav``."""
+    """Headless Chrome with a fake microphone that plays ``wav``. It is always muted: nothing a
+    page plays reaches this computer's loudspeakers.
 
-    def __init__(self, wav: Path, profile: Path, binary: str):
+    ``prompts`` has it answer the browser's own questions about the microphone by itself. Left
+    off, for a check that shares a tab (to which that switch gives a made-up screen instead),
+    the microphone has to be allowed with ``allow_microphone``. ``switches`` are further ones."""
+
+    def __init__(self, wav: Path, profile: Path, binary: str, prompts: bool = True, switches: tuple[str, ...] = ()):
         self.process = subprocess.Popen([
             binary, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
             "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars", "--mute-audio",
-            "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop",
-            "--autoplay-policy=no-user-gesture-required", "about:blank",
+            *(["--use-fake-ui-for-media-stream"] if prompts else []), "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop",
+            "--autoplay-policy=no-user-gesture-required", *switches, "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.port = None
         for line in self.process.stderr:
@@ -164,6 +169,10 @@ class Chrome:
     def close_tab(self, target_id: str) -> None:
         """Closes a tab the way its close button does."""
         urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/close/{target_id}").read()
+
+    def allow_microphone(self, origin: str) -> None:
+        """Lets the pages of ``origin`` have the microphone without the browser asking."""
+        self.first.call("Browser.grantPermissions", permissions=["audioCapture"], origin=origin)
 
     def close(self) -> None:
         self.process.terminate()
@@ -193,6 +202,7 @@ def main() -> int:
     from audiocool_desktop import netinfo
     from audiocool_desktop.app import App
     from audiocool_desktop.config import Config
+    from audiocool_desktop.summaries import Summaries
     from audiocool_desktop.engines import ModelSpec, Registry
     from audiocool_desktop.engines.fake import FakeEngine, FakeLive
     from audiocool_desktop.server import create_app
@@ -206,7 +216,8 @@ def main() -> int:
         config = Config(work / "home", library=work / "library")
         config.update(name="Studio PC")  # what the page calls this computer (and what the screenshots show)
         engine = FakeEngine("fake-best", "Fake best", delay_s=1.0)
-        app = App(config, Registry([ModelSpec("fake-best", "Fake best", "A stand-in", "cuda", lambda dev: engine)], cuda=False), live=FakeLive())
+        app = App(config, Registry([ModelSpec("fake-best", "Fake best", "A stand-in", "cuda", lambda dev: engine)], cuda=False), live=FakeLive(),
+                  summaries=Summaries(work / "summaries"))  # its own: never desktop/.cache, where a real summary model may be
         server = uvicorn.Server(uvicorn.Config(create_app(app, port=port), host="0.0.0.0", port=port, log_level="error"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()

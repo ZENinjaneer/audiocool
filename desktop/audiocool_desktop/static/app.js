@@ -139,6 +139,10 @@
     voiceprint: { words: 'recognized by voice', icons: ['wave'] },
     screen: { words: 'read from the screen', icons: ['screen'] },
     'voiceprint+screen': { words: 'recognized by voice, and read from the screen', icons: ['wave', 'screen'] },
+    microphone: { words: 'heard on your microphone', icons: ['mic'] },
+    'microphone+voiceprint': { words: 'heard on your microphone, and recognized by voice', icons: ['mic', 'wave'] },
+    'microphone+screen': { words: 'heard on your microphone, and read from the screen', icons: ['mic', 'screen'] },
+    'microphone+voiceprint+screen': { words: 'heard on your microphone, recognized by voice, and read from the screen', icons: ['mic', 'wave', 'screen'] },
     context: { words: 'from what was said', icons: ['speech'] },
   };
   /** What a job that isn't a transcription is doing, what it is for (said while it runs), and
@@ -2031,6 +2035,8 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         <section class="card card-pad stack">
           <label class="field">Computer name<span class="hint">Shown on the phone when it finds this computer.</span>
             <input class="input" id="name" value="${s.name}" maxlength="60"></label>
+          <label class="field">Your name<span class="hint">What your own voice is called in the meetings you record on the Record page, where it is the voice on your microphone. Left empty, it is “${s.recorderLabel || 'You'}”. A change renames that voice in the meetings recorded before as well, except where you named it yourself.</span>
+            <input class="input" id="your-name" value="${s.yourName || ''}" placeholder="${s.recorderLabel || 'You'}" maxlength="120" autocomplete="name" spellcheck="false"></label>
           <label class="field">Default model<span class="hint">Used when the phone or the Transcribe button doesn't pick one.</span>
             <select class="select" id="model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
           <label class="field">Live text while recording<span class="hint">The words that show as a recording is made. The default model writes them unless another is picked here${info.cuda ? '' : '; without a GPU, it is the model made for the CPU whatever is picked'}. Whichever it is, the recording is transcribed again with the default model when it stops.</span>
@@ -2133,17 +2139,17 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (st.state === 'downloading' || st.running) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
-    let saved = { name: s.name, defaultModel: s.defaultModel, library: s.library, liveModel: s.liveModel || '' };
+    let saved = { name: s.name, yourName: s.yourName || '', defaultModel: s.defaultModel, library: s.library, liveModel: s.liveModel || '' };
     $('#form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       // Send only what changed: saving the library folder also rescans it (and makes a
       // --library folder given for this run the saved one).
-      const now = { name: $('#name', el).value.trim(), defaultModel: $('#model', el).value, library: $('#library', el).value.trim(), liveModel: $('#live-model', el).value };
+      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: $('#model', el).value, library: $('#library', el).value.trim(), liveModel: $('#live-model', el).value };
       const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k]));
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }
       try {
         const res = await api('/settings', { method: 'PUT', json: changes });
-        saved = { name: res.name, defaultModel: res.defaultModel, library: res.library, liveModel: res.liveModel || '' };
+        saved = { name: res.name, yourName: res.yourName || '', defaultModel: res.defaultModel, library: res.library, liveModel: res.liveModel || '' };
         await loadInfo();
         $('#saved', el).textContent = 'Saved';
         toast('Settings saved');

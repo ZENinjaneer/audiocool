@@ -244,6 +244,28 @@ class Entry:
         read = info.get("read") if isinstance(info, dict) else None
         return read if isinstance(read, dict) and isinstance(read.get("tiles"), list) else None
 
+    def screen_frames(self, rec_id: str) -> Path | None:
+        """The pictures a stream sent with a recording, still waiting to be made into its
+        picture (screen.FrameFile), if there are any."""
+        rec = self.recording(rec_id)
+        path = self.folder / screen.frames_name_for(rec["file"]) if rec is not None else None
+        return path if path is not None and path.is_file() and path.stat().st_size > 0 else None
+
+    def stream_info(self, rec_id: str) -> dict | None:
+        """What is kept about the stream a recording arrived as (``streams`` in the sidecar)."""
+        streams = self.sidecar.get("streams")
+        about = streams.get(rec_id) if isinstance(streams, dict) else None
+        return about if isinstance(about, dict) else None
+
+    def channel_roles(self, rec_id: str) -> list[str] | None:
+        """What a recording's two channels are, where the stream it arrived as said so:
+        ``["recorder", "meeting"]`` (the microphone of whoever recorded it and the sound of the
+        meeting they were in), or the other way round."""
+        roles = (self.stream_info(rec_id) or {}).get("channelRoles")
+        if isinstance(roles, list) and sorted(str(role) for role in roles) == ["meeting", "recorder"]:
+            return [str(role) for role in roles]
+        return None
+
     def audio_turns(self, rec_id: str) -> dict | None:
         """The speaker turns a model that tells voices apart found in a recording's sound, kept
         apart from any transcript: ``{"model", "modelName", "turns": [[start, end, voice], ...]}``."""
@@ -1113,6 +1135,45 @@ class Library:
         keep the name as a plain one, and what matching found of them is dropped."""
         return self._each_person_mention(person, lambda record: record.pop("person", None), keep_matches=False)
 
+    def rename_recorder(self, name: str | None, before: str | None = None) -> int:
+        """The name set for the person who records meetings from the browser has changed from
+        ``before`` to ``name`` (``None``: none, naming.RECORDER_LABEL): the voices the microphone
+        says are that person's are called by it from now on, in every session. So is a voice
+        whose suggestion from the microphone was accepted under the old name. A voice said not
+        to be the person under the old name is said not to be them under the new one too. A
+        name given to a voice by hand stays as it is. Returns how many sessions changed."""
+        name, before = naming.clean_name(name) or None, naming.clean_name(before) or None
+        old, new = before or naming.RECORDER_LABEL, name or naming.RECORDER_LABEL
+        count = 0
+        for found in self.entries():
+            with self._lock:
+                entry = self.get(found.id)
+                if entry is None:
+                    continue
+                sidecar = copy.deepcopy(entry.sidecar)
+                names = naming.section(sidecar)
+                hit = False
+                for sources in names["evidence"].values():
+                    heard = sources.get(naming.MICROPHONE)
+                    if heard is not None and (naming.clean_name(heard.get("name")) or None) != name:
+                        heard.pop("name", None)
+                        if name:
+                            heard["name"] = name
+                        hit = True
+                for record in names["given"].values():
+                    if record.get("from") == naming.MICROPHONE and naming.same_name(record.get("name"), old) and not naming.same_name(old, new):
+                        record["name"] = new
+                        hit = True
+                for refused in names["rejected"].values():
+                    if any(naming.same_name(r, old) for r in refused) and not any(naming.same_name(r, new) for r in refused):
+                        refused.append(new)
+                        hit = True
+                if hit:
+                    sidecar["names"] = names
+                    self._write(entry.folder, self._base(entry), sidecar)
+                    count += 1
+        return count
+
     def _each_person_mention(self, person: str, change: Callable[[dict], Any], keep_matches: bool) -> int:
         count = 0
         for found in self.entries():
@@ -1168,6 +1229,18 @@ class Library:
             sidecar = copy.deepcopy(entry.sidecar)
             kept = sidecar.setdefault("screen", {}).setdefault(rec_id, {})
             kept["read"] = copy.deepcopy(read)
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def set_screen_kept(self, session_id: str, rec_id: str, kept: dict) -> None:
+        """Notes the reduced copy that was made of a recording's picture (screen.keep_frames),
+        beside what was read off an earlier one, if anything was."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            before = sidecar.setdefault("screen", {}).get(rec_id)
+            sidecar["screen"][rec_id] = {**copy.deepcopy(kept), **({"read": before["read"]} if isinstance(before, dict) and "read" in before else {})}
             self._write(entry.folder, self._base(entry), sidecar)
 
     def drop_screen(self, session_id: str, rec_id: str) -> None:
@@ -1336,6 +1409,7 @@ class Library:
             sidecar.get("transcripts", {}).pop(rec_id, None)
             sidecar.get("audio", {}).pop(rec["file"], None)
             (entry.folder / rec["file"]).unlink(missing_ok=True)
+            (entry.folder / screen.frames_name_for(rec["file"])).unlink(missing_ok=True)  # pictures of a recording that isn't one
             base["updatedAt"] = max(fmt.now_ms(), base.get("updatedAt", 0))
             self._write(entry.folder, base, sidecar)
             return True

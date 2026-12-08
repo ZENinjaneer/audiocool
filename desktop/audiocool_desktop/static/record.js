@@ -5,6 +5,12 @@
  * it as it arrives and sends back live text, and when the recording stops it is an ordinary
  * session. The recorder belongs to the whole app, not to this page: a recording goes on while
  * the library or a session is open, and the navigation shows that it is running.
+ *
+ * It records a meeting on screen the same way, with two things added. The browser is asked for
+ * a tab, a window or the screen with its sound, and the stream has two channels that mean
+ * something: the microphone (whoever is recording) on the first, the meeting's sound (everybody
+ * else) on the second. And the picture goes along as single frames, two a second, each with
+ * its moment on the recording's clock, from which the server reads who was speaking.
  */
 'use strict';
 
@@ -12,6 +18,7 @@
   const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo } = window.AudioCool;
 
   const ICON = {
+    screen: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>',
     stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" stroke="none"/></svg>',
     mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
     star: '<svg viewBox="0 0 24 24"><path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>',
@@ -26,6 +33,14 @@
   const KEEP_ALIVE_MS = 15000;
   /** How many of the sessions made last the page lists under the recorder. */
   const RECENT = 3;
+  /** A frame of the screen goes to the server once its audio has, give or take this (ms). */
+  const FRAME_AHEAD_MS = 1000;
+  /** A screen on which nothing moves is sent again this often all the same (ms). */
+  const FRAME_REFRESH_MS = 5000;
+  /** Frames this tab will hold for a server that doesn't answer; beyond that the oldest go. */
+  const HOLD_FRAME_BYTES = 48 * 1024 * 1024;
+  /** How long stopping waits for the last frames to reach the server (the audio is waited for without limit). */
+  const LAST_FRAMES_MS = 8000;
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   /** A signal that gives a request up after `ms`. */
   function within(ms) {
@@ -40,13 +55,23 @@
   // The recorder
 
   const rec = {
-    state: 'idle', // idle, opening, ready (microphone open, not recording), starting, recording, paused, stopping
+    // idle, choosing (the browser is asking what to share), asking (what was shared has no sound:
+    // the person decides), opening, ready (microphone open, not recording), starting, recording,
+    // paused, stopping
+    state: 'idle',
     problem: null, // {title, text, session} about the last attempt, shown until the next one
     net: null, // why audio isn't getting to the server at the moment, if it isn't
+    // what to record: 'mic' (the microphone) or 'meeting' (a meeting on screen, and the microphone)
+    mode: 'mic',
+    headphones: false, // a meeting: the person hears it through headphones, so the microphone is taken as it is
     // the microphone
     ctx: null, media: null, node: null, format: null, granted: null, label: '', devices: [], deviceId: null,
     levels: [0, 0],
     capturing: false,
+    // what is shared of the screen: {media, video, sound, surface, width, height}
+    screen: null,
+    roles: null, // what the two channels are, in a meeting recorded with its sound: ['recorder', 'meeting']
+    picture: null, // how the server keeps the frames of the screen ({fps, maxBytes, maxWidth}); null: it keeps none
     // the stream on the server
     stream: null, // {id, url, sessionId, recordingId}
     title: '', // what the session being recorded is called
@@ -58,7 +83,11 @@
     lines: [], tail: '', tailStart: null, lagMs: null, live: null,
     notes: [],
   };
-  try { rec.deviceId = localStorage.getItem('ac-mic') || null; } catch (e) { /* private mode */ }
+  try {
+    rec.deviceId = localStorage.getItem('ac-mic') || null;
+    rec.mode = localStorage.getItem('ac-record') === 'meeting' ? 'meeting' : 'mic';
+    rec.headphones = localStorage.getItem('ac-headphones') === '1';
+  } catch (e) { /* private mode */ }
 
   const listeners = new Set();
   function changed(what = 'state') {
@@ -83,6 +112,9 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.AudioWorkletNode) return 'unsupported';
     return null;
   }
+  /** Whether this browser can share a screen at all (a phone's can't). */
+  const canShare = () => !micBarrier() && !!navigator.mediaDevices.getDisplayMedia;
+  const meetingMode = () => rec.mode === 'meeting' && canShare();
 
   async function listDevices() {
     if (micBarrier()) return;
@@ -103,11 +135,19 @@
     return { title: 'The microphone can\'t be used', text: (e && e.message) || String(e) };
   }
 
-  /** Opens the microphone, raw (no echo cancellation, noise suppression or gain control) and with
-   * two channels asked for, and starts the capture. Resolves once audio is arriving. */
-  async function openMic() {
+  /** Opens the microphone and starts the capture. Resolves once audio is arriving.
+   *
+   * By itself the microphone is taken raw (no echo cancellation, noise suppression or gain
+   * control), with two channels asked for. With `meeting`, the sound of what is shared of the
+   * screen is captured beside it: the microphone, as one channel, is the first channel and the
+   * meeting's sound the second. The microphone then has the browser's echo cancellation, which
+   * keeps what the loudspeakers play of the meeting out of it, unless the person said they wear
+   * headphones. */
+  async function openMic(meeting = null) {
     await closeMic();
-    const wanted = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 };
+    const wanted = meeting
+      ? { echoCancellation: !rec.headphones, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
+      : { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 };
     let media;
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: rec.deviceId ? { ...wanted, deviceId: { exact: rec.deviceId } } : wanted });
@@ -122,10 +162,20 @@
     try {
       await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
       const source = ctx.createMediaStreamSource(media);
-      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+        processorOptions: meeting ? { channels: 2 } : {} });
       const silent = ctx.createGain();
       silent.gain.value = 0; // the graph has to end somewhere for the browser to run it; nothing is played
-      source.connect(node).connect(silent).connect(ctx.destination);
+      if (meeting) {
+        // Each source as one channel, side by side: the microphone first, then the meeting.
+        const mono = () => new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+        const both = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        source.connect(mono()).connect(both, 0, 0);
+        ctx.createMediaStreamSource(new MediaStream(meeting.getAudioTracks())).connect(mono()).connect(both, 0, 1);
+        both.connect(node).connect(silent).connect(ctx.destination);
+      } else {
+        source.connect(node).connect(silent).connect(ctx.destination);
+      }
       const format = new Promise((resolve, reject) => {
         const giveUp = setTimeout(() => reject(new Error('The microphone opened, but no audio came from it.')), 8000);
         node.port.onmessage = (e) => {
@@ -159,6 +209,213 @@
     if (ctx) await ctx.close().catch(() => {});
   }
 
+  // -- the screen -------------------------------------------------------------------------
+
+  /** Asks the browser what to share: a tab, a window or the screen, with its sound where the
+   * browser has it to give. The browser shows its own dialog; this has to be called while the
+   * click that asked for it is still being handled. */
+  function askForScreen() {
+    return navigator.mediaDevices.getDisplayMedia({
+      // A few frames a second are plenty: two of them a second are kept.
+      video: { frameRate: { ideal: 5, max: 10 } },
+      // The meeting's sound as it is. Left to itself the browser treats it as a voice of its
+      // own to clean up, and takes steady sounds out of it.
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+      systemAudio: 'include', // offer the system's sound with a whole screen, where there is any to offer
+      selfBrowserSurface: 'exclude', // not this tab
+      monitorTypeSurfaces: 'include',
+    });
+  }
+
+  /** What came of asking: the picture's track, whether sound came with it, and what kind of
+   * thing was chosen ('browser' for a tab, 'window', 'monitor'; undefined if the browser doesn't say). */
+  function screenOf(media) {
+    const video = media.getVideoTracks()[0];
+    const settings = video && video.getSettings ? video.getSettings() : {};
+    const screen = { media, video, sound: media.getAudioTracks().length > 0, surface: settings.displaySurface, width: settings.width || 0, height: settings.height || 0 };
+    // The person can end the sharing from the browser's own bar, or close what is shared.
+    if (video) video.addEventListener('ended', () => { if (rec.screen === screen) screenLost(); });
+    return screen;
+  }
+
+  function closeScreen() {
+    const { screen } = rec;
+    rec.screen = null;
+    stopShots();
+    if (screen) screen.media.getTracks().forEach((t) => t.stop());
+  }
+
+  /** Lets go of everything that is being captured. */
+  async function closeAll() {
+    closeScreen();
+    await closeMic();
+  }
+
+  function screenProblem(e) {
+    const name = e && e.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'AbortError') {
+      return { title: 'Nothing was shared', text: 'The browser\'s dialog was closed without a choice, or the browser doesn\'t let this site share the screen. Press the button again to choose.' };
+    }
+    return { title: 'The screen can\'t be shared', text: (e && e.message) || String(e) };
+  }
+
+  /** What was shared, in words. */
+  function surfaceWords(screen) {
+    return { browser: 'a browser tab', window: 'a window', monitor: 'the whole screen' }[screen && screen.surface] || 'the screen';
+  }
+
+  // -- frames of the screen ---------------------------------------------------------------
+
+  const shots = {
+    reader: null, // of the picture's frames, where the browser gives them one by one
+    latest: null, fresh: false, // the frame that came last, and whether it has been sent
+    video: null, // else: an element that plays the picture, to draw frames from
+    canvas: null, form: 'image/webp', encoding: false,
+    queue: [], bytes: 0, sending: null, // frames on their way: [{at, blob}], and the sending of them while it runs
+    nextAt: 0, sentAt: -1e9, // the recording's clock: when the next is due, and when the last was taken
+    taken: 0, kept: 0,
+  };
+
+  /** Starts taking frames of what is shared, if the server keeps them. */
+  function startShots() {
+    stopShots();
+    dropShots();
+    const screen = rec.screen;
+    if (!screen || !screen.video || !rec.picture) return;
+    Object.assign(shots, { nextAt: 0, sentAt: -1e9, taken: 0, kept: 0, form: 'image/webp' });
+    if (window.MediaStreamTrackProcessor) {
+      // The frames as the capture delivers them, whether or not this tab is in front (a tab
+      // in the background draws nothing, and the meeting is usually what is in front).
+      let reader;
+      try { reader = new MediaStreamTrackProcessor({ track: screen.video, maxBufferSize: 1 }).readable.getReader(); } catch (e) { reader = null; }
+      if (reader) {
+        shots.reader = reader;
+        (async () => {
+          try {
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (shots.reader !== reader) { value.close(); break; }
+              if (shots.latest) shots.latest.close();
+              shots.latest = value;
+              shots.fresh = true;
+            }
+          } catch (e) { /* the sharing ended */ }
+        })();
+        return;
+      }
+    }
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true; video.srcObject = new MediaStream([screen.video]);
+    video.play().catch(() => {});
+    shots.video = video;
+  }
+
+  /** Stops taking frames. The ones already taken stay in line for the server. */
+  function stopShots() {
+    const { reader, latest, video } = shots;
+    Object.assign(shots, { reader: null, latest: null, fresh: false, video: null });
+    if (reader) reader.cancel().catch(() => {});
+    if (latest) latest.close();
+    if (video) { video.pause(); video.srcObject = null; }
+  }
+
+  function dropShots() {
+    shots.queue = []; shots.bytes = 0;
+  }
+
+  function blobOf(canvas, type, quality) {
+    if (canvas.convertToBlob) return canvas.convertToBlob({ type, quality });
+    return new Promise((done) => canvas.toBlob(done, type, quality));
+  }
+
+  /** Takes a frame of the screen for the moment `at` of the recording, if one is due: reduced
+   * to the width the server keeps, as WebP (JPEG where the browser can't make that). A screen
+   * on which nothing has moved since the last frame is left out, the server shows the frame
+   * before in its place, but not for long, so that the picture ends where the recording does. */
+  async function takeShot(at, last = false) {
+    if (!rec.stream || !rec.picture || shots.encoding) return;
+    if (!last && at < shots.nextAt) return;
+    let source = null, width = 0, height = 0;
+    if (shots.reader) {
+      if (!shots.latest || (!shots.fresh && at - shots.sentAt < (last ? 1 : FRAME_REFRESH_MS))) return;
+      source = shots.latest; width = source.displayWidth; height = source.displayHeight;
+    } else if (shots.video && shots.video.readyState >= 2) {
+      source = shots.video; width = source.videoWidth; height = source.videoHeight;
+    }
+    if (!source || !width || !height) return;
+    const step = 1000 / (rec.picture.fps || 2);
+    if (last && Math.floor(at / step) <= Math.floor(shots.sentAt / step)) return; // that half second has its frame
+    shots.nextAt = (Math.floor(at / step) + 1) * step;
+    shots.sentAt = at;
+    shots.fresh = false;
+    const scale = Math.min(1, (rec.picture.maxWidth || 1920) / width);
+    const w = Math.max(2, Math.round(width * scale)), h = Math.max(2, Math.round(height * scale));
+    if (!shots.canvas) shots.canvas = window.OffscreenCanvas ? new OffscreenCanvas(w, h) : document.createElement('canvas');
+    const canvas = shots.canvas;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    shots.encoding = true;
+    try {
+      canvas.getContext('2d').drawImage(source, 0, 0, w, h);
+      let blob = await blobOf(canvas, shots.form, shots.form === 'image/webp' ? 0.6 : 0.7);
+      if (blob && blob.type !== shots.form) { // this browser doesn't write WebP: JPEG, then, from now on
+        shots.form = 'image/jpeg';
+        blob = await blobOf(canvas, shots.form, 0.7);
+      }
+      const most = rec.picture.maxBytes || 2 * 1024 * 1024;
+      if (blob && blob.size > most) blob = await blobOf(canvas, 'image/jpeg', 0.4);
+      if (!blob || blob.size > most || !rec.stream) return;
+      shots.taken += 1;
+      shots.queue.push({ at: Math.floor(at), blob });
+      shots.bytes += blob.size;
+      while (shots.bytes > HOLD_FRAME_BYTES && shots.queue.length > 1) shots.bytes -= shots.queue.shift().blob.size;
+    } catch (e) {
+      /* a frame that can't be drawn or encoded is one frame fewer */
+    } finally {
+      shots.encoding = false;
+    }
+    pumpShots();
+  }
+
+  const ackedMs = () => (rec.format ? (rec.acked / frameBytes()) * 1000 / rec.format.sampleRate : 0);
+
+  /** Sends the frames that wait, one after the other, each once the audio of its moment has
+   * reached the server (which takes none from further on than its audio has got). Resolves
+   * when none is left that can be sent now. Nothing in the usual course of this waits on a
+   * timer: the tab is mostly in the background, where the browser lets timers run seldom. */
+  function pumpShots() {
+    if (!shots.sending) shots.sending = sendShots().finally(() => { shots.sending = null; });
+    return shots.sending;
+  }
+
+  async function sendShots() {
+    while (rec.stream && shots.queue.length) {
+      const stream = rec.stream, shot = shots.queue[0];
+      if (shot.at > ackedMs() + FRAME_AHEAD_MS) break; // after the next answer about the audio
+      let res;
+      try {
+        res = await fetch(`${stream.url}/frames?at=${shot.at}`, {
+          method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': shot.blob.type }, body: shot.blob, signal: within(20000),
+        });
+      } catch (e) {
+        await sleep(1000); // (the audio's own sending says that the server isn't answering)
+        continue;
+      }
+      if (rec.stream !== stream) break;
+      if (res.status === 409 || res.status >= 500) { await sleep(500); continue; } // not yet: the audio first
+      if (shots.queue[0] === shot) { shots.queue.shift(); shots.bytes -= shot.blob.size; }
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.kept) shots.kept += 1;
+      }
+    }
+  }
+
+  /** Waits, but not for long, until the frames that were taken have reached the server. */
+  function shotsSent(ms) {
+    return Promise.race([pumpShots(), sleep(ms)]);
+  }
+
   /** Has the capture hand over what it holds (under a quarter of a second). */
   function flush() {
     if (!rec.node || !rec.ctx || rec.ctx.state !== 'running') return Promise.resolve();
@@ -181,6 +438,9 @@
       return;
     }
     pump();
+    // The picture keeps the audio's time: a frame is taken as the audio passes each half second,
+    // so a pause, during which no audio comes, has no frames and moves none.
+    if (rec.screen && rec.picture) takeShot(positionMs());
   }
 
   // -- sending ---------------------------------------------------------------------------
@@ -271,6 +531,7 @@
     rec.lagMs = data.lagMs;
     rec.live = data.live || null;
     changed('text');
+    if (shots.queue.length) pumpShots(); // the frames whose audio has now arrived
   }
 
   async function call(path, body) {
@@ -309,6 +570,7 @@
 
   async function start(title) {
     if (rec.state !== 'idle' && rec.state !== 'ready') return;
+    if (meetingMode()) return startMeeting(title);
     const wasOpen = rec.state === 'ready';
     rec.title = title || defaultTitle();
     rec.state = wasOpen ? 'starting' : 'opening'; rec.problem = null; changed();
@@ -318,27 +580,100 @@
       rec.state = 'idle'; rec.problem = micProblem(e); changed();
       return;
     }
+    await beginStream(`Browser microphone: ${rec.label}`);
+  }
+
+  /** The capture is open: starts the stream on the server and the recording. `roles` says what
+   * the two channels are, where they are the microphone and a meeting's sound. */
+  async function beginStream(source, roles = null) {
     rec.state = 'starting'; changed();
-    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notes: [], net: null });
+    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notes: [], net: null, roles: null, picture: null });
     try {
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: `Browser microphone: ${rec.label}`.slice(0, 200), title: rec.title }),
+        body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: source.slice(0, 200), title: rec.title,
+          ...(roles ? { channelRoles: roles } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
       rec.stream = { id: data.id, url: `/ui/api/streams/${encodeURIComponent(data.id)}`, sessionId: data.sessionId, recordingId: data.recordingId };
       rec.live = data.live || null;
+      rec.roles = roles;
+      rec.picture = (rec.screen && data.picture) || null;
     } catch (e) {
-      await closeMic();
+      await closeAll();
       rec.state = 'idle'; rec.problem = { title: 'The recording couldn\'t be started', text: e.message }; changed();
       return;
     }
+    startShots();
     rec.capturing = true;
     rec.lastAudioAt = performance.now();
     rec.state = 'recording';
     keepAlive();
     changed();
+    // The sharing may have been ended while all this was being set up.
+    if (rec.screen && rec.screen.video.readyState === 'ended') screenLost();
+  }
+
+  /** A meeting on screen: the browser asks what to share, then the microphone is opened beside
+   * it. What was shared may have come without sound; the person then says what to do. */
+  async function startMeeting(title) {
+    const ask = askForScreen(); // (first of all: the click that asked is still being handled)
+    ask.catch(() => {}); // (what went wrong is said where it is waited for, below)
+    rec.title = title || defaultTitle();
+    rec.state = 'choosing'; rec.problem = null; changed();
+    await closeAll(); // a microphone that was being tested is opened again, as a meeting's
+    await shared(ask);
+  }
+
+  async function shared(ask) {
+    let media;
+    try { media = await ask; } catch (e) {
+      rec.state = 'idle'; rec.problem = screenProblem(e); changed();
+      return;
+    }
+    rec.screen = screenOf(media);
+    if (!rec.screen.video || rec.screen.video.readyState === 'ended') { closeScreen(); rec.state = 'idle'; changed(); return; }
+    if (!rec.screen.sound) { rec.state = 'asking'; changed(); return; }
+    await meet(true);
+  }
+
+  /** What was shared has no sound, and the person chose again. */
+  async function chooseAgain() {
+    if (rec.state !== 'asking') return;
+    const ask = askForScreen();
+    ask.catch(() => {});
+    closeScreen();
+    rec.state = 'choosing'; changed();
+    await shared(ask);
+  }
+
+  /** Records what is shared. With its sound, the recording has the microphone on one channel
+   * and the meeting on the other; without, it is the microphone as it is, and the picture. */
+  async function meet(withSound) {
+    if (!rec.screen || (rec.state !== 'choosing' && rec.state !== 'asking')) return;
+    const screen = rec.screen;
+    rec.state = 'opening'; changed();
+    try {
+      await openMic(withSound ? screen.media : null);
+    } catch (e) {
+      await closeAll();
+      rec.state = 'idle'; rec.problem = micProblem(e); changed();
+      return;
+    }
+    if (rec.screen !== screen || screen.video.readyState === 'ended') { // the sharing was ended meanwhile
+      await closeAll();
+      rec.state = 'idle'; changed();
+      return;
+    }
+    const what = withSound ? `${surfaceWords(screen)} with its sound` : `${surfaceWords(screen)}, without its sound`;
+    await beginStream(`Browser: a meeting on screen (${what}) and the microphone: ${rec.label}`, withSound ? ['recorder', 'meeting'] : null);
+  }
+
+  async function cancelAsk() {
+    if (rec.state !== 'asking') return;
+    await closeAll();
+    rec.state = 'idle'; changed();
   }
 
   async function pause() {
@@ -367,9 +702,12 @@
     const stream = rec.stream;
     rec.state = 'stopping'; changed();
     await flush();
+    if (rec.screen && rec.picture) await takeShot(positionMs(), true); // the screen as the recording ends
     rec.capturing = false;
-    await closeMic();
+    await closeAll();
     await drained();
+    if (rec.stream === stream) await shotsSent(LAST_FRAMES_MS);
+    dropShots();
     if (rec.stream !== stream) return; // it failed meanwhile, and said so
     if (lastNote && lastNote.text) await addNote(lastNote.text, lastNote.at, true);
     let done = null;
@@ -380,7 +718,7 @@
         await sleep(1000);
       }
     }
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null });
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null });
     clearInterval(rec.keepAlive);
     changed();
     if (done && done.discarded) {
@@ -396,9 +734,10 @@
   function fail(problem) {
     const stream = rec.stream;
     clearInterval(rec.keepAlive);
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false });
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null });
     rec.problem = { ...problem, session: stream ? stream.sessionId : null };
-    closeMic();
+    dropShots();
+    closeAll();
     changed();
   }
 
@@ -409,6 +748,30 @@
     } else if (rec.state === 'ready') {
       closeMic().then(() => { rec.state = 'idle'; changed(); });
     }
+  }
+
+  /** The sharing was ended from the browser's own bar, or what was shared was closed. */
+  function screenLost() {
+    if (rec.state === 'recording' || rec.state === 'paused') {
+      toast('The sharing was ended. Saving what was recorded.');
+      stop();
+    } else if (rec.state === 'asking') {
+      closeAll().then(() => { rec.state = 'idle'; changed(); });
+    }
+    // (While the recording is being set up, setting up notices by itself, and gives up.)
+  }
+
+  function pickMode(mode) {
+    if (rec.state !== 'idle' && rec.state !== 'ready') return;
+    rec.mode = mode === 'meeting' ? 'meeting' : 'mic';
+    try { localStorage.setItem('ac-record', rec.mode); } catch (e) { /* private mode */ }
+    changed();
+  }
+
+  function setHeadphones(on) {
+    rec.headphones = !!on;
+    try { localStorage.setItem('ac-headphones', rec.headphones ? '1' : '0'); } catch (e) { /* private mode */ }
+    changed();
   }
 
   /** While nothing is being sent (paused, say), a word to the server now and then keeps the stream open. */
@@ -502,8 +865,9 @@
     // (data-rec="on") it is a strip with the words and the notes under it. record.css has both.
     el.innerHTML = out(html`<div class="record" id="record" data-rec="off">
       <div class="page-head"><div><h1>Record</h1>
-        <div class="sub">From this computer's microphone straight into the library${INFO.name ? html` on <strong>${INFO.name}</strong>` : ''}, with the words as they are said.</div></div></div>
+        <div class="sub" id="rec-sub"></div></div></div>
       <div id="rec-problem"></div>
+      <div id="rec-ask"></div>
       ${barrier ? barrierCard(barrier) : html`<section class="card recorder" id="recorder">
         <div class="rec-top">
           <div class="rec-main"><button class="rec-btn" id="rec-main" type="button"></button><span class="rec-word" aria-hidden="true">Record</span></div>
@@ -512,13 +876,18 @@
             <div class="rec-status" id="rec-status"></div>
           </div>
           <div class="rec-side">
-            <div class="rec-meters" id="rec-meters" aria-label="Microphone level"></div>
+            <div class="rec-levels">
+              <video class="rec-view" id="rec-view" muted playsinline autoplay hidden title="What is being shared"></video>
+              <div class="rec-meters" id="rec-meters" aria-label="Sound level"></div>
+            </div>
             <div class="rec-actions" id="rec-actions"></div>
           </div>
         </div>
         <div class="rec-setup">
+          <div class="rec-what" id="rec-what"></div>
           <label class="field">Title<input class="input" id="rec-title" maxlength="200" placeholder="${defaultTitle()}" autocomplete="off"></label>
           <label class="field">Microphone<select class="select" id="rec-mic"></select></label>
+          <div class="rec-how" id="rec-how"></div>
           <div class="rec-summary" id="rec-summary"></div>
           <div class="rec-granted small" id="rec-granted"></div>
         </div>
@@ -566,16 +935,23 @@
       wasOn = on;
       $('#rec-compose', el).classList.toggle('off', !rec.stream);
       noteBox.disabled = $('#rec-mark', el).disabled = $('#rec-add', el).disabled = !rec.stream;
+      const meeting = meetingMode();
+      $('#rec-sub', el).innerHTML = out(html`${meeting ? 'A meeting on this computer\'s screen, and your microphone beside it,' : 'From this computer\'s microphone'}
+        straight into the library${INFO.name ? html` on <strong>${INFO.name}</strong>` : ''}, with the words as they are said.`);
       if (barrier) return;
-      const busy = rec.state === 'opening' || rec.state === 'starting' || rec.state === 'stopping';
+      const busy = rec.state === 'opening' || rec.state === 'starting' || rec.state === 'stopping' || rec.state === 'choosing' || rec.state === 'asking';
       mainBtn.className = `rec-btn ${on ? 'on' : ''} ${rec.state === 'recording' ? 'live' : ''}`;
       mainBtn.disabled = busy;
       // The one button: round, with "Record" under it; a recording made, it says what it does then.
-      mainBtn.innerHTML = on ? `${ICON.stop}<span>Stop and save</span>` : ICON.mic;
-      mainBtn.title = on ? 'Stop and save' : 'Start recording';
+      mainBtn.innerHTML = on ? `${ICON.stop}<span>Stop and save</span>` : meeting ? ICON.screen : ICON.mic;
+      mainBtn.title = on ? 'Stop and save' : meeting ? 'Choose what to share, and start recording' : 'Start recording';
       mainBtn.setAttribute('aria-label', mainBtn.title);
+      renderAsk();
+      renderWhat();
       const badge = {
         idle: html`<span class="muted">Not recording</span>`,
+        choosing: html`<span class="badge"><span class="dot"></span>Choose what to share in the browser's dialog…</span>`,
+        asking: html`<span class="badge warn">${icon('alert')}What was shared has no sound</span>`,
         opening: html`<span class="badge"><span class="dot"></span>Opening the microphone…</span>`,
         ready: html`<span class="badge ok">${icon('check')}Microphone open</span><span class="muted">not recording yet</span>`,
         starting: html`<span class="badge"><span class="dot"></span>Starting…</span>`,
@@ -598,22 +974,92 @@
       $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>`) : '';
       renderGranted();
       renderMeters();
+      // A small view of what is shared, beside the levels.
+      const view = $('#rec-view', el), shown = on && rec.screen ? rec.screen.media : null;
+      if (view.srcObject !== shown) view.srcObject = shown;
+      view.hidden = !shown;
+    }
+
+    /** What to record, the microphone or a meeting on screen, and for a meeting what to choose
+     * in the browser's dialog, said before it opens. */
+    function renderWhat() {
+      const fixed = rec.state !== 'idle' && rec.state !== 'ready';
+      const meeting = meetingMode();
+      // (Neither is there while a recording runs: what was set up is then one line of words.)
+      $('#rec-what', el).innerHTML = canShare() && !active() ? out(html`<div class="rec-modes" role="group" aria-label="What to record">
+        <button class="rec-mode" type="button" data-mode="mic" aria-pressed="${meeting ? 'false' : 'true'}" ${fixed ? 'disabled' : ''}>${svg('mic')}The microphone</button>
+        <button class="rec-mode" type="button" data-mode="meeting" aria-pressed="${meeting ? 'true' : 'false'}" ${fixed ? 'disabled' : ''}>${svg('screen')}A meeting on screen</button></div>`) : '';
+      $('#rec-what', el).querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => pickMode(b.dataset.mode)));
+      $('#rec-how', el).innerHTML = meeting && !active() ? out(html`<div class="rec-choose"><strong>The browser will ask what to share.</strong> For the others' sound to come with it, choose one of these:
+          <ul><li><strong>A browser tab</strong> (a meeting in Google Meet, or Teams in the browser), with <em>Also share tab audio</em> left switched on.</li>
+            <li>On Windows, <strong>the entire screen</strong> with <em>Also share system audio</em> switched on (the Teams app, or any other program).</li></ul>
+          A single window comes without sound. Your own voice is recorded from the microphone, beside the meeting's and apart from it,
+          and the transcript calls it ${INFO.yourName ? html`<strong class="rec-you">${INFO.yourName}</strong>.` : html`<strong class="rec-you">${INFO.recorderLabel || 'You'}</strong> until your name is set in <a href="#/settings">Settings</a>.`}</div>
+        <label class="toggle rec-phones"><input type="checkbox" id="rec-phones" ${rec.headphones ? 'checked' : ''} ${fixed ? 'disabled' : ''}>I'm wearing headphones</label>
+        <div class="muted small">${rec.headphones ? 'The microphone is recorded as it is. On loudspeakers the meeting would be in it too.'
+          : 'On loudspeakers the meeting\'s sound reaches your microphone too: the browser\'s echo cancellation takes it out again. With headphones, tick this and the microphone is recorded as it is.'}</div>`) : '';
+      const phones = $('#rec-phones', el);
+      if (phones) phones.addEventListener('change', () => setHeadphones(phones.checked));
+    }
+
+    /** What was shared came without sound: says so, and offers what can be done about it. */
+    function renderAsk() {
+      const box = $('#rec-ask', el);
+      if (rec.state !== 'asking' || !rec.screen) { if (box.innerHTML) box.innerHTML = ''; return; }
+      const why = {
+        browser: 'The tab came without its sound: in the browser\'s dialog, "Also share tab audio" was switched off.',
+        window: 'A single window comes without sound: browsers have no way to take the sound of one window.',
+        monitor: 'The screen came without the system\'s sound. On Windows the browser\'s dialog has "Also share system audio"; elsewhere a browser may have no system sound to give.',
+      }[rec.screen.surface] || 'What was shared came as a picture only.';
+      box.innerHTML = out(html`<section class="card rec-ask"><video class="rec-ask-view" id="rec-ask-view" muted playsinline autoplay></video><div>
+        <h2>You shared ${surfaceWords(rec.screen)}, and it has no sound</h2>
+        <p>${why} Recorded like this, the others in the meeting are heard only as far as your microphone hears them.</p>
+        <p>For their sound, choose <strong>a browser tab</strong> with "Also share tab audio" on, or on Windows <strong>the entire screen</strong> with "Also share system audio" on.</p>
+        <div class="row wrap"><button class="btn primary" type="button" id="ask-again">${svg('screen')}Choose again</button>
+          <button class="btn" type="button" id="ask-mic">${svg('mic')}Record the microphone alone, with this picture</button>
+          <button class="btn ghost" type="button" id="ask-cancel">Cancel</button></div></div></section>`);
+      $('#rec-ask-view', box).srcObject = rec.screen.media;
+      $('#ask-again', box).addEventListener('click', chooseAgain);
+      $('#ask-mic', box).addEventListener('click', () => meet(false));
+      $('#ask-cancel', box).addEventListener('click', cancelAsk);
     }
 
     function renderMeters() {
       const channels = rec.format ? rec.format.channels : 2;
-      const names = channels === 2 ? ['L', 'R'] : [''];
-      if (meters.dataset.channels !== String(channels)) {
-        meters.dataset.channels = String(channels);
+      // A meeting's channels are who they are; a microphone's are left and right.
+      const names = rec.ctx && rec.roles ? rec.roles.map((role) => (role === 'recorder' ? 'You' : 'Meeting'))
+        : !rec.ctx && meetingMode() ? ['You', 'Meeting'] : channels === 2 ? ['L', 'R'] : [''];
+      if (meters.dataset.channels !== names.join()) {
+        meters.dataset.channels = names.join();
+        meters.classList.toggle('named', names[0].length > 1);
         meters.innerHTML = out(names.map((name) => html`<div class="meter-row">${name ? html`<span class="meter-name">${name}</span>` : ''}
           <div class="meter"><div class="meter-fill"></div><div class="meter-hold"></div></div></div>`));
       }
       meters.classList.toggle('off', !rec.ctx || rec.state === 'paused');
     }
 
+    /** A meeting: what the browser gave of the screen and of the microphone, and what the two channels are. */
+    function grantedMeeting() {
+      const g = rec.granted, screen = rec.screen;
+      const size = screen.width && screen.height ? ` (${number(screen.width)} × ${number(screen.height)})` : '';
+      const echo = g.echoCancellation === true || (typeof g.echoCancellation === 'string' && g.echoCancellation !== 'none');
+      const mic = rec.roles
+        ? (rec.headphones ? (echo ? html`<span class="rec-kept"> The browser kept echo cancellation on the microphone, though it was asked not to.</span>` : ' The microphone is recorded as it is.')
+          : echo ? ' The microphone has the browser\'s echo cancellation, so that the meeting isn\'t recorded twice on loudspeakers.'
+            : html`<span class="rec-kept"> The browser gave the microphone without echo cancellation: on loudspeakers the meeting's sound is in it too.</span>`)
+        : '';
+      return html`<span class="rec-got"><strong>The browser gave:</strong> ${surfaceWords(screen)}${screen.sound ? ' with its sound' : html` <span class="rec-kept">without sound</span>`}${size}, and the microphone ${rec.label}, at ${number(rec.format.sampleRate)} Hz.</span>
+        ${rec.roles ? ' You are on the first channel, the meeting on the second.' : ' The recording is the microphone alone.'}${mic}
+        ${rec.picture ? '' : html`<span class="muted"> This server keeps no picture of a recording (Settings).</span>`}`;
+    }
+
     function renderGranted() {
+      if (rec.screen && rec.format && rec.granted && active()) {
+        granted.innerHTML = out(grantedMeeting());
+        return;
+      }
       if (!rec.format || !rec.granted) {
-        granted.innerHTML = out(html`<span class="muted">Asks the browser for the microphone as it is: two channels, with echo cancellation, noise suppression and automatic gain switched off. What it gives is shown here.</span>`);
+        granted.innerHTML = meetingMode() ? '' : out(html`<span class="muted">Asks the browser for the microphone as it is: two channels, with echo cancellation, noise suppression and automatic gain switched off. What it gives is shown here.</span>`);
         return;
       }
       const g = rec.granted;
@@ -772,8 +1218,10 @@
         listeners.delete(onChange);
         cancelAnimationFrame(frame);
         stopRecent();
-        // A microphone that was only being tested is let go; a recording goes on.
+        // A microphone that was only being tested is let go, and so is a share that waits for
+        // an answer; a recording goes on.
         if (rec.state === 'ready') closeMic().then(() => { rec.state = 'idle'; changed(); });
+        if (rec.state === 'asking') cancelAsk();
       },
     };
   };

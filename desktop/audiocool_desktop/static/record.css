@@ -53,10 +53,16 @@
 .rec-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .rec-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-height: 36px; }
 
-.rec-meters { display: flex; flex-direction: column; gap: 7px; transition: opacity .2s; }
+/* The levels, and beside them a small view of what is shared of the screen while a meeting is recorded. */
+.rec-levels { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.rec-view { width: 112px; height: 63px; flex: none; object-fit: contain; background: #000; border: 1px solid var(--border); border-radius: 6px; }
+.rec-view[hidden] { display: none; }
+.rec-meters { display: flex; flex-direction: column; gap: 7px; flex: 1; min-width: 0; transition: opacity .2s; }
 .rec-meters.off { opacity: .45; }
 .meter-row { display: flex; align-items: center; gap: 8px; }
 .meter-name { font: 600 11px/1 var(--mono); color: var(--muted); width: 9px; }
+/* A meeting's two channels are called what they are: "You" and "Meeting". */
+.rec-meters.named .meter-name { font: 600 11.5px/1 var(--font); width: 50px; }
 .meter { position: relative; flex: 1; height: 10px; border-radius: 5px; background: var(--bg-sunken); border: 1px solid var(--border); overflow: hidden; }
 .meter-fill {
   position: absolute; inset: 0;
@@ -71,13 +77,40 @@
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 20px; padding: 16px 28px 18px;
   border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg-sunken) 55%, transparent);
 }
+.rec-setup > :empty { display: none; }
 .rec-setup .field { font-size: 13px; color: var(--text-2); }
 .rec-setup .input, .rec-setup .select { width: 100%; font-size: 15px; font-weight: 400; color: var(--text); }
 .rec-granted { grid-column: 1 / -1; line-height: 1.5; color: var(--text-2); }
 .rec-kept { color: var(--warn); font-weight: 560; }
 
+/* What to record: the microphone, or a meeting on screen. Two buttons that are one choice. */
+.rec-what, .rec-how { grid-column: 1 / -1; }
+.rec-modes { display: inline-flex; padding: 3px; gap: 3px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg-sunken); max-width: 100%; }
+.rec-mode {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text-2); font: inherit; font-size: 14px; font-weight: 560; cursor: pointer; white-space: nowrap;
+}
+.rec-mode svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rec-mode:hover { color: var(--text); }
+.rec-mode[aria-pressed="true"] { background: var(--bg-elev); color: var(--text); box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 16%, transparent); }
+.rec-mode:disabled { cursor: default; opacity: .6; }
+/* A meeting: what to choose in the browser's dialog, said before it opens. */
+.rec-how { display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; line-height: 1.5; color: var(--text-2); }
+.rec-choose { padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); }
+.rec-choose ul { margin: 6px 0; padding-left: 20px; }
+.rec-choose li { margin: 3px 0; }
+.rec-choose strong { color: var(--text); }
+.rec-phones { font-size: 14px; color: var(--text); align-self: flex-start; }
+
+/* What was shared came without sound: the question, with a view of what it was. */
+.rec-ask { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 18px; padding: 18px 20px; border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); }
+.rec-ask-view { width: 200px; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 8px; }
+.rec-ask h2 { font-size: 18px; margin-bottom: 6px; }
+.rec-ask p { margin: 0 0 8px; line-height: 1.5; }
+.rec-ask .row { margin-top: 12px; }
+
 /* A recording is running: the strip. The round button is now a word, "Stop and save". */
-.record[data-rec="on"] .rec-top { grid-template-columns: auto minmax(0, 1fr) minmax(160px, 260px) auto; padding: 14px 20px; gap: 10px 22px; }
+.record[data-rec="on"] .rec-top { grid-template-columns: auto minmax(0, 1fr) minmax(160px, 340px) auto; padding: 14px 20px; gap: 10px 22px; }
 .record[data-rec="on"] .rec-btn {
   width: auto; height: 46px; border-radius: 999px; padding: 0 18px 0 13px; display: inline-flex; align-items: center; gap: 7px;
   font-weight: 650; font-size: 14.5px; box-shadow: none; white-space: nowrap;
@@ -91,7 +124,7 @@
 .record[data-rec="on"] .rec-side { display: contents; }
 /* What was set up can't be changed now: it is one line of words, not fields. */
 .record[data-rec="on"] .rec-setup { display: block; padding: 8px 20px 9px; font-size: 13px; line-height: 1.5; color: var(--muted); }
-.record[data-rec="on"] .rec-setup .field { display: none; }
+.record[data-rec="on"] .rec-setup .field, .record[data-rec="on"] .rec-what, .record[data-rec="on"] .rec-how { display: none; }
 .record[data-rec="on"] .rec-summary, .record[data-rec="on"] .rec-granted { display: inline; }
 .record[data-rec="on"] .rec-summary strong { color: var(--text); font-weight: 650; }
 .record[data-rec="on"] .rec-granted::before { content: " · "; }
@@ -150,8 +183,10 @@
   .rec-setup { grid-template-columns: 1fr; padding: 14px 18px 16px; }
   .rec-alert { grid-template-columns: 1fr; padding: 20px 18px; }
   .record[data-rec="on"] .rec-top { grid-template-columns: auto minmax(0, 1fr) auto; padding: 12px 14px; gap: 10px 14px; }
-  .record[data-rec="on"] .rec-meters { grid-column: 1 / -1; grid-row: 2; }
+  .record[data-rec="on"] .rec-levels { grid-column: 1 / -1; grid-row: 2; }
   .record[data-rec="on"] .rec-setup { padding: 8px 14px 9px; }
+  .rec-ask { grid-template-columns: 1fr; padding: 16px 18px; }
+  .rec-ask-view { width: min(100%, 320px); }
 }
 @media (max-width: 560px) {
   .rec-btn { width: 76px; height: 76px; }
@@ -162,7 +197,8 @@
   .record[data-rec="on"] .rec-main { justify-self: start; }
   .record[data-rec="on"] .rec-now { display: contents; }
   .record[data-rec="on"] .rec-clock { font-size: 32px; grid-column: 2; grid-row: 1; }
-  .record[data-rec="on"] .rec-meters { grid-column: 1 / -1; grid-row: 2; }
+  .record[data-rec="on"] .rec-levels { grid-column: 1 / -1; grid-row: 2; }
+  .rec-mode { padding: 0 10px; font-size: 13px; }
   .record[data-rec="on"] .rec-status { grid-column: 1; grid-row: 3; }
   .record[data-rec="on"] .rec-actions { grid-column: 2; grid-row: 3; }
   .rec-panes .line { grid-template-columns: 46px minmax(0, 1fr); gap: 10px; padding-right: 12px; }

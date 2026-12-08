@@ -356,8 +356,15 @@ def voices(session: dict) -> list[dict]:
 
 
 #: How a name's source reads where a name a machine gave is pointed out (the session's voices
-#: carry it as ``nameSource``; see naming.py).
-NAME_SOURCES = {"voiceprint": "by voice", "screen": "from the screen", "voiceprint+screen": "by voice and from the screen"}
+#: carry it as ``nameSource``, several that agree joined by "+"; see naming.py).
+NAME_SOURCES = {"microphone": "from the microphone", "voiceprint": "by voice", "screen": "from the screen"}
+
+
+def _source_words(source: Any) -> str | None:
+    """A ``nameSource`` in words ("voiceprint+screen": "by voice and from the screen"); None
+    for anything that isn't one."""
+    parts = source.split("+") if isinstance(source, str) else []
+    return " and ".join(NAME_SOURCES[part] for part in parts) if parts and all(part in NAME_SOURCES for part in parts) else None
 
 
 def unconfirmed_names(session: dict) -> list[str]:
@@ -366,8 +373,9 @@ def unconfirmed_names(session: dict) -> list[str]:
     out: list[str] = []
     raw = session.get("voices")
     for v in raw if isinstance(raw, list) else []:
-        if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip() and v.get("nameSource") in NAME_SOURCES:
-            said = f"{v['name'].strip()} ({NAME_SOURCES[v['nameSource']]})"
+        words = _source_words(v.get("nameSource")) if isinstance(v, dict) else None
+        if words and isinstance(v.get("name"), str) and v["name"].strip():
+            said = f"{v['name'].strip()} ({words})"
             if said not in out:
                 out.append(said)
     return out

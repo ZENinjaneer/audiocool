@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 
-from . import DESKTOP_DIR, audio, models_cache, naming, people, recap, screenread, turns
+from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, recap, screen, screenread, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure
@@ -21,6 +22,9 @@ log = logging.getLogger(__name__)
 
 #: Free GPU memory after this long without a transcription.
 UNLOAD_AFTER_S = 600
+#: The levels of this many recordings' two channels are kept in memory (channels.py): a
+#: recording's speakers are made and measured several times as its jobs come in one by one.
+LEVELS_KEPT = 4
 
 
 class App:
@@ -36,6 +40,8 @@ class App:
         self.registry = registry
         self.reader = reader or screenread.PaddleReader()
         self.embedder = embedder or people.SherpaEmbedder()
+        self._levels: dict = {}  # (audio file, size, time) -> its channels' levels
+        self._levels_lock = threading.Lock()
         # The voice library is with the settings, not among the sessions (people.py says why).
         self.people = people.People(config.home / people.FILE)
         # Gemma 4 26B for the phone's summaries, once it's downloaded (see summaries.py).
@@ -50,16 +56,18 @@ class App:
             hold=lambda: self.streams.busy,
         )
         # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
-        # stream that ends queues its recording for the default model, like an import. The live
-        # text comes from the registry's one loaded model too, once a job that is running has
-        # finished with it. The summary model makes way as it does for a transcription.
+        # stream that ends queues its recording for the default model, like an import, and the
+        # reading of its screen if it brought pictures. The live text comes from the registry's
+        # one loaded model too, once a job that is running has finished with it. The summary
+        # model makes way as it does for a transcription.
         if live is True:
             live = default_live(registry, wanted=lambda: config.live_model, busy=lambda: self.jobs.busy)
         self.streams = StreamManager(
             self.library,
-            queue=lambda session_id, rec_id: self.jobs.submit(session_id, rec_id, registry.default_id),
+            queue=self._queue_stream,
             live=live or None,
             before_live=self.summaries.release,
+            keep_pictures=lambda: config.keep_screen,
         )
         self.streams.recover()
         if start_worker:
@@ -70,6 +78,17 @@ class App:
         self.jobs.close()
         self.registry.unload()
         self.summaries.close()
+
+    def _queue_stream(self, session_id: str, rec_id: str) -> dict:
+        """A stream has ended: its recording is transcribed with the default model, and a
+        meeting's screen that came with it is read after that, without asking, as an imported
+        video's is. Returns the transcription's job."""
+        job = self.jobs.submit(session_id, rec_id, self.registry.default_id)
+        try:
+            self.queue_screen(session_id)
+        except Exception:  # noqa: BLE001 - the recording is saved and queued: that stands
+            log.exception("The screen of session %s could not be queued for reading", session_id)
+        return job
 
     def set_library(self, path: Path) -> None:
         self.streams.end_all()  # they belong to the library that is being left
@@ -113,12 +132,36 @@ class App:
 
     def queue_screen(self, session_id: str, again: bool = False) -> list[dict]:
         """Queues the reading of the screen of every recording of a session that has a picture
-        kept and hasn't been read (``again``: or has). An imported video is read without asking."""
+        kept (or the pictures a stream sent, of which the job makes one first) and hasn't been
+        read (``again``: or has). An imported video is read without asking, and so is a meeting
+        recorded from a browser."""
         entry = self.library.get(session_id)
         if entry is None:
             return []
         return [self.jobs.submit(session_id, rec["id"], SCREEN, kind=SCREEN) for rec in entry.session.get("recordings", [])
-                if entry.screen_file(rec["id"]) is not None and (again or entry.screen_read(rec["id"]) is None)]
+                if self._has_picture(entry, rec["id"]) and (again or entry.screen_read(rec["id"]) is None)]
+
+    @staticmethod
+    def _has_picture(entry, rec_id: str) -> bool:
+        """Whether a recording has a picture to read: the reduced copy, or the pictures its
+        stream sent, which the reading makes into one."""
+        return entry.screen_file(rec_id) is not None or entry.screen_frames(rec_id) is not None
+
+    def keep_picture(self, entry, rec: dict, progress, cancelled) -> Path | None:
+        """Makes the reduced copy of a recording's picture from the pictures its stream sent
+        (screen.keep_frames), the copy an imported video gets, and lets the pictures go. None
+        if there are none, or none that can be read."""
+        pictures = entry.screen_frames(rec["id"])
+        if pictures is None:
+            return None
+        if (entry.stream_info(rec["id"]) or {}).get("state") == "live":
+            raise RuntimeError("This recording is still being made")
+        progress(0.0, "Putting the picture together")
+        kept = screen.keep_frames(pictures, entry.folder / screen.name_for(rec["file"]), progress, cancelled)
+        if kept is not None:
+            self.library.set_screen_kept(entry.id, rec["id"], kept)
+        pictures.unlink(missing_ok=True)
+        return entry.folder / kept["file"] if kept is not None else None
 
     def queue_speakers(self, session_id: str, rec_id: str | None = None, again: bool = False) -> list[dict]:
         """Queues the model that tells voices apart, for its speaker turns alone, on the
@@ -220,7 +263,7 @@ class App:
         if rec is None:
             return []
         jobs = []
-        if entry.screen_read(rec_id) is None and entry.screen_file(rec_id) is not None:
+        if entry.screen_read(rec_id) is None and self._has_picture(entry, rec_id):
             jobs.append(self.jobs.submit(session_id, rec_id, SCREEN, kind=SCREEN))
         owned = entry.desktop_transcript(rec_id)
         if self.config.auto_tell_voices and (not fmt.speaker_turns(rec) or (owned or {}).get("speakersFrom") == naming.SCREEN):
@@ -244,9 +287,16 @@ class App:
         tile was marked as speaking, and sets it against the recording's transcript."""
         entry, rec = self._recording(job)
         path = entry.screen_file(rec["id"])
+        made = False
+        if path is None or entry.screen_frames(rec["id"]) is not None:
+            # A meeting recorded from a browser: its picture is made of what the stream sent, first.
+            # (Pictures beside a copy that is there: a job that was stopped between the two.)
+            path = self.keep_picture(entry, rec, lambda f, phase=None: progress(0.3 * f, phase), cancelled) or path
+            entry, made = self.library.require(entry.id), True
         if path is None:
             raise RuntimeError("No picture of this recording is kept")
-        found = screenread.read(path, entry.screen_info(rec["id"]), self.reader, progress=progress, cancelled=cancelled)
+        reading = (lambda f, phase=None: progress(0.3 + 0.7 * f, phase)) if made else progress
+        found = screenread.read(path, entry.screen_info(rec["id"]), self.reader, progress=reading, cancelled=cancelled)
         self.library.set_screen_read(entry.id, rec["id"], found)
         if found["detector"] is None:
             return {"device": "cpu", "info": "No meeting was found on the screen: it shows no layout this can read."}
@@ -268,12 +318,41 @@ class App:
         if heard is not None and segments:
             made, source = turns.by_voice(heard["turns"], segments), heard["model"]
         if made is None and read is not None and segments:
-            made, source = screenread.speakers(read["tiles"], segments), naming.SCREEN
+            # In a meeting recorded with the microphone beside it, what is on the microphone
+            # alone is the person recording's, whoever's tile is marked: a speaker of its own.
+            found = self.moments_of(entry, entry.recording(rec_id))
+            made, source = screenread.speakers(read["tiles"], segments, found.mine if found else None), naming.SCREEN
         if made is None:
             return None
         lines, who = made
         numbers: dict[int, int] = {}
         return lines, [None if voice < 0 else numbers.setdefault(voice, len(numbers)) for voice in who], source
+
+    def moments_of(self, entry, rec: dict | None) -> channels.Moments | None:
+        """For a meeting recorded with the microphone of the person recording beside the
+        meeting's sound (its channels say so): which moments something is heard, and which are
+        the microphone's alone (channels.py). None for any other recording, one that is still
+        being made, and one whose audio isn't here or can't be read. The levels of the last few
+        recordings are kept, so that a recording is decoded once for all of its jobs."""
+        roles = entry.channel_roles(rec["id"]) if rec is not None else None
+        path = entry.audio_file(rec) if roles is not None else None
+        if path is None or (entry.stream_info(rec["id"]) or {}).get("state") == "live":
+            return None
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_size, stat.st_mtime_ns)
+            with self._levels_lock:
+                db = self._levels.get(key)
+            if db is None:
+                db = channels.levels(path)
+                with self._levels_lock:
+                    self._levels[key] = db
+                    while len(self._levels) > LEVELS_KEPT:
+                        del self._levels[next(iter(self._levels))]
+        except Exception as e:  # noqa: BLE001 - the voices are named by the other sources all the same
+            log.warning("The channels of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
+            return None
+        return channels.moments(db, roles) if db.shape[0] == 2 else None
 
     def apply_speakers(self, session_id: str, rec_id: str) -> str:
         """Puts what is known of a recording's speakers to its transcript, and says what came
@@ -287,6 +366,12 @@ class App:
         the phone found, are left as they are. Whichever turns there are, they are then
         measured against the screen's marks, if it was read: the evidence the resolver names
         the voices by, and by which it knows a tile with several voices for a room.
+
+        A meeting recorded from a browser, with the microphone of the person recording on a
+        channel of its own, has its turns measured against its two channels as well
+        (channels.py): the voice on the microphone alone is that person. The screen leaves
+        those moments to the microphone. In the speakers it makes, the words said then are a
+        speaker of their own; in what it measures, they count for nobody.
         """
         entry = self.library.get(session_id)
         rec = entry.recording(rec_id) if entry else None
@@ -303,12 +388,25 @@ class App:
                 entry = self.library.require(session_id)
                 rec = entry.recording(rec_id)
         read, heard = entry.screen_read(rec_id), fmt.speaker_turns(rec)
-        if read is None or not read.get("tiles") or not heard:
+        if not heard:
             return said
         # The lines that are nobody's are speech all the same: no silence, and no voice's own time.
         own = fmt.own_turns(rec)
         nobody = [(seg["s"], seg["e"]) for seg, voice in zip(rec.get("transcript") or [], own) if voice is None] if own is not None else []
-        found = {**{k: read.get(k) for k in ("at", "detector", "reader", "frames", "readFrames")}, **screenread.measure(read["tiles"], heard, nobody)}
+        moments = self.moments_of(entry, rec)
+        if moments is not None:
+            found = {"at": fmt.now_ms(), "roles": entry.channel_roles(rec_id), **channels.measure(moments, heard, nobody),
+                     **({"name": self.config.your_name} if self.config.your_name else {})}
+            self.library.set_evidence(session_id, rec_id, naming.MICROPHONE, found, turns=turns_key(rec))
+            mics = naming.microphone_claims(found)
+            if any(claim["strong"] for claim in sum(mics.values(), [])):
+                said = f"{said} The voice on the microphone alone is the person recording.".strip()
+            elif mics:
+                said = f"{said} {'One voice is' if len(mics) == 1 else f'{len(mics)} voices are'} mostly on the microphone: maybe the person recording.".strip()
+        if read is None or not read.get("tiles"):
+            return said
+        found = {**{k: read.get(k) for k in ("at", "detector", "reader", "frames", "readFrames")},
+                 **screenread.measure(read["tiles"], heard, nobody, moments.mine if moments is not None else None)}
         self.library.set_evidence(session_id, rec_id, naming.SCREEN, found, turns=turns_key(rec))
         return f"{said} {len(naming.screen_claims(found))} of {len(found['voices'])} voices point at a name.".strip()
 
