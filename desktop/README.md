@@ -970,12 +970,13 @@ the job that is writing one, and the Markdown and text exports (and `notes.md`) 
 
 **On the page.** The session's page has a Summary tab, first in the panel beside the
 transcript, and the page opens on it once there is a summary. It holds the summary, the topics
-(a click plays from where one starts and takes the transcript there), the action items, the
-decisions and the open questions. An action item shows its owners as the speakers are shown,
-in their colour, its due date as it was said with the day it is, and the words it rests on,
-which a click plays. Those somebody is to do come first, then those nobody took on, then, set
-apart and with the reason, the possible ones. Owners are the voices' names, so naming a voice
-renames them in place. The tab says when the summary waits for the session's other jobs or is
+(a click plays from where one starts and takes the transcript there), the decisions and the open
+questions. The action items have a tab of their own beside it, Actions, with how many there
+are. An action item shows its owners as the speakers are shown, in their colour, its due date
+as it was said with the day it is, and the words it rests on, which a click plays. Those
+somebody is to do come first, then those nobody took on, then, set apart and with the reason,
+the possible ones. Owners are the voices' names, so naming a voice
+renames them in place. Both tabs say when the summary waits for the session's other jobs or is
 being written, when it failed and why, and when the transcript or its speakers have changed
 since it was written, with a button to write it again; its foot says which model wrote it and
 when. A session has no Summary tab while the summary model isn't set up, unless it already has
@@ -1280,28 +1281,28 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   notes, transcripts, titles and text read from photos; hits are highlighted, and clicking one
   opens the session and plays from that moment.
 - **Session**: the transcript is the page, read as a conversation: who is speaking once a turn
-  ("Speaker 1", or the voice's name; click it to name the voice, and "Hear them" there plays a
-  few seconds of the voice, another moment of it each time, without moving the transcript),
-  with their colour down the turn, and the time of each paragraph in the margin. A click on a line or a time plays from
-  it; the line and the word being said are marked and followed during playback (scrolling by
-  hand stops following, and "Back to" returns to the playback). Double-click a line, or use its
-  pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom of the
-  window: note markers on the seek bar (hover for the note, click to play from just before it),
-  speed, Follow, and the keyboard (`Space`, `←`/`→`). Beside the transcript is a panel of tabs:
-  **Summary** ([The recap](#the-recap)); **Speakers**, each voice with its name, where the name
-  came from, its share of the speaking, the names waiting to be confirmed and the screen's
-  evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words, turns, words
-  a minute); **Notes**, with their moments, photos of slides and the text read from them; and
-  **Details**, about the transcript, the screen and the recording. What to know about a
-  transcript (the model's limitations, stretches with sound but no words, somebody not in the
-  recording) is a line each above it, and each can be put away. The title is editable in place;
-  "Transcribe" with a model picker (which shows a model's limitations when it is picked) and
-  live progress, copying the folder's path and deleting are in the "⋯" menu; export as Markdown,
-  plain text or SRT, with the summary, the speakers and the limitations. On a wide window the
-  page fits the window: the title, the notices, the panel and the player stay where they are and
-  the conversation scrolls in its own card (Page Up and Down, Home, End and the up and down
-  arrows scroll it). At phone width the page scrolls, and the transcript and the panel's tabs are
-  tabs of their own.
+  ("Speaker 1", or the voice's name; click it to name the voice, and "Hear them" there plays a few
+  seconds of the voice, another moment of it each time, without moving the transcript), with their
+  colour down the turn, and the time of each paragraph in the margin. A click on a line or a time
+  plays from it; the line and the word being said are marked and followed during playback
+  (scrolling by hand stops following, and "Back to" returns to the playback). Double-click a line,
+  or use its pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom
+  of the window: note markers on the seek bar (hover for the note, click to play from just before
+  it), speed, Follow, and the keyboard (`Space`, `←`/`→`). Beside the transcript is a panel of
+  tabs: **Summary** and **Actions** ([The recap](#the-recap)); **Speakers**, each voice with its
+  name, where the name came from, its share of the speaking, the names waiting to be confirmed and
+  the screen's evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words,
+  turns, words a minute); **Notes**, where the session has notes, with their moments, photos of
+  slides and the text read from them; and **Details**, about the transcript, the screen and the
+  recording. What to know about a transcript (the model's limitations, stretches with sound but no
+  words, somebody not in the recording) is a line each above it, and each can be put away. The
+  title is editable in place; "Transcribe" with a model picker (which shows a model's limitations
+  when it is picked) and live progress, copying the folder's path and deleting are in the "⋯"
+  menu; export as Markdown, plain text or SRT, with the summary, the speakers and the limitations.
+  On a wide window the page fits the window: the title, the notices, the panel and the player stay
+  where they are and the conversation scrolls in its own card (Page Up and Down, Home, End and the
+  up and down arrows scroll it). At phone width the page scrolls, and the transcript and the
+  panel's tabs are tabs of their own.
 - **Import**: audio and video files and phone backups, by drag and drop (several files at once,
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its

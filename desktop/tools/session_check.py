@@ -408,7 +408,7 @@ def main() -> int:
         tell = "#tab-speakers .side-foot [data-tell-voices]"
         open_page("#/session/a1b2c3d4e5f6", "#transcript .line")
         check(tab.js("document.querySelectorAll('#transcript .turn.plain .para').length") >= 1 and tab.js("!document.querySelector('#transcript .who')"), "a transcript without speakers is paragraphs with their times")
-        check(tab.js(side_tabs) == ["Speakers", "Notes", "Details"] and "No speakers are told apart in this recording yet." in tab.text("#tab-speakers") and tab.text(tell) == "Tell the voices apart",
+        check(tab.js(side_tabs) == ["Speakers", "Details"] and "No speakers are told apart in this recording yet." in tab.text("#tab-speakers") and tab.text(tell) == "Tell the voices apart",
               f"its Speakers tab says that nobody is told apart yet, and offers the model that can ({tab.js(side_tabs)})")
         tab.click(tell)
         tab.wait("document.querySelectorAll('#transcript .turn .who').length >= 2", timeout=30, what="the speakers in the transcript")
@@ -418,10 +418,10 @@ def main() -> int:
               f"the button has the model tell the voices of a recording without a picture apart: its turns get their speakers ({names})")
         # (The speakers show as the job writes them, a moment before it is done: the button comes back then.)
         tab.wait(f"(document.querySelector({tell!r}) || {{textContent: ''}}).textContent.trim() === 'Tell them apart again'", what="the button to come back")
-        check(tab.js(side_tabs) == ["Speakers2", "Stats", "Notes", "Details"] and tab.text(tell) == "Tell them apart again",
+        check(tab.js(side_tabs) == ["Speakers2", "Stats", "Details"] and tab.text(tell) == "Tell them apart again",
               f"and the panel has them, with their statistics ({tab.js(side_tabs)}, {tab.text(tell)!r})")
         open_page("#/session/d1b2c3d4e5f6", "#transcript .line")
-        check(tab.js(side_tabs) == ["Notes", "Details"], f"a recording whose speakers can't be told apart (the phone's own transcript) has notes and details only ({tab.js(side_tabs)})")
+        check(tab.js(side_tabs) == ["Details"], f"a recording whose speakers can't be told apart (the phone's own transcript), and that has no notes, has its details only ({tab.js(side_tabs)})")
         tab.click('#side-tabs .tab[data-side="details"]')
         check(f"{TALKERS} hasn't told this recording's speakers apart." in tab.text("#d-transcript") and "no transcript made on this computer" in tab.text("#d-transcript"), "and Details says why not")
         open_page("#/session/b1b2c3d4e5f6", "#transcribe")
@@ -437,7 +437,7 @@ def main() -> int:
         five = ui("GET", "/sessions/c1b2c3d4e5f6")
         turns = tab.js("[...document.querySelectorAll('#transcript .turn .who')].map(e => e.textContent)")
         check(turns == [f"Speaker {k % 5 + 1}" for k in range(10)], f"each of its ten turns is headed by its speaker ({turns[:5]}...)")
-        check(tab.js("[...document.querySelectorAll('#side-tabs .tab')].map(t => t.textContent.trim())") == ["Speakers5", "Stats", "Notes", "Details"] and tab.js("!document.querySelector('#tab-speakers .confirm')"),
+        check(tab.js("[...document.querySelectorAll('#side-tabs .tab')].map(t => t.textContent.trim())") == ["Speakers5", "Stats", "Details"] and tab.js("!document.querySelector('#tab-speakers .confirm')"),
               "the panel lists five speakers, with nothing to confirm")
         check(tab.js("[...document.querySelectorAll('#notices .notice strong')].map(e => e.textContent)") == ["Limitations of Panel."], "the one notice is the model's limitations, in a line")
         shares = tab.js("[...document.querySelectorAll('#tab-speakers .voice .share')].map(e => e.textContent)")
@@ -480,8 +480,8 @@ def main() -> int:
         try:
             ui("POST", "/sessions/a1b2c3d4e5f6/speakers")
             tab.click("#tab-summary [data-recap]")
-            tab.wait("(document.querySelector('#recap-job') || {textContent: ''}).textContent.includes('Waiting to be written')", what="the summary to wait its turn")
-            check("after the other jobs of this session" in tab.text("#recap-job"), "asked for, it waits for the other jobs, and the tab says so")
+            tab.wait("(document.querySelector('#tab-summary .recap-job') || {textContent: ''}).textContent.includes('Waiting to be written')", what="the summary to wait its turn")
+            check("after the other jobs of this session" in tab.text("#tab-summary .recap-job"), "asked for, it waits for the other jobs, and the tab says so")
         finally:
             talkers.gate.set()
         tab.wait("!!document.querySelector('#tab-summary .recap-state.err')", timeout=60, what="the summary to fail")
@@ -508,29 +508,38 @@ def main() -> int:
         times = tab.js("[...[...document.querySelectorAll('#tab-summary .recap-list')][0].querySelectorAll('.recap-item .chip')].map(e => e.textContent)")
         check(topics == len(made["topics"]) == 4 and times == ["00:00", "00:17", "00:38", "—"] and tab.js("[...document.querySelectorAll('#tab-summary .recap-list')][0].querySelectorAll('button').length") == 3,
               f"the topics have their times, and a time the meeting doesn't have is none, with nothing to click ({times})")
-        tasks = tab.js("[...document.querySelectorAll('#tab-summary .action .action-task')].map(e => e.textContent)")
+        strip = "document.querySelector('#side-tabs')"
+        check(tab.js("!document.querySelector('#tab-summary .action') && document.querySelectorAll('#tab-actions .action').length") == len(made["actions"])
+              and tab.js(side_tabs)[:2] == ["Summary", f"Actions{len(made['actions'])}"],
+              f"the action items aren't in the summary but in a tab of their own beside it, with how many ({tab.js(side_tabs)})")
+        fits = tab.js(f"[{strip}.scrollWidth, {strip}.clientWidth, {strip}.classList.contains('more'), document.querySelector('#side').offsetWidth]")
+        check(fits[0] <= fits[1] and not fits[2], f"and the five tabs fit in the panel (strip {fits[0]} of {fits[1]} px, panel {fits[3]} px, faded: {fits[2]})")
+        tab.click('#side-tabs .tab[data-side="actions"]')
+        tasks = tab.js("[...document.querySelectorAll('#tab-actions .action .action-task')].map(e => e.textContent)")
         owned = [a["task"] for a in made["actions"] if a["status"] == "checked" and a["owners"]]
         nobody = [a["task"] for a in made["actions"] if a["status"] == "checked" and not a["owners"]]
         maybe = [a["task"] for a in made["actions"] if a["status"] != "checked"]
         check(tasks == owned + nobody + maybe and nobody == ["Find a bigger room"] and maybe == ["Bring a cake"],
               f"the action items: those somebody is to do, then those nobody took on, then those the transcript doesn't bear out ({tasks})")
-        subs = tab.js("[...document.querySelectorAll('#tab-summary .recap-sub')].map(e => e.textContent)")
-        check(subs == ["Needed, nobody took it on · 1", "Possibly · 1"] and tab.js("document.querySelectorAll('#tab-summary .action.possible').length") == 1
-              and tab.text("#tab-summary .action.possible .action-note") == (next(a for a in made["actions"] if a["status"] != "checked")["note"] or ""),
+        subs = tab.js("[...document.querySelectorAll('#tab-actions .recap-sub')].map(e => e.textContent)")
+        check(subs == ["With an owner · 3", "Needed, nobody took it on · 1", "Possibly · 1"] and tab.js("document.querySelectorAll('#tab-actions .action.possible').length") == 1
+              and tab.text("#tab-actions .action.possible .action-note") == (next(a for a in made["actions"] if a["status"] != "checked")["note"] or ""),
               f"each under its heading, the doubtful one set apart with the reason ({subs})")
-        owners = tab.js("[...document.querySelectorAll('#tab-summary .action')].map(a => [...a.querySelectorAll('.owner')].map(o => o.textContent))")
+        owners = tab.js("[...document.querySelectorAll('#tab-actions .action')].map(a => [...a.querySelectorAll('.owner')].map(o => o.textContent))")
         check(owners[:3] == [[o["name"] for o in a["owners"]] for a in made["actions"] if a["status"] == "checked" and a["owners"]] and ["Speaker 2"] in owners,
               f"each with its owners as the server names them ({owners[:3]})")
         rail = tab.js("document.querySelector('#transcript .who[data-name-voice=\"1001\"]').closest('.turn').getAttribute('style')")
-        swatch = tab.js("[...document.querySelectorAll('#tab-summary .owner')].find(o => o.textContent === 'Speaker 2').getAttribute('style').split(';')[0]")
+        swatch = tab.js("[...document.querySelectorAll('#tab-actions .owner')].find(o => o.textContent === 'Speaker 2').getAttribute('style').split(';')[0]")
         check(rail.split(";")[0] == swatch, f"an owner has their colour in the transcript ({swatch})")
-        check(tab.js("[...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === 'Edsger' && o.querySelector('.swatch.hollow'))"),
+        check(tab.js("[...document.querySelectorAll('#tab-actions .owner')].some(o => o.textContent === 'Edsger' && o.querySelector('.swatch.hollow'))"),
               "somebody named aloud who isn't one of the voices is an owner without a colour")
-        due = tab.js("[...document.querySelectorAll('#tab-summary .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('.due').textContent")
+        due = tab.js("[...document.querySelectorAll('#tab-actions .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('.due').textContent")
         check(due.startswith("tomorrow morning, "), f"with the date as it was said, and the day it is ({due!r})")
         check(tab.js(PAST_THE_EDGE) == [], f"nothing in the tab runs past its edge ({tab.js(PAST_THE_EDGE)})")
-        shot("11-summary")
+        shot("11-actions")
         # A topic plays from where it starts and takes the transcript there; a quote plays its words.
+        tab.click('#side-tabs .tab[data-side="summary"]')
+        shot("11-summary")
         tab.click('#tab-summary .recap-item[data-seek="17000"]')
         tab.wait(f"{now} > 16.5 && !document.getElementById('audio').paused", what="the audio to play from the topic")
         tab.wait("(document.querySelector('#transcript .line.active') || {dataset: {}}).dataset.i === '2'", what="the topic's line to be the one played")
@@ -538,7 +547,8 @@ def main() -> int:
         check(16.5 < tab.js(now) < 20 and tab.js("(() => { const r = document.querySelector('#transcript .line.active').getBoundingClientRect(); return r.top > 60 && r.bottom < innerHeight - 70; })()"),
               f"a click on a topic plays from it, with its line in view ({tab.js(now):.1f} s)")
         tab.js("document.getElementById('audio').pause()")
-        quote = "[...document.querySelectorAll('#tab-summary .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('button.quote')"
+        tab.click('#side-tabs .tab[data-side="actions"]')
+        quote = "[...document.querySelectorAll('#tab-actions .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('button.quote')"
         tab.js(f"{quote}.click()")
         tab.wait(f"{now} > 24 && !document.getElementById('audio').paused", what="the audio to play from the quote")
         check(24 < tab.js(now) < 27, f"a click on an action item's quote plays the words it rests on ({tab.js(now):.1f} s)")
@@ -548,9 +558,9 @@ def main() -> int:
         tab.wait("!!document.querySelector('#transcript .name-pop input')", what="the name field")
         tab.type(GRACE)
         tab.press_enter()
-        tab.wait(f"[...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === {GRACE!r})", what="the owner to be called by the new name")
-        check(tab.js("![...document.querySelectorAll('#tab-summary .owner')].some(o => o.textContent === 'Speaker 2')") and tab.js(selected) == "summary",
-              "naming a speaker in the transcript names them in the summary's action items, with the Summary tab still open")
+        tab.wait(f"[...document.querySelectorAll('#tab-actions .owner')].some(o => o.textContent === {GRACE!r})", what="the owner to be called by the new name")
+        check(tab.js("![...document.querySelectorAll('#tab-actions .owner')].some(o => o.textContent === 'Speaker 2')") and tab.js(selected) == "actions",
+              "naming a speaker in the transcript names them in the action items, with the Actions tab still open")
         # A line corrected afterwards leaves the summary standing, said to be from before the change.
         fix = heard_said["transcript"][6]
         ui("PATCH", f"/sessions/{mid}/recordings/r1/transcript/6", json={"text": "We need a much bigger room for the launch.", "s": fix["s"]})
@@ -559,6 +569,12 @@ def main() -> int:
               "a summary left behind by a change says so, with one button to write it again")
         open_page(f"#/session/{mid}", "#transcript .line")
         check(tab.js(selected) == "summary", "a session with a summary opens on it")
+        open_page(f"#/session/{mid}", "#transcript .line", 1100, 800)
+        check(tab.js(f"{strip}.scrollWidth > {strip}.clientWidth && {strip}.classList.contains('more')"), "in a window where the tabs don't all fit, the strip fades where more are")
+        tab.js(f"{strip}.scrollLeft = {strip}.scrollWidth")
+        tab.click('#side-tabs .tab[data-side="details"]')
+        check(tab.js(f"(() => {{ const t = document.querySelector('#side-tabs .tab[data-side=\"details\"]').getBoundingClientRect(), r = {strip}.getBoundingClientRect(); return t.left >= r.left && t.right <= r.right; }})()")
+              and tab.js(f"!{strip}.classList.contains('more')"), "and scrolled to its end the last tab is whole, the fade gone")
         open_page(f"#/session/{mid}", "#transcript .line", 390, 844, True)
         check(tab.js("[...document.querySelectorAll('#view-tabs .tab')].map(t => t.textContent.trim())")[:2] == ["Transcript", "Summary"] and tab.js("!!document.querySelector('#transcript').offsetParent"),
               "at phone width it opens on the transcript, with the summary the next tab")

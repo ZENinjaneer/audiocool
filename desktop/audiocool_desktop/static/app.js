@@ -571,6 +571,7 @@
             <div class="tabs" role="tablist" aria-label="About this session" id="side-tabs"></div>
             <div class="tab-panels" id="tab-panels">
               <div class="tab-panel" id="tab-summary" role="tabpanel" hidden></div>
+              <div class="tab-panel" id="tab-actions" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-speakers" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-stats" role="tabpanel" hidden></div>
               <div class="tab-panel" id="tab-notes" role="tabpanel" hidden><div class="notes" id="notes"></div></div>
@@ -587,6 +588,7 @@
       bindHead();
       renderPlayer();
       renderSummary();
+      renderActions();
       renderSpeakers();
       renderStats();
       renderNotes();
@@ -665,7 +667,7 @@
     }
 
     // -- tabs: the panel beside the transcript -----------------------------------------
-    const TABS = { summary: 'Summary', speakers: 'Speakers', stats: 'Stats', notes: 'Notes', details: 'Details' };
+    const TABS = { summary: 'Summary', actions: 'Actions', speakers: 'Speakers', stats: 'Stats', notes: 'Notes', details: 'Details' };
     let tabsThere = ['notes', 'details'];
 
     function renderTabs() {
@@ -673,7 +675,9 @@
       const scr = rec() && data.who.screens[rec().id];
       const engine = speakerEngine();
       const rc = recapOf();
-      tabsThere = [summaryThere() && 'summary', (order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats', 'notes', 'details'].filter(Boolean);
+      // A tab is there when it has something to show (Notes too: notes are taken while recording).
+      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats',
+        s().notes.length && 'notes', 'details'].filter(Boolean);
       // The panel opens on the summary where there is one (or one is being written): it is what
       // a meeting is opened for. Otherwise on its first other tab; where that would be Speakers
       // with nobody told apart yet (the tab is there to offer it), and the session has notes,
@@ -681,11 +685,19 @@
       if (!tabsThere.includes(sideTab)) {
         sideTab = rc && (rc.text || rc.job) ? 'summary' : !order.length && !scr && s().notes.length ? 'notes' : tabsThere.find((k) => k !== 'summary');
       }
-      const counts = { speakers: order.length, notes: s().notes.length };
+      const counts = { actions: rc && rc.text ? (rc.actions || []).length : 0, speakers: order.length, notes: s().notes.length };
       const asks = toConfirm().length;
       const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
       $('#side-tabs', el).innerHTML = out(tabsThere.map((key) => tab(key, key === sideTab)));
       $('#view-tabs', el).innerHTML = out([tab('transcript', pane === 'transcript'), ...tabsThere.map((key) => tab(key, pane === 'side' && key === sideTab))]);
+      // Tabs that don't all fit: the open one is brought into view, and the strip fades where more are.
+      for (const strip of [$('#side-tabs', el), $('#view-tabs', el)]) {
+        const open = strip.querySelector('[aria-selected="true"]');
+        if (open && strip.offsetParent) strip.scrollLeft = Math.max(0, Math.min(strip.scrollLeft, open.offsetLeft - 8), open.offsetLeft + open.offsetWidth - strip.clientWidth + 8);
+        const fade = () => strip.classList.toggle('more', strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1);
+        strip.onscroll = fade;
+        fade();
+      }
       const body = $('#session-body', el);
       body.dataset.pane = pane;
       body.dataset.side = sideTab;
@@ -903,19 +915,38 @@
     }
     /** Brings the job's line up to date where the tab is drawn, without drawing the page again. */
     function renderRecapJob() {
-      const box = $('#recap-job', el), job = recapOf() && recapOf().job;
-      if (box && job) box.innerHTML = out(recapJobHtml(job));
+      const job = recapOf() && recapOf().job;
+      if (job) $$('.recap-job', el).forEach((box) => { box.innerHTML = out(recapJobHtml(job)); });
     }
     /** How an owner came to have the task, where it isn't that they said they would. */
     const HOW = { assigned: ['asked', 'Somebody else asked them to'], implied: ['implied', 'Implied, not said outright'] };
+
+    /** The state of the summary, over each tab that shows it: being written (or waiting to be),
+     * failed, or written before the transcript or its speakers last changed. */
+    function recapState(rc) {
+      if (rc.job) return html`<div class="recap-state recap-job">${recapJobHtml(rc.job)}</div>`;
+      if (rc.error) {
+        return html`<div class="recap-state err">${icon('alert')}<div><strong>The summary couldn't be written.</strong> ${rc.error}</div>
+          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Try again</button>` : ''}</div>`;
+      }
+      if (rc.text && rc.stale) {
+        return html`<div class="recap-state">${icon('info')}<div>Written before the transcript or its speakers last changed.</div>
+          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
+      }
+      return '';
+    }
+    /** Which model wrote the summary and when, what to make of it, and the way to write it again. */
+    function recapFoot(rc) {
+      const by = `Written by ${rc.modelName || 'the summary model'}${rc.at ? `, ${ago(rc.at)}` : ''}.`;
+      return html`<div class="side-foot"><span class="small muted">${by} It is the model’s reading of the meeting: before relying on an item, check it against the words it rests on.${!rc.job && !rc.possible && rc.why ? ` ${rc.why}` : ''}</span>
+        ${!rc.job && rc.possible && !rc.stale ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
+    }
 
     function renderSummary() {
       const box = $('#tab-summary', el);
       if (!box) return;
       const rc = recapOf();
       if (!rc || !summaryThere()) { box.innerHTML = ''; return; }
-      const { slots } = voiceColours();
-      const job = rc.job;
       // A moment of the summary: its time, and a click plays from it and takes the transcript
       // there (``go``: on a narrow window, in the transcript's place). One the transcript doesn't
       // have (the model's time was wrong) has no time and no click.
@@ -923,6 +954,35 @@
         ? html`<li><div class="recap-item"><span class="chip">—</span><span>${x.text}</span></div></li>`
         : html`<li><button class="recap-item linked" type="button" data-seek="${x.ms}" data-rec="${x.recordingId}" data-go title="Play from ${x.time}"><span class="chip">${x.time}</span><span>${x.text}</span></button></li>`);
       const list = (title, items) => (items.length ? html`<div class="panel-head"><h3>${title}</h3><span class="muted small">${items.length}</span></div><ol class="recap-list">${items.map(row)}</ol>` : '');
+      if (!rc.text) {
+        // No summary yet: being written, failed (said above), or to be asked for.
+        box.innerHTML = out(html`${recapState(rc)}
+          ${rc.job ? html`<p class="recap-why">The summary, the topics, the decisions and the action items appear when it is done.</p>`
+            : rc.error ? '' : html`<div class="recap-empty"><p>No summary of this session yet.</p>
+              <p class="recap-why">The summary model reads the transcript on this computer for what the meeting was about, the decisions made, who is to do what, and the questions left open.</p>
+              <button class="btn sm primary" type="button" data-recap>${icon('note')}Summarize</button></div>`}`);
+        return;
+      }
+      // The action items have a tab of their own (Actions), beside this one.
+      box.innerHTML = out(html`${recapState(rc)}
+        <p class="recap-text">${rc.text}</p>
+        ${list('Topics', rc.topics || [])}
+        ${list('Decisions', rc.decisions || [])}
+        ${list('Open questions', rc.questions || [])}
+        ${(rc.actions || []).length ? '' : html`<p class="recap-why">No action items were found.</p>`}
+        ${recapFoot(rc)}`);
+    }
+
+    // -- actions: what is to happen after the meeting, and who is to do it -------------------
+    /** Whether the panel has an Actions tab: the summary has action items. */
+    const actionsThere = () => { const rc = recapOf(); return !!rc && !!rc.text && (rc.actions || []).length > 0; };
+
+    function renderActions() {
+      const box = $('#tab-actions', el);
+      if (!box) return;
+      if (!actionsThere()) { box.innerHTML = ''; return; }
+      const rc = recapOf();
+      const { slots } = voiceColours();
       // An owner as a speaker is shown: their colour and name (a person named aloud who isn't one
       // of the voices has a hollow mark). The name is the voice's, so it follows a rename.
       const owner = (o) => html`<span class="owner" style="${colour(o.voice != null ? slots[o.voice] : 0)}" title="${o.name}: the model's reading of who is to do it"><span class="swatch ${o.voice == null || slots[o.voice] == null ? 'hollow' : ''}"></span>${o.name}</span>`;
@@ -942,44 +1002,16 @@
       };
       // Those somebody is to do, then those only said to be needed, then, set apart, those the
       // transcript doesn't bear out.
-      const acts = rc.actions || [];
+      const acts = rc.actions;
       const owned = acts.filter((a) => a.status === 'checked' && a.owners.length);
       const nobody = acts.filter((a) => a.status === 'checked' && !a.owners.length);
       const possible = acts.filter((a) => a.status !== 'checked');
-      const group = (items, head, why) => (items.length ? html`${head ? html`<div class="recap-sub">${head}<span class="muted"> · ${items.length}</span></div>${why ? html`<p class="recap-why">${why}</p>` : ''}` : ''}<ol class="actions-list">${items.map(action)}</ol>` : '');
-
-      let state = '';
-      if (job) state = html`<div class="recap-state" id="recap-job">${recapJobHtml(job)}</div>`;
-      else if (rc.error) {
-        state = html`<div class="recap-state err">${icon('alert')}<div><strong>The summary couldn't be written.</strong> ${rc.error}</div>
-          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Try again</button>` : ''}</div>`;
-      } else if (rc.text && rc.stale) {
-        state = html`<div class="recap-state">${icon('info')}<div>Written before the transcript or its speakers last changed.</div>
-          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
-      }
-
-      if (!rc.text) {
-        // No summary yet: being written, failed (said above), or to be asked for.
-        box.innerHTML = out(html`${state}
-          ${job ? html`<p class="recap-why">The summary, the topics, the decisions and the action items appear here when it is done.</p>`
-            : rc.error ? '' : html`<div class="recap-empty"><p>No summary of this session yet.</p>
-              <p class="recap-why">The summary model reads the transcript on this computer for what the meeting was about, the decisions made, who is to do what, and the questions left open.</p>
-              <button class="btn sm primary" type="button" data-recap>${icon('note')}Summarize</button></div>`}`);
-        return;
-      }
-      const by = `Written by ${rc.modelName || 'the summary model'}${rc.at ? `, ${ago(rc.at)}` : ''}.`;
-      box.innerHTML = out(html`${state}
-        <p class="recap-text">${rc.text}</p>
-        ${list('Topics', rc.topics || [])}
-        <div class="panel-head"><h3>Action items</h3><span class="muted small">${acts.length}</span></div>
-        ${acts.length ? html`${group(owned)}
-          ${group(nobody, 'Needed, nobody took it on')}
-          ${group(possible, 'Possibly', 'The transcript doesn’t bear these out as the model read them: check them against what was said.')}`
-          : html`<p class="recap-why">None were found.</p>`}
-        ${list('Decisions', rc.decisions || [])}
-        ${list('Open questions', rc.questions || [])}
-        <div class="side-foot"><span class="small muted">${by} It is the model’s reading of the meeting: before relying on an item, check it against the words it rests on.${!job && !rc.possible && rc.why ? ` ${rc.why}` : ''}</span>
-          ${!job && rc.possible && !rc.stale ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`);
+      const group = (items, head, why) => (items.length ? html`<div class="recap-sub">${head}<span class="muted"> · ${items.length}</span></div>${why ? html`<p class="recap-why">${why}</p>` : ''}<ol class="actions-list">${items.map(action)}</ol>` : '');
+      box.innerHTML = out(html`${recapState(rc)}
+        ${group(owned, 'With an owner')}
+        ${group(nobody, 'Needed, nobody took it on')}
+        ${group(possible, 'Possibly', 'The transcript doesn’t bear these out as the model read them: check them against what was said.')}
+        ${recapFoot(rc)}`);
     }
 
     /** Has the summary model write the session's summary (again): a job after the session's others. */
@@ -1456,7 +1488,7 @@
         if (b.dataset.seek) {
           // A moment of the summary also takes the transcript there, following the playback;
           // a topic, a decision or a question (``go``) shows the transcript on a narrow window.
-          const fromSummary = !!b.closest('#tab-summary');
+          const fromSummary = !!b.closest('#tab-summary, #tab-actions');
           if ('go' in b.dataset && pane === 'side') showTab('transcript');
           const i = s().recordings.findIndex((x) => x.id === b.dataset.rec);
           if (i >= 0 && i !== recIdx) { recIdx = i; redraw(); }

@@ -348,7 +348,7 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 
 /* ---- session: head ---------------------------------------------------------------------- */
 
-.view-session { padding-bottom: calc(var(--dock-h) + 48px); display: grid; grid-template-columns: minmax(0, 1fr) 392px; column-gap: 22px; align-content: start; }
+.view-session { padding-bottom: calc(var(--dock-h) + 48px); display: grid; grid-template-columns: minmax(0, 1fr) clamp(392px, 33vw, 430px); column-gap: 22px; align-content: start; }
 .view-session > * { grid-column: 1; min-width: 0; }
 .session-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; margin-bottom: 14px; }
 .back { grid-column: 1 / -1; justify-self: start; display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-weight: 560; font-size: 13.5px; margin-bottom: 2px; }
@@ -396,10 +396,12 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
   .view-session .side { grid-row: 1 / -1; position: static; max-height: none; align-self: stretch; min-height: 0; }
   .view-session .transcript { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 }
-.tabs { display: flex; gap: 0; padding: 4px 8px 0; border-bottom: 1px solid var(--border); flex: none; overflow-x: auto; scrollbar-width: none; }
+.tabs { display: flex; gap: 0; padding: 4px 8px 0; border-bottom: 1px solid var(--border); flex: none; overflow-x: auto; scrollbar-width: none; position: relative; }
 .tabs::-webkit-scrollbar { display: none; }
+/* Tabs that run past the strip's end: it fades there, and scrolls sideways. */
+.tabs.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 .tab {
-  appearance: none; border: 0; background: none; padding: 9px 10px 9px; font-weight: 600; font-size: 13.5px; color: var(--muted);
+  appearance: none; border: 0; background: none; padding: 9px 7px 9px; font-weight: 600; font-size: 13.5px; color: var(--muted);
   border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px;
 }
 .tab:hover { color: var(--text); }
