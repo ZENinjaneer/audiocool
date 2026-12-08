@@ -598,9 +598,10 @@
 
     /** Draws the page again where it stands: the window and the panel keep their places. */
     function redraw() {
-      const y = window.scrollY, side = $('#tab-panels', el) ? $('#tab-panels', el).scrollTop : 0;
+      const y = window.scrollY, side = $('#tab-panels', el) ? $('#tab-panels', el).scrollTop : 0, said = $('#transcript', el) ? $('#transcript', el).scrollTop : 0;
       render();
       if ($('#tab-panels', el)) $('#tab-panels', el).scrollTop = side;
+      if ($('#transcript', el)) $('#transcript', el).scrollTop = said;
       window.scrollTo(0, y);
     }
 
@@ -1679,8 +1680,17 @@
       }
     }
 
-    /** The part of the window the transcript is read in: under what stays at the top, over the player. */
+    /** What the transcript scrolls in: its own card on a wide window (the page stays put), or
+     * null where the page scrolls as a whole. */
+    function scroller() {
+      const box = $('#transcript', el);
+      return box && /auto|scroll/.test(getComputedStyle(box).overflowY) ? box : null;
+    }
+    /** The part of the window the transcript is read in: its card, or under what stays at the
+     * top of a page that scrolls and over the player. */
     function readingBand() {
+      const sc = scroller();
+      if (sc) { const r0 = sc.getBoundingClientRect(); return { top: r0.top + 12, bottom: r0.bottom - 12 }; }
       const bar = $('.topbar'), tabs = $('#view-tabs', el), dock = $('#player', el);
       const top = (bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0) + (tabs && tabs.offsetHeight ? tabs.offsetHeight : 0);
       return { top: top + 12, bottom: window.innerHeight - (dock ? dock.offsetHeight : 0) - 12 };
@@ -1690,7 +1700,9 @@
       if (!activeEl || !activeEl.offsetParent) return; // (on a narrow window the panel may be in the transcript's place)
       const r0 = activeEl.getBoundingClientRect(), band = readingBand();
       if (force || r0.top < band.top + 30 || r0.bottom > band.bottom - 40) {
-        window.scrollTo({ top: Math.max(0, window.scrollY + r0.top - band.top - (band.bottom - band.top) / 3), behavior: 'smooth' });
+        const by = r0.top - band.top - (band.bottom - band.top) / 3, sc = scroller();
+        if (sc) sc.scrollTo({ top: Math.max(0, sc.scrollTop + by), behavior: 'smooth' });
+        else window.scrollTo({ top: Math.max(0, window.scrollY + by), behavior: 'smooth' });
       }
     }
     function setFollow(on) {
@@ -1708,12 +1720,18 @@
       pill.hidden = !away;
       if (away) pill.lastElementChild.textContent = `Back to ${fmtTime(audio.currentTime * 1000)}`;
     }
-    // Scrolling by hand while it plays stops the following (the panel and the menus scroll by themselves).
-    const stopFollow = (e) => { if (follow && !audio.paused && !(e.target.closest && e.target.closest('.side, .menu-pop, .player, .name-pop'))) setFollow(false); };
+    // Scrolling the transcript by hand while it plays stops the following (the panel and the
+    // menus scroll by themselves; where the transcript has its own card, nothing else scrolls it).
+    const stopFollow = (e) => {
+      if (!follow || audio.paused || !e.target.closest || e.target.closest('.side, .menu-pop, .player, .name-pop')) return;
+      if (scroller() && !e.target.closest('#transcript')) return;
+      setFollow(false);
+    };
     const onScroll = () => { if (!follow) showPill(); };
     window.addEventListener('wheel', stopFollow, { passive: true });
     window.addEventListener('touchmove', stopFollow, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('scroll', onScroll, { passive: true, capture: true }); // (the transcript's card, which is drawn anew)
 
     // -- jobs banner -------------------------------------------------------------------
     function renderBanner() {
@@ -1821,6 +1839,15 @@
       if (e.key === ' ') { if (e.target.closest && e.target.closest('button, a, summary') && e.target.matches(':focus-visible')) return; e.preventDefault(); togglePlay(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); seekBy(-5000); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); seekBy(5000); }
+      else if (['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp'].includes(e.key) && scroller() && !(e.target.closest && e.target.closest('.side, .menu-pop, select'))) {
+        // Where the transcript has its own card, the keys that would scroll the page scroll it.
+        const sc = scroller(), page = sc.clientHeight * 0.85;
+        e.preventDefault();
+        if (follow && !audio.paused) setFollow(false);
+        if (e.key === 'Home') sc.scrollTo({ top: 0 });
+        else if (e.key === 'End') sc.scrollTo({ top: sc.scrollHeight });
+        else sc.scrollBy({ top: { PageDown: page, PageUp: -page, ArrowDown: 60, ArrowUp: -60 }[e.key] });
+      }
     };
     document.addEventListener('keydown', onKey);
 
@@ -1873,6 +1900,7 @@
         window.removeEventListener('wheel', stopFollow);
         window.removeEventListener('touchmove', stopFollow);
         window.removeEventListener('scroll', onScroll);
+        el.removeEventListener('scroll', onScroll, { capture: true });
         el.removeEventListener('submit', onNamed);
         el.removeEventListener('click', onClick);
         el.classList.remove('view-session');

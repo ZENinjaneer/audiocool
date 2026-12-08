@@ -381,6 +381,21 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
   display: flex; flex-direction: column; overflow: hidden;
 }
 .tab-panels { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+/* On a wide window the page is the window's height: the title, the notices, the panel and the
+   player stay in view, and the conversation scrolls in its own card. (A narrow window scrolls as
+   a page, where the panel and the transcript take turns.) A window too short for that scrolls. */
+@media (min-width: 1040px) {
+  .view-session {
+    height: calc(100vh - var(--bar-h)); height: calc(100dvh - var(--bar-h)); min-height: 520px;
+    padding-bottom: calc(var(--dock-h) + 14px);
+    grid-template-rows: auto auto minmax(0, 1fr); align-content: stretch;
+  }
+  .view-session .session-head { grid-row: 1; }
+  .view-session .rec-tabs { grid-row: 2; }
+  .view-session .reading { grid-row: 3; min-height: 0; }
+  .view-session .side { grid-row: 1 / -1; position: static; max-height: none; align-self: stretch; min-height: 0; }
+  .view-session .transcript { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}
 .tabs { display: flex; gap: 0; padding: 4px 8px 0; border-bottom: 1px solid var(--border); flex: none; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {

@@ -27,7 +27,9 @@ recording didn't hear), and goes through the session's page in headless Chrome a
     waiting and its Cancel, a finished one as one row with its steps named in order, opened and
     closed with a click, and one that finishes while watched staying open;
 13. a voice's sample where it is named: a few seconds of its longest turn, then of another, the
-    playback back where it was afterwards and the transcript and the name field left in place.
+    playback back where it was afterwards and the transcript and the name field left in place;
+14. a wide window that the meeting doesn't fit in: the page doesn't scroll, the conversation
+    scrolls in its card, a link to a moment, following and scrolling by hand, Page Down.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -315,11 +317,11 @@ def main() -> int:
         tab.wait("document.querySelector('#transcript .turn .who').textContent === 'Barbara Liskov'", what="the name to show in the transcript")
         d = detail()
         check(d["voiceNames"]["1000"] == "Barbara Liskov" and tab.js("!document.querySelector('.name-pop')"), "typing a name and Enter names the voice")
-        scrolled = tab.js("scrollY")
+        scrolled = tab.js("[scrollY, document.querySelector('#transcript').scrollTop]")
         tab.click('#tab-speakers .voice[data-voice="1000"] [data-expand]')
         opened = tab.text('#tab-speakers .voice[data-voice="1000"] .voice-body')
         check("Named by you." in opened and "Spoke 24 s in 1 turn · 24 words · 60 words a minute" in opened, f"a speaker's row opens to where the name came from and their figures ({opened[:90]!r})")
-        check(tab.js("scrollY") == scrolled, "without the page moving")
+        check(tab.js("[scrollY, document.querySelector('#transcript').scrollTop]") == scrolled, "without the page or the transcript moving")
         shot("4-who-is-who")
 
         print("5. Correcting a line, and putting a notice away")
@@ -656,13 +658,13 @@ def main() -> int:
         hear = "#transcript .name-pop [data-sample]"
         tab.wait(f"!!document.querySelector('{hear}')", what="the sample button in the name field")
         check(tab.text(hear) == "Hear them" and len(turns) == 2, f"the name field under a name offers a few seconds of the voice ({tab.text(hear)!r}, {len(turns)} turns)")
-        y, before = tab.js("scrollY"), tab.js(now)
+        y, before = tab.js("[scrollY, document.querySelector('#transcript').scrollTop]"), tab.js(now)
         tab.js(f"document.querySelector('{hear}').click()")
         tab.wait(f"!document.getElementById('audio').paused && {now} * 1000 >= {turns[0][0] - 150}", what="the sample to play")
         at = tab.js(now) * 1000
         check(turns[0][0] - 150 <= at < turns[0][0] + 2000 and tab.text(hear) == "Stop", f"it plays the voice's longest turn ({at / 1000:.1f} s; the turn starts at {turns[0][0] / 1000:.1f} s), and the button stops it")
         tab.wait("document.getElementById('audio').paused", timeout=12, what="the sample to end")
-        check(abs(tab.js(now) - before) < 0.3 and abs(tab.js("scrollY") - y) < 2 and tab.js(f"!!document.querySelector('{hear}')"),
+        check(abs(tab.js(now) - before) < 0.3 and all(abs(a - b) < 2 for a, b in zip(tab.js("[scrollY, document.querySelector('#transcript').scrollTop]"), y)) and tab.js(f"!!document.querySelector('{hear}')"),
               f"when it ends the playback is back where it was ({tab.js(now):.1f} s), and the transcript and the name field haven't moved")
         check(tab.text(hear) == "Hear another", "the button then offers another moment of the voice")
         tab.js(f"document.querySelector('{hear}').click()")
@@ -675,6 +677,45 @@ def main() -> int:
         tab.click('#side-tabs .tab[data-side="speakers"]')
         tab.click(f'#tab-speakers .voice[data-voice="{voice}"] [data-expand]')
         check(tab.js(f"!!document.querySelector('#tab-speakers .voice[data-voice=\"{voice}\"] .voice-body [data-sample]')"), "a speaker's row in the Speakers tab has it too")
+
+        print("14. A wide window: the page fits it, and the conversation scrolls in its card")
+        # A window short enough that the meeting's eleven lines don't fit in it.
+        card = "document.querySelector('#transcript')"
+        open_page(f"#/session/{sid}", "#transcript .line", 1440, 640)
+        tab.js("document.getElementById('audio').pause()")
+        check(tab.js("document.documentElement.scrollHeight <= innerHeight + 1"), f"the page itself doesn't scroll ({tab.js('document.documentElement.scrollHeight')} px in a {tab.js('innerHeight')} px window)")
+        check(tab.js(f"{card}.scrollHeight > {card}.clientHeight + 40 && /auto|scroll/.test(getComputedStyle({card}).overflowY)"), "the conversation scrolls in its own card")
+        seen = "(sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && r.height > 0; }"
+        check(tab.js(f"(() => {{ const seen = {seen}; return ['#title', '#side-tabs', '#tab-panels', '#player'].every(seen) && (!document.querySelector('#notices .notice') || seen('#notices')); }})()"),
+              "the title, the notices, the panel and the player are all in the window")
+        open_page(f"#/session/{sid}?t=95000", "#transcript .line.active", 1440, 640)
+        tab.js("document.getElementById('audio').pause()")
+        time.sleep(0.8)
+        inside = f"(() => {{ const l = document.querySelector('#transcript .line.active').getBoundingClientRect(), c = {card}.getBoundingClientRect(); return l.top >= c.top && l.bottom <= c.bottom; }})()"
+        check(tab.js(inside) and tab.js(f"{card}.scrollTop") > 0 and tab.js("scrollY") == 0, "a link to a moment scrolls the card, not the page, to its line")
+        # Following the playback, then scrolling by hand.
+        click_at(tab, line_point(0))
+        tab.wait("!document.getElementById('audio').paused", what="the audio to play")
+        tab.wait(f"{card}.scrollTop < 5", timeout=5, what="the card to follow the line played")
+        box = tab.js(f"(() => {{ const r = {card}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
+        tab.call("Input.dispatchMouseEvent", type="mouseWheel", x=box["x"], y=box["y"], deltaX=0, deltaY=600)
+        tab.wait("!document.querySelector('#follow').checked", what="the following to stop")
+        tab.wait("!document.querySelector('#now-pill').hidden", what="the way back to the line played")
+        check(True, "scrolling the card by hand while it plays stops the following, and offers the way back")
+        tab.click("#now-pill")
+        tab.wait(f"document.querySelector('#follow').checked && {inside}", what="the line played to be in view again")
+        check(True, "which brings the line played back into view")
+        tab.js("document.getElementById('audio').pause()")
+        # Page Down from the top: a page of the card, or what is left of it; Home: its start.
+        tab.wait(f"(() => {{ const c = {card}, at = c.scrollTop; return new Promise((done) => setTimeout(() => done(c.scrollTop === at), 400)); }})()", what="the card to come to rest")
+        tab.js(f"{card}.scrollTo({{top: 0}})")
+        tab.js("document.activeElement && document.activeElement.blur()")
+        key(tab, "PageDown", "PageDown", 34)
+        tab.wait(f"{card}.scrollTop > 0 && {card}.scrollTop >= Math.min({card}.clientHeight * 0.8, {card}.scrollHeight - {card}.clientHeight) - 2", timeout=5, what="Page Down to scroll the card")
+        key(tab, "Home", "Home", 36)
+        tab.wait(f"{card}.scrollTop === 0", timeout=5, what="Home to take the card to its start")
+        check(tab.js("scrollY") == 0, "Page Down and Home scroll the conversation, not the page")
+        shot("14-fits-the-window")
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

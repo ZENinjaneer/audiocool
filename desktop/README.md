@@ -1297,8 +1297,11 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   recording) is a line each above it, and each can be put away. The title is editable in place;
   "Transcribe" with a model picker (which shows a model's limitations when it is picked) and
   live progress, copying the folder's path and deleting are in the "⋯" menu; export as Markdown,
-  plain text or SRT, with the summary, the speakers and the limitations. At phone width the
-  transcript and the panel's tabs are tabs of their own.
+  plain text or SRT, with the summary, the speakers and the limitations. On a wide window the
+  page fits the window: the title, the notices, the panel and the player stay where they are and
+  the conversation scrolls in its own card (Page Up and Down, Home, End and the up and down
+  arrows scroll it). At phone width the page scrolls, and the transcript and the panel's tabs are
+  tabs of their own.
 - **Import**: audio and video files and phone backups, by drag and drop (several files at once,
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its
