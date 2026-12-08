@@ -726,6 +726,36 @@ button.quote:hover .chip { color: var(--accent-text); }
 .job .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job .err-text { color: var(--err); font-size: 13px; word-break: break-word; }
 .job-head { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 650; background: var(--bg-sunken); }
+/* A meeting's work as one group: its row, then its steps under it while it is open. */
+.job-group { border-bottom: 1px solid var(--border); }
+.job-group:last-child { border-bottom: 0; }
+.job-group > .job { border-bottom: 0; }
+.group-row { cursor: pointer; }
+.group-row:hover { background: var(--bg-hover); }
+.job-group.open > .group-row { padding-bottom: 8px; }
+.group-row .title { display: flex; align-items: center; gap: 4px; }
+.group-row .title a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.disclose { flex: none; width: 22px; height: 22px; margin-left: -4px; display: inline-grid; place-items: center; border: 0; background: none; padding: 0; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.disclose:hover { background: var(--bg-sunken); color: var(--text); }
+.disclose svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transform: rotate(-90deg); transition: transform .15s; }
+.job-group.open .disclose svg { transform: none; }
+/* A closed group's steps in a line, in the order they ran. */
+.steps-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 3px 0 0 22px; font-size: 12.5px; color: var(--muted); }
+.step-chip.ok { color: var(--text-2); }
+.step-chip.run { color: var(--accent-text); font-weight: 600; }
+.step-chip.err { color: var(--err); font-weight: 600; }
+.step-sep { color: var(--border-strong); }
+/* A step: quieter than its group, and set in under it. */
+.job.step { padding-top: 7px; padding-bottom: 7px; font-size: 13.5px; }
+.job.step > div:nth-child(2) { padding-left: 22px; border-left: 2px solid var(--border); margin-left: 6px; }
+.job-group.open > .job.step:last-child { padding-bottom: 12px; }
+.step-name { font-weight: 560; color: var(--text); }
+.step-state { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); font-weight: 560; padding-left: 10px; }
+.step-state svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.step-state .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.step-state.ok { color: var(--ok); }
+.step-state.run { color: var(--accent-text); }
+.step-state.err { color: var(--err); }
 
 /* ---- pair ------------------------------------------------------------------------------- */
 

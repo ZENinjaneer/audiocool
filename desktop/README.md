@@ -1280,8 +1280,9 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   notes, transcripts, titles and text read from photos; hits are highlighted, and clicking one
   opens the session and plays from that moment.
 - **Session**: the transcript is the page, read as a conversation: who is speaking once a turn
-  ("Speaker 1", or the voice's name; click it to name the voice), with their colour down the
-  turn, and the time of each paragraph in the margin. A click on a line or a time plays from
+  ("Speaker 1", or the voice's name; click it to name the voice, and "Hear them" there plays a
+  few seconds of the voice, another moment of it each time, without moving the transcript),
+  with their colour down the turn, and the time of each paragraph in the margin. A click on a line or a time plays from
   it; the line and the word being said are marked and followed during playback (scrolling by
   hand stops following, and "Back to" returns to the playback). Double-click a line, or use its
   pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom of the
@@ -1302,11 +1303,15 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its
   file is in.
-- **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
-  progress, cancel), **Settings** (computer name shown to the phone, your name for the meetings
-  you record, default model, the model for live text, library folder, model status and
-  limitations, the summary model and whether it summarizes a session by itself, and Who is who:
-  keeping a video's picture, the voice library and the people in it).
+- **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (a group for each meeting:
+  its transcription and what followed it, such as reading the screen, telling voices apart and
+  writing the summary, as steps in the order they ran, each with its progress, model and time; a
+  meeting at work, waiting or failed is open on its steps, a finished one is one row that opens
+  with a click; cancel a step, or all of a meeting's waiting and running ones), **Settings**
+  (computer name shown to the phone, your name for the meetings you record, default model, the
+  model for live text, library folder, model status and limitations, the summary model and whether
+  it summarizes a session by itself, and Who is who: keeping a video's picture, the voice library
+  and the people in it).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -1378,9 +1383,10 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   against a server with stand-in models and drawn meetings: the transcript and its speakers,
   playing, the panel's tabs against the server's figures, naming speakers and answering a room's
   question, correcting a line, the notices, the keyboard and a narrow window, telling voices
-  apart, and the summary (written by a stand-in for the summary model's server: waiting, failing,
-  written, its moments and owners, a rename, a change after it). `--shots DIR` saves screenshots.
-  Needs Chrome or Chromium; Chrome is started muted.
+  apart, the summary (written by a stand-in for the summary model's server: waiting, failing,
+  written, its moments and owners, a rename, a change after it), and the Jobs page's group for
+  each meeting. `--shots DIR` saves screenshots. Needs Chrome or Chromium; Chrome is started
+  muted.
 - `tools/meeting_check.py`: records a meeting through the Record page in headless Chrome, sharing
   a tab that shows a drawn video call: the choice and what the page says, a share without sound,
   a meeting recorded with its sound (who is on which channel and when, the picture kept and read,

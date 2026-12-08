@@ -22,7 +22,12 @@ recording didn't hear), and goes through the session's page in headless Chrome a
 11. the summary (tests/test_recap.py's meeting, a stand-in for the summary model's server): the
     tab that offers it, its wait behind other jobs, a failure and trying again, the summary with
     its topics, action items and owners, a moment and a quote played, an owner renamed, a summary
-    left behind by a change, the tab at phone width, its switch in Settings, its job on Jobs.
+    left behind by a change, the tab at phone width, its switch in Settings, its job on Jobs;
+12. the Jobs page, a group for each meeting: the one at work first and open on its steps, the one
+    waiting and its Cancel, a finished one as one row with its steps named in order, opened and
+    closed with a click, and one that finishes while watched staying open;
+13. a voice's sample where it is named: a few seconds of its longest turn, then of another, the
+    playback back where it was afterwards and the transcript and the name field left in place.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -409,7 +414,10 @@ def main() -> int:
         names = sorted(set(lecture["voiceNames"].values()))
         check(sorted(set(tab.js("[...document.querySelectorAll('#transcript .turn .who')].map(e => e.textContent)"))) == names == ["Speaker 1", "Speaker 2"] and lecture["who"]["turns"],
               f"the button has the model tell the voices of a recording without a picture apart: its turns get their speakers ({names})")
-        check(tab.js(side_tabs) == ["Speakers2", "Stats", "Notes", "Details"] and tab.text(tell) == "Tell them apart again", "and the panel has them, with their statistics")
+        # (The speakers show as the job writes them, a moment before it is done: the button comes back then.)
+        tab.wait(f"(document.querySelector({tell!r}) || {{textContent: ''}}).textContent.trim() === 'Tell them apart again'", what="the button to come back")
+        check(tab.js(side_tabs) == ["Speakers2", "Stats", "Notes", "Details"] and tab.text(tell) == "Tell them apart again",
+              f"and the panel has them, with their statistics ({tab.js(side_tabs)}, {tab.text(tell)!r})")
         open_page("#/session/d1b2c3d4e5f6", "#transcript .line")
         check(tab.js(side_tabs) == ["Notes", "Details"], f"a recording whose speakers can't be told apart (the phone's own transcript) has notes and details only ({tab.js(side_tabs)})")
         tab.click('#side-tabs .tab[data-side="details"]')
@@ -568,9 +576,105 @@ def main() -> int:
         while ui("GET", "/settings")["autoRecap"] is not True and time.monotonic() < deadline:
             time.sleep(0.1)
         check(ui("GET", "/settings")["autoRecap"] is True, "and switches it")
-        open_page("#/jobs", ".job .c-model")
-        rows = tab.js("[...document.querySelectorAll('.job:not(.job-head)')].filter(r => r.textContent.includes('Planning the spring release')).map(r => r.querySelector('.c-model').textContent.trim())")
-        check(rows and all(r == "Writing the summary" for r in rows) and "recording 0" not in tab.text(".jobs"), f"the Jobs page calls the summary's jobs what they do ({rows})")
+        open_page("#/jobs", ".job-group")
+        group = f".job-group[data-group=\"{mid}\"]"
+        check(tab.text(f"{group} .badge") == "Done" and tab.text(f"{group} .steps-line") == "Writing the summary ×2",
+              f"the Jobs page has the summary's jobs as the steps of its meeting, done, the failure tried again ({tab.text(group + ' .steps-line')!r})")
+        tab.click(f"{group} .disclose")
+        steps = tab.js(f"[...document.querySelectorAll('{group} .job.step')].map(r => r.querySelector('.step-name').textContent + ' / ' + r.querySelector('.step-state').textContent.trim())")
+        check(steps == ["Writing the summary / Failed", "Writing the summary / Done"] and "recording 0" not in tab.text(".jobs"), f"opened, its steps say what they did, in order ({steps})")
+
+        print("12. The Jobs page: a meeting's work as one group")
+        # Another meeting's job is at work (held by the stand-in that tells voices apart), and one
+        # waits behind it. (No summary is written by itself after them: the stand-in has no more answers.)
+        ui("PUT", "/settings", json={"autoRecap": False})
+        talkers.gate = threading.Event()
+        try:
+            ui("POST", "/sessions/a1b2c3d4e5f6/speakers")
+            deadline = time.monotonic() + 10
+            while not any(j["kind"] == "speakers" and j["status"] == "running" for j in ui("GET", "/sessions/a1b2c3d4e5f6")["jobs"]) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            ui("POST", "/sessions/c1b2c3d4e5f6/transcribe", json={"model": "fake-fast", "recordingIds": None})
+            jobs = ui("GET", "/jobs")["jobs"]
+            open_page("#/jobs", ".job-group")
+            groups = tab.js("[...document.querySelectorAll('.job-group')].map(g => g.dataset.group)")
+            check(sorted(groups) == sorted({j["sessionId"] for j in jobs}) and tab.js("document.querySelectorAll('.jobs > .job:not(.job-head)').length") == 0,
+                  f"a group for each meeting with jobs, and no job outside one ({len(groups)} groups for {len(jobs)} jobs)")
+            busy, waiting = '.job-group[data-group="a1b2c3d4e5f6"]', '.job-group[data-group="c1b2c3d4e5f6"]'
+            check(groups[:2] == ["a1b2c3d4e5f6", "c1b2c3d4e5f6"] and tab.text(f"{busy} .badge").startswith("Running") and tab.text(f"{waiting} .badge") == "Queued",
+                  f"the meeting at work comes first, then the one waiting ({groups[:2]})")
+            check(tab.js(f"document.querySelector('{busy}').classList.contains('open') && !!document.querySelector('{busy} .job.step .step-state.run')")
+                  and tab.js(f"[...document.querySelectorAll('{busy} .job.step .step-name')].pop().textContent") == "Telling voices apart",
+                  "it is open on its steps, the one at work last and marked as running")
+            sync = ui("GET", f"/sessions/{sid}")["jobs"]
+            ran = sorted(sync, key=lambda j: (j["startedAt"] or float("inf"), j["createdAt"]))
+            names = {"transcribe": "Transcribing", "screen": "Reading the screen", "voices": "Matching voices", "speakers": "Telling voices apart", "recap": "Writing the summary"}
+            # (A step done several times in a row is named once, with how many times.)
+            runs = []
+            for j in ran:
+                if runs and runs[-1][0] == (j["kind"], j["recordingId"]):
+                    runs[-1][1] += 1
+                else:
+                    runs.append([(j["kind"], j["recordingId"]), 1])
+            line = tab.text(f'.job-group[data-group="{sid}"] .steps-line')
+            check(tab.js(f"!document.querySelector('.job-group[data-group=\"{sid}\"]').classList.contains('open')") and line == "›".join(names[k] + (f" ×{n}" if n > 1 else "") for (k, _), n in runs),
+                  f"a meeting whose work is done is one row, its steps named in the order they ran ({line!r})")
+            tab.click(f'.job-group[data-group="{sid}"] .disclose')
+            rows = tab.js(f"document.querySelectorAll('.job-group[data-group=\"{sid}\"] .job.step').length")
+            check(rows == len(sync), f"a click opens it on a row for each step ({rows} of {len(sync)})")
+            tab.click(f'.job-group[data-group="{sid}"] .group-row .c-model')
+            check(tab.js(f"!document.querySelector('.job-group[data-group=\"{sid}\"]').classList.contains('open')"), "and a click anywhere on its row but the link closes it")
+            tab.click(f"{waiting} .group-row [data-cancel]")
+            tab.wait(f"!document.querySelector('{waiting} [data-cancel]')", what="the waiting meeting's job to be cancelled")
+            check(not any(j["status"] in ("queued", "running") for j in ui("GET", "/sessions/c1b2c3d4e5f6")["jobs"]), "the waiting meeting's Cancel cancels its waiting steps")
+        finally:
+            talkers.gate.set()
+        assert app.jobs.wait_idle(60), "the held job didn't finish"
+        talkers.gate = None
+        tab.wait(f"(document.querySelector('{busy} .badge') || {{textContent: ''}}).textContent === 'Done'", what="the meeting's work to be done")
+        check(tab.js(f"document.querySelector('{busy}').classList.contains('open')"), "a meeting that finishes while it is watched stays open")
+        shot("12-jobs")
+        open_page("#/jobs", ".job-group", 390, 844, True)
+        check(tab.js("document.documentElement.scrollWidth") == 390, "at phone width the Jobs page is as wide as the window")
+
+        print("13. A voice's sample, where it is named")
+        # The meeting of five voices that each speak twice: the first voice's turns, as the page finds them.
+        open_page("#/session/c1b2c3d4e5f6", "#transcript .line")
+        tab.js("document.getElementById('audio').pause()")
+        five = ui("GET", "/sessions/c1b2c3d4e5f6")
+        lines, said_by = five["session"]["recordings"][0]["transcript"], five["speakers"][five["session"]["recordings"][0]["id"]]
+        voice = int(tab.js("document.querySelector('#transcript .turn .who').dataset.nameVoice"))
+        turns = []
+        for i, v in enumerate(said_by):
+            if v == voice:
+                if turns and turns[-1][2] == i - 1:
+                    turns[-1] = (turns[-1][0], lines[i]["e"], i)
+                else:
+                    turns.append((lines[i]["s"], lines[i]["e"], i))
+        turns = sorted((t for t in turns if t[1] - t[0] >= 1500), key=lambda t: t[0] - t[1])
+        tab.click(f'#transcript .turn .who[data-name-voice="{voice}"]')
+        hear = "#transcript .name-pop [data-sample]"
+        tab.wait(f"!!document.querySelector('{hear}')", what="the sample button in the name field")
+        check(tab.text(hear) == "Hear them" and len(turns) == 2, f"the name field under a name offers a few seconds of the voice ({tab.text(hear)!r}, {len(turns)} turns)")
+        y, before = tab.js("scrollY"), tab.js(now)
+        tab.js(f"document.querySelector('{hear}').click()")
+        tab.wait(f"!document.getElementById('audio').paused && {now} * 1000 >= {turns[0][0] - 150}", what="the sample to play")
+        at = tab.js(now) * 1000
+        check(turns[0][0] - 150 <= at < turns[0][0] + 2000 and tab.text(hear) == "Stop", f"it plays the voice's longest turn ({at / 1000:.1f} s; the turn starts at {turns[0][0] / 1000:.1f} s), and the button stops it")
+        tab.wait("document.getElementById('audio').paused", timeout=12, what="the sample to end")
+        check(abs(tab.js(now) - before) < 0.3 and abs(tab.js("scrollY") - y) < 2 and tab.js(f"!!document.querySelector('{hear}')"),
+              f"when it ends the playback is back where it was ({tab.js(now):.1f} s), and the transcript and the name field haven't moved")
+        check(tab.text(hear) == "Hear another", "the button then offers another moment of the voice")
+        tab.js(f"document.querySelector('{hear}').click()")
+        tab.wait(f"!document.getElementById('audio').paused && {now} * 1000 >= {turns[1][0] - 150}", what="another sample to play")
+        check(turns[1][0] - 150 <= tab.js(now) * 1000 < turns[1][0] + 2000, f"which plays its other turn ({tab.js(now):.1f} s)")
+        tab.js(f"document.querySelector('{hear}').click()")
+        tab.wait("document.getElementById('audio').paused", what="the sample to stop")
+        check(abs(tab.js(now) - before) < 0.3, "and Stop stops it, back where the playback was")
+        key(tab, "Escape", "Escape", 27)
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        tab.click(f'#tab-speakers .voice[data-voice="{voice}"] [data-expand]')
+        check(tab.js(f"!!document.querySelector('#tab-speakers .voice[data-voice=\"{voice}\"] .voice-body [data-sample]')"), "a speaker's row in the Speakers tab has it too")
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

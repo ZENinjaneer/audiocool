@@ -827,6 +827,7 @@
       const box = $('#player', el);
       if (!box || !audio.src) return;
       const pos = audio.currentTime * 1000;
+      if (sample && !audio.paused && pos >= sample.e) { stopSample(); return; } // a voice's sample has been heard
       const total = durationMs() || 1;
       const f = Math.min(1, pos / total);
       const fill = $('.seek-fill', box), thumb = $('.seek-thumb', box), time = $('#time', box), bar = $('#seek', box);
@@ -991,6 +992,60 @@
       } catch (err) { toast(err.message, 'err'); if (b.isConnected) b.disabled = false; }
     }
 
+    // -- a voice's sample: a few seconds of it, to tell who it is when naming it ----------
+    const SAMPLE_MS = 8000; // the longest a sample plays
+    /** Where a voice can be heard in the recording shown, best first: its turns (its lines one
+     * after another), the longest first, each played for at most SAMPLE_MS. */
+    function samplesOf(v) {
+      const voices = (data.speakers && rec() && data.speakers[rec().id]) || [];
+      const lines = segs(), turns = [];
+      lines.forEach((seg, i) => {
+        if (voices[i] !== v) return;
+        const last = turns[turns.length - 1];
+        if (last && last.to === i - 1) { last.to = i; last.e = seg.e; } else turns.push({ to: i, s: seg.s, e: seg.e });
+      });
+      return turns.filter((t) => t.e - t.s >= 1500).sort((a, b) => (b.e - b.s) - (a.e - a.s)).slice(0, 6)
+        .map((t) => ({ s: Math.max(0, t.s - 100), e: Math.min(t.e + 300, t.s + SAMPLE_MS) }));
+    }
+    let sample = null; // the sample being played: { voice, e, back, wasPlaying }
+    const heard = new Map(); // how many samples of each voice have been played: the next is another
+    /** The button that plays a voice's sample, as it stands: none where the voice can't be heard here. */
+    function sampleButton(v) {
+      const n = audio.src ? samplesOf(v).length : 0;
+      if (!n) return '';
+      const on = sample && sample.voice === v;
+      return html`<button class="btn sm" type="button" data-sample="${v}" title="${on ? 'Stop' : 'Play a few seconds of this voice'}">${icon(on ? 'pause' : 'play')}${on ? 'Stop' : !heard.get(v) ? 'Hear them' : n > 1 ? 'Hear another' : 'Hear again'}</button>`;
+    }
+    /** Brings the sample buttons up to date in place (the one clicked keeps its place and its focus). */
+    const redrawSampleButtons = () => $$('[data-sample]', el).forEach((b) => {
+      const now = document.createElement('div');
+      now.innerHTML = out(sampleButton(Number(b.dataset.sample)));
+      if (!now.firstElementChild) { b.remove(); return; }
+      b.innerHTML = now.firstElementChild.innerHTML;
+      b.title = now.firstElementChild.title;
+    });
+    /** Plays a few seconds of a voice (another moment of it each time), and then goes back to
+     * where the playback was. The transcript doesn't follow it, so a name field stays in view. */
+    function playSample(v) {
+      if (sample && sample.voice === v) { stopSample(); return; }
+      stopSample();
+      const all = samplesOf(v);
+      if (!all.length || !audio.src) return;
+      const n = heard.get(v) || 0, at = all[n % all.length];
+      heard.set(v, n + 1);
+      sample = { voice: v, e: at.e, back: audio.currentTime * 1000, wasPlaying: !audio.paused };
+      seekTo(at.s, true);
+      redrawSampleButtons();
+    }
+    function stopSample() {
+      if (!sample) return;
+      const { back, wasPlaying } = sample;
+      sample = null;
+      audio.pause();
+      seekTo(back, wasPlaying);
+      redrawSampleButtons();
+    }
+
     // -- speakers: who is who ----------------------------------------------------------
     const whoOf = (voice) => (data.who && data.who.voices[voice]) || { suggestions: [], evidence: [], speechMs: 0, aloneMs: 0 };
     /** The voices in the order they are numbered, and a colour for each: voices with one name are
@@ -1075,8 +1130,10 @@
     function nameForm(v, inTranscript) {
       const w = whoOf(v);
       const can = data.who.voiceLibrary && w.aloneMs >= data.who.rememberSeconds * 1000;
+      const hear = sampleButton(v);
       return html`<form class="voice-form" data-voice="${v}">
         <input class="input" name="name" list="known-people" value="${w.name || ''}" placeholder="Who is this?" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Name of ${plainName(v)}">
+        ${hear ? html`<div class="row wrap sample-row">${hear}<span class="hint">a few seconds of this voice, to tell who it is</span></div>` : ''}
         ${inTranscript ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
           <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
         ${data.who.voiceLibrary ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
@@ -1125,7 +1182,7 @@
           <div class="confirm-q"><span class="swatch" style="${colour(slots[v])}; display: inline-block; margin-right: 7px"></span>Is ${plainName(v)} ${c.name}?</div>
           <div class="confirm-why">${c.conflict ? html`<span class="badge warn">${icon('alert')}sources disagree</span> ` : ''}${src.words.charAt(0).toUpperCase() + src.words.slice(1)}${c.strong ? '' : ', not sure enough to apply'}.</div>
           <div class="row wrap"><button class="btn sm primary" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}Yes</button>
-            <button class="btn sm" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>
+            <button class="btn sm" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button>${sampleButton(v)}</div>
           <details><summary>Why it asks</summary><div>${c.why}${c.note ? html` <span class="limit">${c.note}</span>` : ''}${momentsHtml(c)}</div></details>
         </div>`;
       });
@@ -1155,7 +1212,7 @@
             ${nobody ? html`<div>These lines were written while no voice was heard: nobody the recording knows. Name the voice if you know who it is.</div>` : ''}
             ${stat ? html`<div class="figures">Spoke ${fmtSpan(stat.speechMs)} in ${plural(stat.turns, 'turn')} · ${nWords(stat.words)}${stat.wordsPerMinute != null ? ` · ${Math.round(stat.wordsPerMinute)} words a minute` : ''}</div>` : ''}
             <div class="row wrap">
-              ${naming === v && !namingAt ? '' : html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>`}
+              ${naming === v && !namingAt ? '' : html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>${sampleButton(v)}`}
               ${also ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
               ${machine ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
             </div></div>` : ''}
@@ -1296,6 +1353,7 @@
       try {
         data = await api(`/sessions/${encodeURIComponent(sid)}${path}`, { method, json });
       } catch (e) { toast(e.message, 'err'); return false; }
+      stopSample();
       naming = null; namingAt = null;
       lastSig = signature(data);
       redraw();
@@ -1304,6 +1362,7 @@
     /** Puts the name field away, wherever it is open. */
     function closeNaming() {
       if (naming == null) return false;
+      stopSample();
       naming = null; namingAt = null;
       $$('.name-pop', el).forEach((p) => p.remove());
       renderSpeakers();
@@ -1386,6 +1445,7 @@
         }
         if ('tellVoices' in b.dataset) { queue(b, '/speakers', 'Telling the voices apart'); return; }
         if ('recap' in b.dataset) { writeRecap(b); return; }
+        if (b.dataset.sample) { playSample(Number(b.dataset.sample)); return; }
         if (b.id === 'read-screen') { queue(b, '/who', 'Reading the screen again'); return; }
         if (b.id === 'drop-screen') {
           if (!confirm("Delete the picture kept of this recording? The names read from it stay; it can't be read again, and the moments shown as evidence go.")) return;
@@ -1419,7 +1479,8 @@
       if (line && !editing && !e.target.closest('.name-pop')) seekTo(Math.max(0, segs()[Number(line.dataset.i)].s - LINE_LEAD_MS), true);
     };
     /** A click anywhere else puts the name field under a name in the transcript away, and so does Escape. */
-    const onOutside = (e) => { if (naming != null && namingAt && !e.target.closest('.name-pop, [data-name-voice]')) closeNaming(); };
+    // (By where the click was when it happened: what was clicked may have been drawn again since.)
+    const onOutside = (e) => { if (naming != null && namingAt && !e.composedPath().some((n) => n instanceof Element && n.matches('.name-pop, [data-name-voice]'))) closeNaming(); };
     const onEscape = (e) => { if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); } };
     // (On the view and the document, which outlive this page: taken off again when the page is left.)
     el.addEventListener('submit', onNamed);
@@ -1592,7 +1653,7 @@
         activeEl = i >= 0 ? box.querySelector(`.line[data-i="${i}"]`) : null;
         if (activeEl) activeEl.classList.add('active');
         activeLine = i;
-        if (follow && activeEl && !editing && (!audio.paused || force)) scrollToActive(false);
+        if (follow && activeEl && !editing && !sample && (!audio.paused || force)) scrollToActive(false); // (a voice's sample isn't followed)
         showPill();
       }
       if (activeEl && !editing) {
@@ -1822,46 +1883,146 @@
   // ---------------------------------------------------------------------------------------
   // Jobs
 
+  /** The jobs, a group for each session: a transcription and what follows it (reading the screen,
+   * telling voices apart, matching them, writing the summary) are steps of one meeting's work. A
+   * group whose work is going on, or failed, is open on its steps; a finished one is one row,
+   * with its steps named in it, and opens with a click. */
   routes.jobs = async (el) => {
     let last = '';
+    let jobs = [];
+    const opened = new Map(); // a group opened or closed by hand: session id -> true or false
+    const watched = new Set(); // groups shown open while at work: they stay open once done, for this visit
+    const isActive = (j) => j.status === 'queued' || j.status === 'running';
+    const failed = (j) => j.status === 'error' && j.error !== 'Cancelled';
+    const took = (j) => (j.startedAt && j.finishedAt ? j.finishedAt - j.startedAt : 0);
+    /** What a step does, and with which model where that says something (the speech model of a
+     * transcription, the one that tells voices apart). */
+    const stepName = (j) => jobDoes(j, 'Transcribing');
+    const stepModel = (j) => (!JOB_KINDS[j.kind] ? j.modelName : j.kind === 'speakers' ? (INFO && INFO.models.find((m) => m.id === j.model)?.name) || '' : '');
+
+    /** The jobs by session, the session at work first, then the one most recently at work (the
+     * order the server lists the jobs in); a session's steps in the order they ran. */
+    function groups() {
+      const by = new Map();
+      for (const j of jobs) {
+        if (!by.has(j.sessionId)) by.set(j.sessionId, []);
+        by.get(j.sessionId).push(j);
+      }
+      return [...by.entries()].map(([sid, steps]) => {
+        steps.sort((a, b) => (a.startedAt || Infinity) - (b.startedAt || Infinity) || a.createdAt - b.createdAt);
+        const running = steps.find((j) => j.status === 'running');
+        // A step that failed and has been done since (a summary tried again) is no longer news.
+        const fails = steps.filter((j) => failed(j) && !steps.some((k) => k.status === 'done' && k.kind === j.kind && k.recordingId === j.recordingId && k.createdAt >= j.createdAt));
+        const state = running ? 'running' : steps.some((j) => j.status === 'queued') ? 'queued' : fails.length ? 'error' : steps.some((j) => j.status === 'done') ? 'done' : 'cancelled';
+        return { sid, steps, running, fails, state, title: steps[0].sessionTitle, first: Math.min(...steps.map((j) => j.createdAt)),
+          busy: steps.filter(isActive).map((j) => j.id), work: steps.reduce((sum, j) => sum + took(j), 0) };
+      });
+    }
+    const isOpen = (g) => {
+      if (opened.has(g.sid)) return opened.get(g.sid);
+      if (g.state !== 'done' && g.state !== 'cancelled') { watched.add(g.sid); return true; }
+      return watched.has(g.sid);
+    };
+
+    const badge = (g) => {
+      if (g.state === 'running') return html`<span class="badge accent run"><span class="dot"></span>Running ${Math.round(g.running.progress * 100)}%</span>`;
+      if (g.state === 'queued') return html`<span class="badge"><span class="dot"></span>Queued</span>`;
+      if (g.state === 'done') return html`<span class="badge ok">${icon('check')}Done</span>`;
+      if (g.state === 'cancelled') return html`<span class="badge">Cancelled</span>`;
+      return html`<span class="badge err">${icon('alert')}Failed</span>`;
+    };
+    /** A step's state, quieter than a group's: a mark and a word. */
+    const state = (j) => {
+      if (j.status === 'running') return html`<span class="step-state run"><span class="dot"></span>${Math.round(j.progress * 100)}%</span>`;
+      if (j.status === 'queued') return html`<span class="step-state">${icon('clock')}Queued</span>`;
+      if (j.status === 'done') return html`<span class="step-state ok">${icon('check')}Done</span>`;
+      if (j.error === 'Cancelled') return html`<span class="step-state">${icon('x')}Cancelled</span>`;
+      return html`<span class="step-state err">${icon('alert')}Failed</span>`;
+    };
+    const where = (j) => (j.recordingCount > 1 && j.recordingNumber > 0 ? html`<span class="muted"> · recording ${j.recordingNumber}</span>` : '');
+
+    /** The steps of a group in one line, in the order they ran; a step done several times in a
+     * row (a recording transcribed again, say) is named once, with how many times. */
+    const stepsLine = (g) => {
+      const runs = [];
+      for (const j of g.steps) {
+        const last = runs[runs.length - 1];
+        if (last && last.kind === (j.kind || 'transcribe') && last.rec === j.recordingId) last.jobs.push(j);
+        else runs.push({ kind: j.kind || 'transcribe', rec: j.recordingId, jobs: [j] });
+      }
+      return html`<div class="steps-line">${runs.map((r, i) => {
+        const j = r.jobs[r.jobs.length - 1];
+        const mark = r.jobs.some((x) => x.status === 'running') ? 'run' : r.jobs.some((x) => g.fails.includes(x)) ? 'err' : j.status === 'done' ? 'ok' : '';
+        return html`${i ? html`<span class="step-sep" aria-hidden="true">›</span>` : ''}<span class="step-chip ${mark}">${stepName(j)}${where(j)}${r.jobs.length > 1 ? html`<span class="muted"> ×${r.jobs.length}</span>` : ''}</span>`;
+      })}</div>`;
+    };
+
+    const stepRow = (j) => html`<div class="job step">
+      <div>${state(j)}</div>
+      <div style="min-width:0">
+        <div class="step-name">${stepName(j)}${where(j)}</div>
+        ${j.status === 'running' ? html`<div class="progress" style="margin-top:6px"><div style="width:${Math.max(2, Math.round(j.progress * 100))}%"></div></div>${j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}` : ''}
+        ${failed(j) ? html`<div class="err-text">${j.error}</div>` : ''}
+        ${j.info ? html`<div class="muted small">${j.info}</div>` : ''}
+      </div>
+      <div class="c-model small">${stepModel(j)}${j.device ? html`<span class="muted">${stepModel(j) ? ' · ' : ''}${j.device === 'cuda' ? 'GPU' : 'CPU'}</span>` : ''}</div>
+      <div class="c-time small muted">${ago(j.createdAt)}${took(j) ? html`<br>took ${fmtDuration(took(j))}` : ''}</div>
+      <div>${isActive(j) ? html`<button class="btn sm" type="button" data-cancel="${j.id}">Cancel</button>` : ''}</div>
+    </div>`;
+
+    function render() {
+      const all = groups();
+      const active = jobs.filter(isActive).length;
+      el.innerHTML = out(html`
+        <div class="page-head"><div><h1>Jobs</h1><div class="sub">${active ? `${plural(active, 'job')} waiting or running` : 'Nothing running'} · a meeting's work in one place · one job at a time, oldest first</div></div></div>
+        ${all.length ? html`<div class="card jobs">
+          <div class="job job-head"><span>Status</span><span>Session</span><span class="c-model">Steps</span><span class="c-time">When</span><span></span></div>
+          ${all.map((g) => {
+            const open = isOpen(g);
+            return html`<div class="job-group ${open ? 'open' : ''}" data-group="${g.sid}">
+              <div class="job group-row" data-toggle="${g.sid}">
+                <div>${badge(g)}</div>
+                <div style="min-width:0">
+                  <div class="title"><button class="disclose" type="button" data-toggle="${g.sid}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Hide' : 'Show'} the steps">${icon('down')}</button>${g.title ? html`<a href="#/session/${encodeURIComponent(g.sid)}">${g.title}</a>` : html`<span class="muted">Deleted session</span>`}</div>
+                  ${open ? '' : stepsLine(g)}
+                </div>
+                <div class="c-model small muted">${plural(g.steps.length, 'step')}</div>
+                <div class="c-time small muted">${ago(g.first)}${g.work && !g.busy.length ? html`<br>took ${fmtDuration(g.work)}` : ''}</div>
+                <div>${g.busy.length ? html`<button class="btn sm" type="button" data-cancel="${g.busy.join(',')}" title="Cancel this meeting's waiting and running steps">Cancel</button>` : ''}</div>
+              </div>
+              ${open ? g.steps.map(stepRow) : ''}
+            </div>`;
+          })}
+        </div>` : html`<div class="card empty"><svg class="big" viewBox="0 0 24 24">${raw(ICONS.wave.replace(/<\/?svg[^>]*>/g, ''))}</svg><h2>No jobs yet</h2><p>Transcriptions you start here or from the phone show up in this list, with what follows them.</p></div>`}`);
+    }
+
     async function load() {
-      const { jobs } = await api('/jobs');
+      ({ jobs } = await api('/jobs'));
       const sig = JSON.stringify(jobs);
       if (sig === last) return;
       last = sig;
-      const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
-      const badge = (j) => {
-        if (j.status === 'running') return html`<span class="badge accent run"><span class="dot"></span>Running ${Math.round(j.progress * 100)}%</span>`;
-        if (j.status === 'queued') return html`<span class="badge"><span class="dot"></span>Queued</span>`;
-        if (j.status === 'done') return html`<span class="badge ok">${icon('check')}Done</span>`;
-        if (j.error === 'Cancelled') return html`<span class="badge">Cancelled</span>`;
-        return html`<span class="badge err">${icon('alert')}Error</span>`;
-      };
-      const took = (j) => (j.startedAt && j.finishedAt ? fmtDuration(j.finishedAt - j.startedAt) : '');
-      el.innerHTML = out(html`
-        <div class="page-head"><div><h1>Jobs</h1><div class="sub">${active ? `${plural(active, 'job')} waiting or running` : 'Nothing running'} · one transcription at a time, oldest first</div></div></div>
-        ${jobs.length ? html`<div class="card jobs">
-          <div class="job job-head"><span>Status</span><span>Session</span><span class="c-model">Model</span><span class="c-time">When</span><span></span></div>
-          ${jobs.map((j) => html`<div class="job">
-            <div>${badge(j)}</div>
-            <div style="min-width:0">
-              <div class="title">${j.sessionTitle ? html`<a href="#/session/${encodeURIComponent(j.sessionId)}">${j.sessionTitle}</a>` : html`<span class="muted">Deleted session</span>`}
-                ${j.recordingCount > 1 && j.recordingNumber > 0 ? html`<span class="muted small"> · recording ${j.recordingNumber}</span>` : ''}</div>
-              ${j.status === 'running' ? html`<div class="progress" style="margin-top:6px"><div style="width:${Math.max(2, Math.round(j.progress * 100))}%"></div></div>${j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}` : ''}
-              ${j.status === 'error' && j.error !== 'Cancelled' ? html`<div class="err-text">${j.error}</div>` : ''}
-              ${j.info ? html`<div class="muted small">${j.info}</div>` : ''}
-            </div>
-            <div class="c-model small">${jobDoes(j, j.modelName)}${j.device ? html`<span class="muted"> · ${j.device === 'cuda' ? 'GPU' : 'CPU'}</span>` : ''}</div>
-            <div class="c-time small muted">${ago(j.createdAt)}${took(j) ? html`<br>took ${took(j)}` : ''}</div>
-            <div>${j.status === 'queued' || j.status === 'running' ? html`<button class="btn sm" data-cancel="${j.id}">Cancel</button>` : ''}</div>
-          </div>`)}
-        </div>` : html`<div class="card empty"><svg class="big" viewBox="0 0 24 24">${raw(ICONS.wave.replace(/<\/?svg[^>]*>/g, ''))}</svg><h2>No jobs yet</h2><p>Transcriptions you start here or from the phone show up in this list.</p></div>`}`);
-      $$('[data-cancel]', el).forEach((b) => b.addEventListener('click', async () => {
-        try { await api(`/jobs/${b.dataset.cancel}`, { method: 'DELETE' }); toast('Cancelled'); load(); } catch (e) { toast(e.message, 'err'); }
-      }));
+      render();
     }
+    // Opening or closing a group, and cancelling (a step, or a group's waiting and running steps).
+    const onClick = async (e) => {
+      const cancel = e.target.closest('[data-cancel]');
+      if (cancel) {
+        cancel.disabled = true;
+        try { for (const id of cancel.dataset.cancel.split(',')) await api(`/jobs/${id}`, { method: 'DELETE' }); toast('Cancelled'); } catch (err) { toast(err.message, 'err'); }
+        last = ''; load();
+        return;
+      }
+      const toggle = e.target.closest('[data-toggle]');
+      if (!toggle || e.target.closest('a')) return;
+      const g = groups().find((x) => x.sid === toggle.dataset.toggle);
+      if (!g) return;
+      opened.set(g.sid, !isOpen(g));
+      render();
+    };
+    el.addEventListener('click', onClick);
     await load();
-    return { cleanup: poll(load, 1200) };
+    const stop = poll(load, 1200);
+    return { cleanup: () => { stop(); el.removeEventListener('click', onClick); } };
   };
 
   // ---------------------------------------------------------------------------------------
