@@ -7,10 +7,12 @@ temporary folder), opens its web UI in headless Chrome with a fake microphone th
 generated stereo WAV (a 440 Hz tone on the left, 1000 Hz on the right, in bursts), and uses the
 page as a person would:
 
-1. a recording with a title, a typed note, a mark, a pause, and another page opened meanwhile;
+1. the page before a recording (the recorder alone) and while one runs (a strip, the words and
+   the notes); a recording with a title, a typed note, a mark, a pause, and another page opened meanwhile;
    then the session it made is looked at: the recording's channels, rate and length, the notes
    and their moments, the live text and the transcript of the job that followed;
-2. a recording during which the server is killed and started again;
+2. the sessions made last, listed under the recorder; a recording during which the server is
+   killed and started again;
 3. the page opened over plain HTTP at this machine's own address, where a browser refuses the
    microphone: it has to say so;
 4. a recording whose tab is closed without stopping.
@@ -256,6 +258,9 @@ def main() -> int:
         check(tab.js("document.querySelector('.nav a.active').dataset.nav") == "record", "Record is the active page in the navigation")
         check(tab.js("[...document.querySelectorAll('.nav a')].map(a => a.dataset.nav).join()") == "record,library,jobs,import,pair,settings", "the Library and the other pages are in the navigation")
         check(tab.js("window.isSecureContext") is True, "localhost is a secure context, so the microphone is allowed")
+        shown = "((sel) => { const e = document.querySelector(sel); return !!e && !!e.offsetParent; })"
+        check(tab.js("document.querySelector('#rec-main').getBoundingClientRect().bottom") < 450 and not tab.js(f"{shown}('.rec-panes')") and not tab.js(f"{shown}('#rec-recent')"),
+              "before a recording the page is the recorder alone: the button on the first screen, no empty panes under it")
         shot("1-ready")
         # The microphone can be opened without recording, and another one picked.
         tab.click("#rec-test")
@@ -278,6 +283,10 @@ def main() -> int:
         granted = tab.text("#rec-granted")
         print(f"       the page says: {granted}")
         check("The browser gave:" in granted and "two channels" in granted, "the page shows what the browser granted")
+        check(tab.text("#rec-main") == "Stop and save" and tab.js("document.querySelectorAll('#recorder button').length") == 2,
+              "while it records the one button says what it does now, Stop and save, with Pause beside it")
+        check(tab.js(f"{shown}('.rec-panes')") and not tab.js(f"{shown}('#rec-title')") and tab.text("#rec-summary") == "Design review",
+              "the words and the notes take the page, and what was set up is a line under the recorder")
         tab.wait("document.querySelectorAll('#rec-lines .line').length > 0", what="live text to appear")
         time.sleep(1.2)
         tab.click("#rec-note")
@@ -379,6 +388,9 @@ def main() -> int:
 
         print("2. A server that is killed and started again while recording")
         tab.js("location.hash = '#/'")
+        tab.wait("!!document.querySelector('#rec-recent .session-card')", what="the sessions made last, under the recorder")
+        check(tab.text("#rec-recent .session-title") == "Design review" and tab.js("document.querySelector('#rec-recent .session-card').getAttribute('href')") == f"#/session/{sid}",
+              "back on the Record page, the session just made is listed under the recorder, a click away")
         tab.click("#rec-main")
         tab.wait("!!document.querySelector('.rec-status .badge.rec')", what="the second recording to start")
         started = time.monotonic()

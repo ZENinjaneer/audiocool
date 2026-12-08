@@ -11,15 +11,20 @@ Same layout as the phone's backup folder, so a backup can be imported or used di
 
 ``audiocool-desktop.json`` (the "sidecar") holds what the desktop owns: transcripts made here
 (per recording, with the model that made them and, from a model that tells speakers apart, who
-spoke each line), title edits made in the web UI, cached audio durations and, for a session made
-from an imported audio or video file, where its audio came from. The phone never writes that
-file, so even if the phone (or a sync tool) overwrites session.json, the desktop's transcripts
-survive and are merged back in.
+spoke each line), title edits made in the web UI, cached audio durations, for a session made
+from an imported audio or video file where its audio came from, and who is who: the names
+given to voices in the web UI and what the machine sources found about them (``names``, see
+naming.py), with the reduced copy of an imported video's picture that one of them reads
+(``screen``, see screen.py) and the speaker turns a model that tells voices apart found for
+another model's transcript (``turns``, see turns.py), and the session's recap, which the summary
+model writes (``recap``, see recap.py). The phone never writes that file, so even if the phone (or a sync
+tool) overwrites session.json, the desktop's transcripts and names survive and are merged back in.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -31,7 +36,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import media
+import numpy as np
+
+from . import media, naming, recap, screen, stats
 from . import sessionfmt as fmt
 from .config import atomic_write_text
 from .sessionfmt import AUDIO_NAME, PHOTO_NAME, BadInput
@@ -64,7 +71,7 @@ def clean_sidecar(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return out
     for key, value in raw.items():
-        if key not in ("transcripts", "audio", "title", "import"):
+        if key not in ("transcripts", "audio", "title", "import", "names", "screen", "turns"):
             out[key] = value
     transcripts = raw.get("transcripts")
     if isinstance(transcripts, dict):
@@ -89,6 +96,18 @@ def clean_sidecar(raw: Any) -> dict:
         out["title"] = title
     if isinstance(raw.get("import"), dict):
         out["import"] = raw["import"]
+    names = naming.clean(raw.get("names"))
+    if names is not None:
+        out["names"] = names
+    if isinstance(raw.get("screen"), dict):
+        kept = {rec_id: info for rec_id, info in raw["screen"].items() if isinstance(info, dict) and info}
+        if kept:
+            out["screen"] = kept
+    if isinstance(raw.get("turns"), dict):
+        kept = {rec_id: heard for rec_id, heard in raw["turns"].items()
+                if isinstance(heard, dict) and isinstance(heard.get("model"), str) and fmt.speaker_turns({"speakers": heard.get("turns")})}
+        if kept:
+            out["turns"] = kept
     return out
 
 
@@ -166,6 +185,8 @@ class Entry:
     key: tuple = ()
     _search: list | None = field(default=None, repr=False)
     _photos: list | None = field(default=None, repr=False)
+    _statistics: dict | None = field(default=None, repr=False)
+    _participants: dict | None = field(default=None, repr=False)
 
     def recording(self, rec_id: str) -> dict | None:
         return fmt.recording(self.session, rec_id)
@@ -192,6 +213,70 @@ class Entry:
             if lines:
                 out[rid] = lines
         return out
+
+    def voice_ids(self) -> list[int]:
+        return [v["id"] for v in fmt.voices(self.session)]
+
+    def phone_names(self) -> dict[int, str]:
+        """The names the phone has for the session's voices (not the desktop's own)."""
+        phone = _phone_voices(self.session.get("voices"), self.sidecar)
+        return {v["id"]: v["name"] for v in fmt.voices({"voices": phone}) if "name" in v}
+
+    def who(self) -> dict[int, dict]:
+        """Each voice's name with where it came from, the evidence and the suggestions (naming.resolve)."""
+        return naming.resolve(self.sidecar, self.voice_ids(), self.phone_names())
+
+    def screen_info(self, rec_id: str) -> dict | None:
+        """What is kept of a recording's picture (screen.py), if its file is here."""
+        info = self.sidecar.get("screen", {}).get(rec_id)
+        if not isinstance(info, dict) or not screen.FILE_NAME.fullmatch(str(info.get("file"))):
+            return None
+        return info if (self.folder / info["file"]).is_file() else None
+
+    def screen_file(self, rec_id: str) -> Path | None:
+        info = self.screen_info(rec_id)
+        return self.folder / info["file"] if info else None
+
+    def screen_read(self, rec_id: str) -> dict | None:
+        """What was read off a recording's picture (screenread.read): the timeline of whose tile
+        was marked as speaking. It outlives the picture's file."""
+        info = self.sidecar.get("screen", {}).get(rec_id)
+        read = info.get("read") if isinstance(info, dict) else None
+        return read if isinstance(read, dict) and isinstance(read.get("tiles"), list) else None
+
+    def audio_turns(self, rec_id: str) -> dict | None:
+        """The speaker turns a model that tells voices apart found in a recording's sound, kept
+        apart from any transcript: ``{"model", "modelName", "turns": [[start, end, voice], ...]}``."""
+        return self.sidecar.get("turns", {}).get(rec_id)
+
+    def participants(self) -> dict:
+        """Who is in this session, for a list of sessions to say: the names in use, how many
+        people its voices are (voices with one name are one), and how many names wait for a
+        person's word (a room whose person isn't known, a name a machine only suggests)."""
+        if self._participants is None:
+            _, found = stats.people(self.session)
+            resolved = self.who()
+            asked = sum(1 for room in naming.rooms(resolved) if room["asked"]) + sum(1 for r in resolved.values() for c in r["suggestions"] if not c.get("room"))
+            self._participants = {"names": [person["name"] for person in found.values() if person["named"]], "count": len(found), "toConfirm": asked}
+        return self._participants
+
+    def statistics(self) -> dict:
+        """Who spoke how much in this session (stats.py): worked out once for the session as it
+        is, from its transcripts and speaker turns, the turns a model heard in the sound and
+        what was read off a meeting's screen."""
+        if self._statistics is None:
+            recs = self.session.get("recordings", [])
+            evidence = naming.section(self.sidecar)["evidence"]
+            screens = {r["id"]: {"tiles": self.screen_read(r["id"])["tiles"], "measured": evidence.get(r["id"], {}).get(naming.SCREEN)}
+                       for r in recs if self.screen_read(r["id"]) is not None}
+            try:
+                self._statistics = stats.session_statistics(
+                    self.session, durations={r["id"]: self.audio_duration_ms(r) for r in recs},
+                    heard={r["id"]: self.audio_turns(r["id"]) for r in recs if self.audio_turns(r["id"])}, screens=screens)
+            except Exception:  # noqa: BLE001 - the figures are an extra: a session is saved and shown without them
+                log.exception("The statistics of session %s could not be worked out", self.id)
+                self._statistics = stats.session_statistics({})
+        return self._statistics
 
     def audio_file(self, rec: dict) -> Path | None:
         """The recording's audio on disk. While a renamed file (.aac -> .m4a) is still on its way,
@@ -245,14 +330,24 @@ class Entry:
 
 
 def merge(base: dict, sidecar: dict) -> dict:
-    """The session as the desktop presents it: desktop transcripts and title edits win.
+    """The session as the desktop presents it: desktop transcripts, title edits and names win.
 
     ``transcriptModel`` (which the app also writes, for its own transcripts) is set to the model
     of the desktop's transcript where there is one, and left as the phone sent it elsewhere.
 
     A desktop transcript that says who spoke brings its speaker turns and voices, in the app's
     own shapes: the turns replace the recording's ``speakers`` and the voices join the session's
-    ``voices``, after the phone's own. A name the phone has for one of them is kept.
+    ``voices``, after the phone's own. Turns that were made from a meeting's screen, not heard
+    by a model, say so: ``"speakersFrom": "screen"`` on the recording.
+
+    Every voice then carries the name it goes by (naming.py): one given in the web UI, else the
+    phone's, else one a machine source is sure of. A machine's name is marked with where it came
+    from, ``{"id": 1000, "name": "Ada Lovelace", "nameSource": "screen"}``, which the app
+    ignores; a name without that mark is one a person gave. A voice that is one of several at
+    one tile of a recorded meeting says whose tile: ``{"id": 1001, "room": "Ada Lovelace"}``.
+
+    A recap the desktop made (recap.py) is the session's ``summary``, in the phone's shape and
+    with the names the voices go by now; the phone's own summary gives way to it.
     """
     s = copy.deepcopy(base)
     title = sidecar.get("title")
@@ -265,18 +360,43 @@ def merge(base: dict, sidecar: dict) -> dict:
         if d is not None:
             rec["transcript"] = copy.deepcopy(d["segments"])
             rec["transcriptModel"] = d["model"]
+            rec.pop("speakersFrom", None)
             if d.get("speakers"):
                 rec["speakers"] = copy.deepcopy(d["speakers"])
+                if isinstance(d.get("speakersFrom"), str):
+                    rec["speakersFrom"] = d["speakersFrom"]  # not a model that heard them: the screen
                 for voice in d.get("voices", []):
                     found.setdefault(voice["id"], copy.deepcopy(voice))
+    # session.json on disk is this merged view, so it may hold the desktop's voices and names
+    # already: what the phone itself has is that without them.
+    phone = _phone_voices(s.get("voices"), sidecar)
+    if isinstance(phone, list):
+        s["voices"] = phone
     if found:
-        # session.json on disk is this merged view, so the desktop's voices may be in it already;
-        # and the phone may know one of them (from a backup, say) and have given it a name.
-        phone = s["voices"] if isinstance(s.get("voices"), list) else []
+        # The phone may know one of the desktop's voices (from a backup, say) and have named it.
+        phone = phone if isinstance(phone, list) else []
         for v in phone:
             if _phone_named(v, found):
                 found[v["id"]]["name"] = v["name"]
         s["voices"] = [v for v in phone if _voice_id(v) not in found] + list(found.values())
+    if isinstance(s.get("voices"), list):
+        known = fmt.voices(s)
+        found_out = naming.resolve(sidecar, [v["id"] for v in known], {v["id"]: v["name"] for v in known if "name" in v})
+        seen: set[int] = set()
+        for v in s["voices"]:
+            voice = _voice_id(v)
+            who = found_out.get(voice) if voice not in seen else None
+            if who is not None and who["name"] and who["source"] != naming.PHONE:
+                v["name"] = who["name"]
+                if naming.is_machine(who["source"]):
+                    v["nameSource"] = who["source"]
+            if who is not None and who["room"]:
+                v["room"] = who["room"]["name"]  # one of several voices at that name's tile
+            seen.add(voice)
+    recap.without(s)  # session.json on disk may hold the recap as it was merged in before
+    summary = recap.summary_for(s, sidecar.get("recap"))
+    if summary is not None:
+        s["summary"] = summary
     return s
 
 
@@ -289,6 +409,152 @@ def _phone_named(voice: Any, desktop: dict[int, dict]) -> bool:
     """True for a voice of the desktop's that carries a name the desktop's own record of it lacks:
     the phone's doing."""
     return _voice_id(voice) in desktop and "name" not in desktop[voice["id"]] and isinstance(voice.get("name"), str) and bool(voice["name"].strip())
+
+
+def _phone_voices(voices: Any, sidecar: dict) -> Any:
+    """A session's ``voices`` as the phone has them: without the names the desktop merged in.
+
+    A name marked as a machine's goes. A voice named in the web UI gets back the name the
+    phone had for it when it was (``phoneName``), or none. Anything that isn't a list of voices
+    is the phone's as it is."""
+    if not isinstance(voices, list):
+        return voices
+    given = naming.section(sidecar)["given"]
+    out = []
+    for v in voices:
+        voice = _voice_id(v)
+        if voice is not None and "room" in v:
+            v = {k: value for k, value in v.items() if k != "room"}  # which tile a voice is at: the desktop's finding
+        if voice is not None and ("nameSource" in v or str(voice) in given):
+            v = {k: value for k, value in v.items() if k not in ("name", "nameSource")}
+            before = naming.clean_name(given.get(str(voice), {}).get("phoneName"))
+            if before:
+                v["name"] = before
+        out.append(v)
+    return out
+
+
+def _apply_names_rule(base: dict, sidecar: dict, from_phone: bool = False) -> bool:
+    """Keeps a voice's name given on the desktop until the phone names the voice itself.
+
+    As with titles: the sidecar remembers what the phone called the voice when the name was
+    given, and if the phone now calls it something else again, that is the newer name and wins.
+    ``from_phone`` says ``base`` is what the phone just sent (not a session.json read back,
+    which may hold the desktop's own names): what the phone calls each voice is then brought up
+    to date. Returns True if the sidecar changed.
+    """
+    names = sidecar.get("names")
+    given = names.get("given") if isinstance(names, dict) else None
+    if not isinstance(given, dict) or not given:
+        return False
+    said: dict[int, str] = {}
+    for v in base.get("voices") if isinstance(base.get("voices"), list) else []:
+        voice = _voice_id(v)
+        if voice is not None and voice not in said and "nameSource" not in v:
+            said[voice] = naming.clean_name(v.get("name"))
+    changed = False
+    for key in list(given):
+        entry = given[key]
+        if not isinstance(entry, dict) or not key.isdigit():
+            continue
+        now, mine, before = said.get(int(key), ""), naming.clean_name(entry.get("name")), naming.clean_name(entry.get("phoneName"))
+        if now and not naming.same_name(now, mine) and not naming.same_name(now, before):
+            del given[key]
+            changed = True
+        elif from_phone and now != before:
+            # The phone has dropped its name for the voice, or has taken up the desktop's.
+            entry.pop("phoneName", None)
+            if now:
+                entry["phoneName"] = now
+            changed = True
+    return changed
+
+
+def turns_key(rec: dict) -> str:
+    """Stands for a recording's speaker turns: what a machine source found about its voices
+    holds for as long as this stays the same."""
+    return hashlib.sha256(json.dumps(fmt.speaker_turns(rec)).encode()).hexdigest()[:16]
+
+
+def _same_voices(old: list, new: list) -> dict[int, int]:
+    """Which voice of a recording's new speaker turns each voice of its old ones is: the one
+    that speaks at least four fifths of what it spoke, if the old one in turn speaks four fifths
+    of what that one speaks. Transcribing a recording again mostly finds the same voices at the
+    same moments, and then each is itself; a voice with no such counterpart (it is gone, or has
+    been split in two, or joined with another) is not in the result."""
+    step = 100  # ms
+    cells = max([-(-end // step) for _, end, _ in list(old) + list(new)] or [0])
+
+    def speech(turns: list) -> dict[int, np.ndarray]:
+        out: dict[int, np.ndarray] = {}
+        for start, end, voice in turns:
+            out.setdefault(voice, np.zeros(cells, bool))[start // step:-(-end // step)] = True
+        return out
+
+    before, after = speech(old), speech(new)
+    same = {}
+    for was, a in before.items():
+        for now, b in after.items():
+            both = int((a & b).sum())
+            if 5 * both >= 4 * int(a.sum()) and 5 * both >= 4 * int(b.sum()):
+                same[was] = now
+    return same
+
+
+def _carry_names(sidecar: dict, old: dict | None, new: dict) -> None:
+    """A recording has a new transcript: the names given to its voices (and the names they were
+    said not to be) go to the voices of the new one that are the same, and are dropped for the
+    voices that are gone."""
+    names = sidecar.get("names")
+    before = {v["id"] for v in (old or {}).get("voices", [])}
+    if not isinstance(names, dict) or not before:
+        return
+    same = _same_voices((old or {}).get("speakers") or [], new.get("speakers") or [])
+    for part in ("given", "rejected"):
+        kept = names.get(part)
+        if not isinstance(kept, dict):
+            continue
+        moved = {str(same[voice]): kept[str(voice)] for voice in sorted(before) if str(voice) in kept and voice in same}
+        for voice in before:
+            kept.pop(str(voice), None)
+        kept.update(moved)
+
+
+def _tidy_names(session: dict, sidecar: dict) -> bool:
+    """Drops what the sidecar's ``names`` say about voices the session no longer has, and what
+    a machine source found about speaker turns that have changed since (each finding says which
+    turns it is about: ``turns``, see ``turns_key``). Returns True if the sidecar changed."""
+    names = sidecar.get("names")
+    if not isinstance(names, dict):
+        return False
+    changed = False
+    voices = {str(v["id"]) for v in fmt.voices(session)}
+    for part in ("given", "rejected"):
+        kept = names.get(part)
+        for key in [k for k in kept if k not in voices] if isinstance(kept, dict) else []:
+            del kept[key]
+            changed = True
+    evidence = names.get("evidence")
+    for rec_id in list(evidence) if isinstance(evidence, dict) else []:
+        rec = fmt.recording(session, rec_id)
+        key = turns_key(rec) if rec is not None and fmt.speaker_turns(rec) else None
+        sources = evidence[rec_id] if isinstance(evidence[rec_id], dict) else {}
+        for source in [source for source, found in sources.items() if not isinstance(found, dict) or found.get("turns") != key]:
+            del sources[source]
+            changed = True
+        if not sources:
+            del evidence[rec_id]
+            changed = True
+    refused = names.get("rejected")
+    for key in [key for key, said in refused.items() if not said] if isinstance(refused, dict) else []:
+        del refused[key]
+        changed = True
+    for part in [part for part in ("given", "rejected", "evidence") if part in names and not names[part]]:
+        del names[part]
+        changed = True
+    if not names:
+        del sidecar["names"]
+    return changed
 
 
 def _apply_title_rule(base_title: str, sidecar: dict) -> bool:
@@ -307,7 +573,9 @@ def _apply_title_rule(base_title: str, sidecar: dict) -> bool:
 
 
 class Library:
-    def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None):
+    def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None, keep_screen: Callable[[], bool] = lambda: True):
+        """``keep_screen`` says whether an imported video's picture is kept, reduced (a setting)."""
+        self.keep_screen = keep_screen
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()  # media files are imported one at a time
         self._entries: dict[str, Entry] = {}
@@ -374,7 +642,9 @@ class Library:
             log.warning("Skipping %s for now: unreadable %s (%s)", folder, SIDECAR, e)
             return None
         try:
-            if _apply_title_rule(base.get("title", ""), sidecar):
+            # (Both rules are applied: "or" would stop at the first that changed something.)
+            changed = [_apply_title_rule(base.get("title", ""), sidecar), _apply_names_rule(base, sidecar)]
+            if any(changed):
                 self._write_sidecar(folder, sidecar)
             return Entry(id=base["id"], folder=folder, session=merge(base, sidecar), sidecar=sidecar, key=_stat_key(folder))
         except Exception as e:  # noqa: BLE001 - one bad folder mustn't take the library down
@@ -423,9 +693,12 @@ class Library:
     def _write(self, folder: Path, base: dict, sidecar: dict, sidecar_changed: bool = True) -> Entry:
         """Saves a session (phone data + sidecar) and regenerates notes.md."""
         effective = merge(base, sidecar)
+        if _tidy_names(effective, sidecar):
+            sidecar_changed, effective = True, merge(base, sidecar)
         entry = Entry(id=base["id"], folder=folder, session=effective, sidecar=sidecar)
         # Render first, so a problem shows up before anything is half-written.
-        md = fmt.session_markdown(effective, include_transcript=True, model_names=entry.model_names(), limitations=entry.limitations())
+        md = fmt.session_markdown(effective, include_transcript=True, model_names=entry.model_names(), limitations=entry.limitations(),
+                                  statistics=entry.statistics())
         folder.mkdir(parents=True, exist_ok=True)
         if sidecar_changed or not (folder / SIDECAR).exists():
             self._write_sidecar(folder, sidecar)
@@ -469,6 +742,7 @@ class Library:
                 folder = self._new_folder(session)
                 sidecar = _sidecar_on_disk(folder)
             _apply_title_rule(session.get("title", ""), sidecar)
+            _apply_names_rule(session, sidecar, from_phone=True)
             entry = self._write(folder, session, sidecar)
             needed = []
             # Recordings, then (an extension of the API) photos attached to notes.
@@ -519,6 +793,8 @@ class Library:
             log.info("New audio for %s/%s is %d ms (transcript was of %d ms); dropping the old transcript",
                      folder.name, rec["id"], duration, old["audioDurationMs"])
             sidecar["transcripts"].pop(rec["id"], None)
+            if isinstance(sidecar.get("turns"), dict):
+                sidecar["turns"].pop(rec["id"], None)  # the speaker turns heard in the old audio
 
     def commit_audio(self, session_id: str, name: str, tmp: Path) -> None:
         """Moves a fully received upload into place (atomically) and tidies up after it."""
@@ -552,9 +828,14 @@ class Library:
         Where a desktop transcript replaced the phone's, the phone's version isn't kept, so the
         recording has no transcript of its own until the phone sends one again. The same goes for
         the speaker turns of a desktop transcript that has them, and its voices leave the session,
-        except one the phone has named: that name is the phone's.
+        except one the phone has named: that name is the phone's. The names the desktop merged
+        into the voices (given in the web UI, or a machine's) leave too, and so does a summary
+        that is the desktop's recap (the phone's own, which it replaced, isn't kept).
         """
         base = copy.deepcopy(entry.session)
+        recap.without(base)
+        if isinstance(base.get("voices"), list):
+            base["voices"] = _phone_voices(base["voices"], entry.sidecar)
         owned = entry.sidecar.get("transcripts", {})
         found: dict[int, dict] = {}
         for rec in base.get("recordings", []):
@@ -564,6 +845,7 @@ class Library:
                 rec.pop("transcriptModel", None)
                 if d.get("speakers"):
                     rec.pop("speakers", None)
+                    rec.pop("speakersFrom", None)
                     found.update((voice["id"], voice) for voice in d.get("voices", []))
         if found and isinstance(base.get("voices"), list):
             base["voices"] = [v for v in base["voices"] if _voice_id(v) not in found or _phone_named(v, found)]
@@ -572,12 +854,16 @@ class Library:
         return base
 
     def set_transcript(self, session_id: str, rec_id: str, segments: list[dict], model: str, model_name: str,
-                       line_voices: list[int] | None = None, **meta: Any) -> None:
+                       line_voices: list[int | None] | None = None, speakers_from: str | None = None, **meta: Any) -> None:
         """Saves a transcript made on the desktop; it replaces the phone's from now on.
 
         ``line_voices``, from a model that tells speakers apart, says who spoke each segment: a
-        number for each one, the same number for the same voice. The transcript then keeps a
-        speaker turn for every line and the voices heard, in the shapes the app uses for them.
+        number for each one, the same number for the same voice (None: nobody that was heard).
+        The transcript then keeps a speaker turn for each such line and the voices heard, in
+        the shapes the app uses for them.
+        ``speakers_from`` says what told the speakers apart when it wasn't the model ("screen").
+        The names given to the voices of the transcript this replaces go to the same voices of
+        this one (``_carry_names``).
         """
         with self._lock:
             entry = self.require(session_id)
@@ -596,17 +882,10 @@ class Library:
                 "edited": False,
                 "segments": fmt.validate_transcript(segments),
             }
-            for key in ("speakers", "voices"):  # only ever made here, from line_voices
+            for key in ("speakers", "voices", "speakersFrom"):  # only ever made here, from line_voices
                 transcript.pop(key, None)
             if line_voices is not None:
-                lines = transcript["segments"]
-                if (not isinstance(line_voices, list) or len(line_voices) != len(lines)
-                        or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in line_voices)):
-                    raise BadInput("line_voices must give a voice number for every transcript line")
-                if lines:
-                    ids = self._new_voice_ids(entry, rec_id, line_voices)
-                    transcript["speakers"] = [[seg["s"], seg["e"], ids[v]] for seg, v in zip(lines, line_voices)]
-                    transcript["voices"] = [{"id": i} for i in ids.values()]
+                self._add_speakers(entry, rec_id, transcript, line_voices, speakers_from)
             # Engines may supply extra model/provenance metadata. Check it before any disk
             # write, and keep reserved ownership fields authoritative over extra metadata.
             try:
@@ -614,8 +893,46 @@ class Library:
             except (TypeError, ValueError) as exc:
                 raise BadInput("transcript metadata must contain finite JSON values") from exc
             sidecar = copy.deepcopy(entry.sidecar)
+            _carry_names(sidecar, sidecar.get("transcripts", {}).get(rec_id), transcript)
             sidecar.setdefault("transcripts", {})[rec_id] = transcript
             self._write(entry.folder, self._base(entry), sidecar)
+
+    def _add_speakers(self, entry: Entry, rec_id: str, transcript: dict, line_voices: list[int | None], source: str | None) -> None:
+        """Gives a transcript record its speaker turns (one for each line that is somebody's)
+        and voices. A line whose voice is None is nobody's: it gets no turn, and no voice is
+        made for it."""
+        lines = transcript["segments"]
+        if (not isinstance(line_voices, list) or len(line_voices) != len(lines)
+                or not all(v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0) for v in line_voices)):
+            raise BadInput("line_voices must give a voice number, or null, for every transcript line")
+        heard = [v for v in line_voices if v is not None]
+        if heard:
+            ids = self._new_voice_ids(entry, rec_id, heard)
+            transcript["speakers"] = [[seg["s"], seg["e"], ids[v]] for seg, v in zip(lines, line_voices) if v is not None]
+            transcript["voices"] = [{"id": i} for i in ids.values()]
+            if source:
+                transcript["speakersFrom"] = source
+
+    def set_speakers(self, session_id: str, rec_id: str, segments: list[dict], line_voices: list[int | None], source: str, created_at: int) -> bool:
+        """Tells apart the speakers of a transcript the desktop made that doesn't (or whose
+        speakers were told apart this way before): its lines become ``segments``, the same words
+        cut where the speaker changes, and ``line_voices`` says who spoke each. ``source`` is
+        what told them apart: "screen", or the model whose turns they are. Nothing happens, and
+        False is returned, if the transcript made at ``created_at`` isn't the one there now, or
+        if the model that wrote it heard its speakers itself."""
+        with self._lock:
+            entry = self.require(session_id)
+            old = entry.desktop_transcript(rec_id)
+            if old is None or old.get("live") or old.get("createdAt") != created_at or (old.get("speakers") and not old.get("speakersFrom")):
+                return False
+            new = {k: copy.deepcopy(v) for k, v in old.items() if k not in ("speakers", "voices", "speakersFrom")}
+            new["segments"] = fmt.validate_transcript(segments)
+            self._add_speakers(entry, rec_id, new, line_voices, source)
+            sidecar = copy.deepcopy(entry.sidecar)
+            _carry_names(sidecar, old, new)
+            sidecar["transcripts"][rec_id] = new
+            self._write(entry.folder, self._base(entry), sidecar)
+            return True
 
     @staticmethod
     def _new_voice_ids(entry: Entry, rec_id: str, line_voices: list[int]) -> dict[int, int]:
@@ -684,6 +1001,191 @@ class Library:
             sidecar["title"] = {"value": title, "phoneTitle": phone_title}
             base = self._base(entry)
             self._write(entry.folder, base, sidecar)
+
+    def set_recap(self, session_id: str, found: dict | None) -> None:
+        """Keeps a session's recap (recap.py; ``None``: forgets it).
+
+        The recap's title becomes the session's while the session has none of its own: while
+        it is called after the file it was imported from, or after its date, and nobody has
+        renamed it. Such a title is kept like one edited here (and marked as the recap's), so
+        it stays until the phone renames the session, and follows the recap until you do."""
+        with self._lock:
+            entry = self.require(session_id)
+            sidecar = copy.deepcopy(entry.sidecar)
+            if found is None:
+                sidecar.pop("recap", None)
+            else:
+                made = recap.summary_for(entry.session, found)
+                if made is None:
+                    raise BadInput("that is not a recap")
+                sidecar["recap"] = copy.deepcopy(found)
+                title = sidecar.get("title")
+                if made.get("title") and isinstance(title, dict) and title.get("from") == "recap":
+                    title["value"] = made["title"]
+                elif made.get("title") and not isinstance(title, dict) and recap.stand_in_title(entry.session.get("title", ""), sidecar):
+                    sidecar["title"] = {"value": made["title"], "phoneTitle": entry.session.get("title", ""), "from": "recap"}
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    # -- who is who (naming.py) --------------------------------------------------------------
+
+    def _names_of(self, session_id: str, voice: int | None = None) -> tuple[Entry, dict, dict]:
+        """A session, a copy of its sidecar to change, and that copy's ``names``."""
+        entry = self.require(session_id)
+        if voice is not None and voice not in entry.voice_ids():
+            raise NotFound(f"no voice {voice} in session {session_id}")
+        sidecar = copy.deepcopy(entry.sidecar)
+        if not isinstance(sidecar.get("names"), dict):
+            sidecar["names"] = {}
+        return entry, sidecar, sidecar["names"]
+
+    def name_voice(self, session_id: str, voice: int, name: str, person: str | None = None, source: str | None = None) -> None:
+        """Gives a voice a name, as a person does in the web UI. ``person`` is who it is in the
+        voice library; ``source`` the machine source of a suggestion that was accepted.
+
+        The name is the desktop's: it is kept in the sidecar with what the phone called the
+        voice at the time, and stays until the phone gives the voice another name itself."""
+        name = naming.clean_name(name)
+        if not name:
+            raise BadInput("the name can't be empty")
+        with self._lock:
+            entry, sidecar, names = self._names_of(session_id, voice)
+            record: dict[str, Any] = {"name": name, "at": fmt.now_ms()}
+            if person:
+                record["person"] = person
+            if source in naming.MACHINES:
+                record["from"] = source
+            phone = entry.phone_names().get(voice)
+            if phone:
+                record["phoneName"] = phone
+            names.setdefault("given", {})[str(voice)] = record
+            # A name given is no longer one the voice was said not to be.
+            refused = names.get("rejected", {}).get(str(voice))
+            if refused:
+                names["rejected"][str(voice)] = [r for r in refused if not naming.same_name(r, name)]
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def clear_voice_name(self, session_id: str, voice: int) -> None:
+        """Takes back the name given to a voice in the web UI. What the phone or a machine
+        source calls it shows again, if they call it anything."""
+        with self._lock:
+            entry, sidecar, names = self._names_of(session_id, voice)
+            if names.get("given", {}).pop(str(voice), None) is not None:
+                self._write(entry.folder, self._base(entry), sidecar)
+
+    def reject_voice_name(self, session_id: str, voice: int, name: str) -> None:
+        """Says a voice is not ``name``: no machine source applies or suggests it for that voice again."""
+        name = naming.clean_name(name)
+        if not name:
+            raise BadInput("the name can't be empty")
+        with self._lock:
+            entry, sidecar, names = self._names_of(session_id, voice)
+            refused = names.setdefault("rejected", {}).setdefault(str(voice), [])
+            if not any(naming.same_name(r, name) for r in refused):
+                refused.append(name)
+            if naming.same_name(names.get("given", {}).get(str(voice), {}).get("name"), name):
+                del names["given"][str(voice)]
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def set_evidence(self, session_id: str, rec_id: str, source: str, found: dict | None, turns: str | None = None) -> None:
+        """Keeps what a machine source found about a recording's voices (``None``: forgets it).
+        ``turns`` stands for the speaker turns it looked at (``turns_key``): if the recording's
+        turns are others by now, the finding is about voices that are gone and isn't kept."""
+        if source not in naming.MACHINES:
+            raise BadInput(f"unknown source {source!r}")
+        with self._lock:
+            entry, sidecar, names = self._names_of(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sources = names.setdefault("evidence", {}).setdefault(rec_id, {})
+            if found is None:
+                sources.pop(source, None)
+            else:
+                sources[source] = {**copy.deepcopy(found), "turns": turns}
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def rename_person(self, person: str, name: str) -> int:
+        """A person of the voice library has a new name: the voices given that person, and
+        what matching found of them, are called it too. Returns how many sessions changed."""
+        return self._each_person_mention(person, lambda record: record.update(name=name), keep_matches=True)
+
+    def forget_person(self, person: str) -> int:
+        """A person of the voice library is gone, with their prints: voices given that person
+        keep the name as a plain one, and what matching found of them is dropped."""
+        return self._each_person_mention(person, lambda record: record.pop("person", None), keep_matches=False)
+
+    def _each_person_mention(self, person: str, change: Callable[[dict], Any], keep_matches: bool) -> int:
+        count = 0
+        for found in self.entries():
+            with self._lock:
+                entry = self.get(found.id)
+                if entry is None:
+                    continue
+                sidecar = copy.deepcopy(entry.sidecar)
+                names = naming.section(sidecar)
+                hit = False
+                for record in names["given"].values():
+                    if record.get("person") == person:
+                        change(record)
+                        hit = True
+                for sources in names["evidence"].values():
+                    for voice in (sources.get(naming.VOICEPRINT, {}).get("voices") or {}).values():
+                        matches = voice.get("matches") if isinstance(voice, dict) else None
+                        for match in [m for m in matches if isinstance(m, dict) and m.get("person") == person] if isinstance(matches, list) else []:
+                            hit = True
+                            if keep_matches:
+                                change(match)
+                            else:
+                                matches.remove(match)
+                if hit:
+                    sidecar["names"] = names
+                    self._write(entry.folder, self._base(entry), sidecar)
+                    count += 1
+        return count
+
+    def set_audio_turns(self, session_id: str, rec_id: str, heard: dict | None) -> None:
+        """Keeps the speaker turns a model that tells voices apart found in a recording's sound
+        (``None``: forgets them). They are kept apart from the transcript, whichever model
+        writes that, and put onto its lines (turns.py)."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            if heard is None:
+                sidecar.get("turns", {}).pop(rec_id, None)
+            else:
+                sidecar.setdefault("turns", {})[rec_id] = copy.deepcopy(heard)
+            if not sidecar.get("turns"):
+                sidecar.pop("turns", None)
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def set_screen_read(self, session_id: str, rec_id: str, read: dict) -> None:
+        """Keeps what was read off a recording's picture (screenread.read)."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            kept = sidecar.setdefault("screen", {}).setdefault(rec_id, {})
+            kept["read"] = copy.deepcopy(read)
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def drop_screen(self, session_id: str, rec_id: str) -> None:
+        """Deletes the copy kept of a recording's picture. What was read from it stays."""
+        with self._lock:
+            entry = self.require(session_id)
+            info = entry.sidecar.get("screen", {}).get(rec_id)
+            if not isinstance(info, dict) or "file" not in info:
+                raise NotFound("no picture of this recording is kept")
+            if screen.FILE_NAME.fullmatch(str(info["file"])):
+                (entry.folder / info["file"]).unlink(missing_ok=True)
+            sidecar = copy.deepcopy(entry.sidecar)
+            sidecar["screen"][rec_id] = {k: v for k, v in info.items() if k == "read"}
+            if not sidecar["screen"][rec_id]:
+                del sidecar["screen"][rec_id]
+            if not sidecar["screen"]:
+                del sidecar["screen"]
+            self._write(entry.folder, self._base(entry), sidecar)
 
     def delete(self, session_id: str) -> None:
         with self._lock:
@@ -924,6 +1426,7 @@ class Library:
                     else:
                         base, status = self._base(entry), "unchanged"
                 _apply_title_rule(base.get("title", ""), sidecar)
+                _apply_names_rule(base, sidecar, from_phone=base is session)
                 for name, tmp, rec, duration in staged:
                     os.replace(tmp, target / name)
                     if rec is not None:
@@ -965,7 +1468,8 @@ class Library:
         no notes, the file's name as the title. It dates from when the media says it was created,
         else from when the file was last modified (``modified_ms`` for an upload, which has no
         date of its own). The sidecar says where the audio came from and how it was stored (see
-        media.py). A file imported before (same SHA-256) gives the session it made then.
+        media.py) and, for a video, what is kept of its picture (``screen``, see screen.py). A
+        file imported before (same SHA-256) gives the session it made then.
         ``move`` lets a temporary ``src`` be moved into the library instead of copied.
         """
         src = Path(src)
@@ -992,6 +1496,8 @@ class Library:
             try:
                 file, how = media.store(src, folder, info, move=move)
                 kept = info if how == media.COPIED else media.probe(folder / file)
+                # Of a video, the picture too, much reduced: who speaks can be read from a meeting's screen.
+                picture = screen.keep(src, folder / screen.name_for(file)) if not info.audio_only and self.keep_screen() else None
                 rec = {"id": secrets.token_hex(6), "file": file, "createdAt": created, "durationMs": kept.duration_ms}
                 session = fmt.validate_session({
                     "version": 1, "id": sid, "title": media.title_of(name), "createdAt": created,
@@ -1008,6 +1514,8 @@ class Library:
                     "source": {"container": info.container, "codec": info.codec, "channels": info.channels, "sampleRate": info.sample_rate},
                     "importedAt": fmt.now_ms(),
                 }
+                if picture is not None:
+                    sidecar["screen"] = {rec["id"]: picture}
                 with self._lock:
                     self._note_new_audio(sidecar, folder, rec, kept.duration_ms)
                     entry = self._write(folder, session, sidecar)

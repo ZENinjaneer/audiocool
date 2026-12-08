@@ -32,6 +32,9 @@ class ModelSpec:
     limitations: tuple[str, ...] = field(default_factory=tuple)
     #: True for a model that can't run on the CPU: a GPU failure then ends the job, with its reason.
     gpu_only: bool = False
+    #: True for a model that tells speakers apart by their voices. Besides transcribing with it,
+    #: its speaker turns can be had by themselves, for another model's transcript.
+    speakers: bool = False
 
 
 def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> ModelSpec:
@@ -46,6 +49,7 @@ def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> Mo
         factory=lambda dev: pandemonium.PandemoniumEngine(python, worker or pandemonium.WORKER),
         limitations=pandemonium.LIMITATIONS,
         gpu_only=True,
+        speakers=True,
     )
 
 
@@ -144,6 +148,11 @@ class Registry:
                 return mid
         return self.order[0]
 
+    @property
+    def speaker_model(self) -> str | None:
+        """The model that tells speakers apart by their voices, if one is set up."""
+        return next((mid for mid in self.order if self.specs[mid].speakers), None)
+
     def models(self) -> list[dict]:
         """The list the phone sees in /api/v1/ping."""
         default = self.default_id
@@ -163,6 +172,7 @@ class Registry:
                 "device": self.device_for(spec),
                 "loaded": loaded is not None and loaded.id == mid and loaded.loaded,
                 "limitations": list(spec.limitations),
+                "speakers": spec.speakers,
             })
         return out
 

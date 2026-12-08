@@ -2,6 +2,13 @@
 
 Says it's loading for a moment, then answers chat completions with "Reply to: <the prompt's start>",
 and keeps each request in requests.jsonl beside its log.
+
+A test can say what the next replies are: each line of replies.jsonl, beside requests.jsonl, is
+one reply, taken in order, ``{"content": <text, or a value sent as JSON>, "finish": "stop"}``
+("length": the reply ran out of tokens). With no line left it answers as above.
+
+It says how fast it "writes", as llama.cpp's server does with every reply: a hundred tokens a
+second, or half a token started as ``fake_llama.py PORT slow`` (a model that isn't all on the GPU).
 """
 
 import json
@@ -14,6 +21,7 @@ PORT = int(sys.argv[1])
 if len(sys.argv) > 2 and sys.argv[2] == "die":
     print("error: out of memory loading the model", flush=True)
     sys.exit(1)
+SPEED = 0.5 if len(sys.argv) > 2 and sys.argv[2] == "slow" else 100.0
 STARTED = time.monotonic()
 LOG = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 
@@ -39,11 +47,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/completion":
+            # The few words the app asks for as the server starts, to see how fast it writes.
+            return self.send(200, {"content": " four, five, six,", "timings": {"predicted_n": body.get("n_predict"), "predicted_per_second": SPEED}})
         if LOG:
             with open(LOG, "a") as f:
-                f.write(json.dumps(body) + "\n")
+                f.write(json.dumps({**body, "authorization": self.headers.get("Authorization")}) + "\n")
         prompt = body["messages"][0]["content"]
-        self.send(200, {"choices": [{"message": {"role": "assistant", "content": f"Reply to: {prompt[:30]}"}}]})
+        content, finish = f"Reply to: {prompt[:30]}", "stop"
+        script = LOG.with_name("replies.jsonl") if LOG else None
+        if script is not None and script.exists():
+            lines = script.read_text().splitlines()
+            if lines:
+                script.write_text("".join(line + "\n" for line in lines[1:]))
+                said = json.loads(lines[0])
+                content, finish = said["content"], said.get("finish", "stop")
+                if not isinstance(content, str):
+                    content = json.dumps(content)
+        self.send(200, {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}],
+                        "timings": {"predicted_n": max(len(content.split()), 4), "predicted_per_second": SPEED}})
 
 
 print("listening", flush=True)

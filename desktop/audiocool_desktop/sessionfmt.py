@@ -355,10 +355,36 @@ def voices(session: dict) -> list[dict]:
     return out
 
 
+#: How a name's source reads where a name a machine gave is pointed out (the session's voices
+#: carry it as ``nameSource``; see naming.py).
+NAME_SOURCES = {"voiceprint": "by voice", "screen": "from the screen", "voiceprint+screen": "by voice and from the screen"}
+
+
+def unconfirmed_names(session: dict) -> list[str]:
+    """The names in use that a machine gave and no person has confirmed, each once with where
+    it came from: "Ada Lovelace (from the screen)"."""
+    out: list[str] = []
+    raw = session.get("voices")
+    for v in raw if isinstance(raw, list) else []:
+        if isinstance(v, dict) and isinstance(v.get("name"), str) and v["name"].strip() and v.get("nameSource") in NAME_SOURCES:
+            said = f"{v['name'].strip()} ({NAME_SOURCES[v['nameSource']]})"
+            if said not in out:
+                out.append(said)
+    return out
+
+
 def voice_names(session: dict) -> dict[int, str]:
     """What each voice is called: its name, or "Speaker 2" until it has one, numbered in the order
-    of the voices' ids, as the app does (Voices.name)."""
-    return {v["id"]: v.get("name") or f"Speaker {i + 1}" for i, v in enumerate(sorted(voices(session), key=lambda v: v["id"]))}
+    of the voices' ids, as the app does (Voices.name). A voice without a name that is one of
+    several at one tile of a recorded meeting (``room``, the name on the tile) says so:
+    "Speaker 2 (Ada Lovelace's tile)"."""
+    raw = session.get("voices")
+    rooms = {v["id"]: " ".join(v["room"].split()) for v in (raw if isinstance(raw, list) else [])
+             if isinstance(v, dict) and _whole(v.get("id"), VOICE_ID_MAX) and isinstance(v.get("room"), str) and v["room"].strip()}
+    out = {}
+    for i, v in enumerate(sorted(voices(session), key=lambda v: v["id"])):
+        out[v["id"]] = v.get("name") or (f"Speaker {i + 1} ({rooms[v['id']]}'s tile)" if v["id"] in rooms else f"Speaker {i + 1}")
+    return out
 
 
 def speaker_turns(rec: dict) -> list[tuple[int, int, int]]:
@@ -369,21 +395,43 @@ def speaker_turns(rec: dict) -> list[tuple[int, int, int]]:
             if isinstance(t, (list, tuple)) and len(t) == 3 and _whole(t[0], MAX_MS) and _whole(t[1], MAX_MS) and _whole(t[2], VOICE_ID_MAX)]
 
 
+def own_turns(rec: dict) -> list[int | None] | None:
+    """For a recording whose speaker turns are its transcript's own, a turn for a line with the
+    line's times and in the lines' order (a transcript the desktop made speaker by speaker, or
+    cut by speaker afterwards): the voice of each line. A line that is nobody's has no turn,
+    and None here. None altogether when the turns are not the lines' (the app's own, which
+    follow the audio), or there are none."""
+    lines = rec.get("transcript") or []
+    turns = speaker_turns(rec)
+    if not turns or len(turns) > len(lines):
+        return None
+    out: list[int | None] = []
+    at = 0
+    for seg in lines:
+        if at < len(turns) and turns[at][0] == seg["s"] and turns[at][1] == seg["e"]:
+            out.append(turns[at][2])
+            at += 1
+        else:
+            out.append(None)
+    return out if at == len(turns) else None
+
+
 def line_voices(rec: dict) -> list[int | None]:
     """The voice that spoke each line of a recording's transcript; None where no turn says.
 
-    A transcript the desktop made speaker by speaker has one turn for every line, in the same
-    order, and that turn's voice is the line's: two people talking at once have lines that
-    overlap in time, so the times alone couldn't tell them apart. Otherwise (the app's own turns,
-    which follow the audio and not the lines) a line goes to the voice that speaks for most of it,
-    the turn stored first winning a tie, as in the app (Voices.voiceAt).
+    A transcript the desktop made speaker by speaker has a turn for each line, in the same
+    order, and that turn's voice is the line's (``own_turns``): two people talking at once have
+    lines that overlap in time, so the times alone couldn't tell them apart. Otherwise (the
+    app's own turns, which follow the audio and not the lines) a line goes to the voice that
+    speaks for most of it, the turn stored first winning a tie, as in the app (Voices.voiceAt).
     """
     lines = rec.get("transcript") or []
     turns = speaker_turns(rec)
     if not turns:
         return [None] * len(lines)
-    if len(turns) == len(lines) and all(t[0] == seg["s"] and t[1] == seg["e"] for t, seg in zip(turns, lines)):
-        return [t[2] for t in turns]
+    own = own_turns(rec)
+    if own is not None:
+        return own
     # By start time, with the latest end so far, so that only the turns around a line are looked at.
     order = sorted(range(len(turns)), key=lambda i: turns[i][0])
     starts = [turns[i][0] for i in order]
@@ -419,8 +467,13 @@ def _transcript_lines(session: dict) -> Iterable[tuple[dict, dict, str | None]]:
     for rec in session.get("recordings", []):
         last = None
         for seg, who in zip(rec.get("transcript") or [], line_speakers(session, rec)):
-            yield rec, seg, who if who != last else None
+            # Two voices with one name are one person, however the name was typed each time.
+            yield rec, seg, who if who is None or last is None or _one_name(who) != _one_name(last) else None
             last = who or last
+
+
+def _one_name(name: str) -> str:
+    return " ".join(name.split()).casefold()
 
 
 def _model_names_used(session: dict, model_names: dict[str, str] | None) -> list[str]:
@@ -443,13 +496,119 @@ def _limitations_used(session: dict, model_names: dict[str, str] | None, limitat
     return out
 
 
+def _span(ms: int) -> str:
+    """A length of time to the nearest second, written like a moment: '05:07', '1:02:05'."""
+    return format_time((int(ms) + 500) // 1000 * 1000)
+
+
+def _statistics_cells(statistics: dict) -> tuple[list[str], list[list[str]]]:
+    """Who spoke how much (``stats.session_statistics``) as the cells of a table: its heading
+    and a row for each person, a room's people under it, then whom the recording didn't hear
+    and what is nobody's. The time on screen is a column only where a screen was read."""
+    on_screen = bool(statistics.get("onScreen"))
+    head = ["Speaker", "Speaking", "Share", "Words", "Share", "Words a minute", "Turns", "Longest turn"] + (["On screen"] if on_screen else [])
+
+    def cells(row: dict, label: str) -> list[str]:
+        heard = row["kind"] != "missed"
+        out = [label, _span(row["speechMs"]) if heard else "–", f"{int(row['share'] * 100 + 0.5)}%" if heard else "–",
+               f"{row['words']:,}" if heard else "–", f"{int(row['wordShare'] * 100 + 0.5)}%" if heard else "–",
+               str(int(row["wordsPerMinute"] + 0.5)) if row.get("wordsPerMinute") is not None else "–",
+               str(row["turns"]) if row.get("turns") is not None else "–",
+               _span(row["longestTurnMs"]) if row.get("longestTurnMs") is not None else "–"]
+        return out + ([_span(row["markedMs"]) if row.get("markedMs") is not None else "–"] if on_screen else [])
+
+    rows = []
+    for row in statistics["rows"]:
+        if row["kind"] == "room":
+            rows.append(cells(row, f"{row['name']}'s tile (a room)"))
+            rows += [cells(person, f"↳ {person['name']}") for person in row["people"]]
+        elif row["kind"] == "missed":
+            rows.append(cells(row, f"{row['name'] or 'A participant whose name could not be read'} (not in the recording)"))
+        elif row["kind"] == "unattributed":
+            shown = row.get("shownAs") or []
+            rows.append(cells(row, "Not attributed" + (f" ({', '.join(shown)} in the transcript)" if shown else "")))
+        else:
+            rows.append(cells(row, row["name"]))
+    return head, rows
+
+
+def _statistics_totals(statistics: dict) -> list[str]:
+    """The session's totals in a line, and under it what the shares are shares of, where people spoke at once."""
+    t = statistics["totals"]
+    out = [f"Length {_span(t['lengthMs'])} · speech {_span(t['speechMs'])} · silence {_span(t['silenceMs'])} · "
+           f"more than one person speaking {_span(t['overlapMs'])}"]
+    if t["overlapMs"]:
+        out.append("Where people speak at once the time counts for each of them, so the shares are of all the speaking.")
+    return out
+
+
+def statistics_markdown(statistics: dict | None) -> list[str]:
+    """Who spoke how much as a Markdown table with the totals under it; nothing for a session
+    whose speakers aren't told apart."""
+    if not statistics or not statistics.get("rows"):
+        return []
+    head, rows = _statistics_cells(statistics)
+    out = ["| " + " | ".join(head) + " |", "|:--|" + "--:|" * (len(head) - 1)]
+    out += ["| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |" for row in rows]
+    return out + [""] + [f"_{line}_" for line in _statistics_totals(statistics)] + [""]
+
+
+def statistics_text(statistics: dict | None) -> list[str]:
+    """Who spoke how much as a table of plain text, its columns lined up, with the totals under it."""
+    if not statistics or not statistics.get("rows"):
+        return []
+    head, rows = _statistics_cells(statistics)
+    widths = [max(len(row[i]) for row in [head] + rows) for i in range(len(head))]
+    out = ["  ".join(cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in [head] + rows]
+    return out + [""] + _statistics_totals(statistics)
+
+
+def summary_lines(session: dict) -> list[str]:
+    """A session's summary for the top of an export: its text, then what it lists, as the
+    app's notes.md lists them. A recap made on the desktop (recap.py) lists the topics, the
+    decisions, the action items and the open questions, each with its time, and under an
+    action item the words of the transcript it rests on. The phone's own summary lists its key
+    points and its action items. Nothing for a session without a summary."""
+    summary = session.get("summary")
+    if not isinstance(summary, dict) or not isinstance(summary.get("text"), str) or not summary["text"].strip():
+        return []
+    out = [summary["text"].strip()]
+
+    def listed(key: str, kind: type) -> list:
+        return [item for item in summary[key] if isinstance(item, kind)] if isinstance(summary.get(key), list) else []
+
+    def timed(key: str, heading: str) -> bool:
+        items = [item for item in listed(key, dict) if isinstance(item.get("text"), str) and item["text"].strip()]
+        if items:
+            out.extend(["", heading] + [f"- [{item['time']}] {item['text']}" if isinstance(item.get("time"), str) else f"- {item['text']}" for item in items])
+        return bool(items)
+
+    if not timed("topics", "Topics:") and listed("keyPoints", str):
+        out += ["", "Key points:"] + [f"- {point}" for point in listed("keyPoints", str)]
+    timed("decisions", "Decisions:")
+    actions = [item for item in listed("actions", dict) if isinstance(item.get("text"), str) and item["text"].strip()]
+    if actions:
+        out += ["", "Action items:"]
+        for item in actions:
+            out.append(f"- [ ] {item['text']}")
+            if isinstance(item.get("quote"), str) and item["quote"].strip() and isinstance(item.get("time"), str):
+                out.append(f"  [{item['time']}] \u201c{item['quote'].strip()}\u201d")
+    elif listed("actionItems", str):
+        out += ["", "Action items:"] + [f"- [ ] {item}" for item in listed("actionItems", str)]
+    timed("questions", "Open questions:")
+    return out
+
+
 def session_markdown(session: dict, include_transcript: bool = True, model_names: dict[str, str] | None = None,
-                     limitations: dict[str, list[str]] | None = None) -> str:
+                     limitations: dict[str, list[str]] | None = None, statistics: dict | None = None) -> str:
     """notes.md, in the same layout the app writes (sessionMarkdown in Format.kt).
 
     ``model_names`` maps recording id -> name of the model that made its transcript; when given,
     a line under the Transcript heading says which model it was. ``limitations`` maps recording
     id -> what to know about that model's transcripts; they are quoted above the first line.
+    ``statistics`` (``stats.session_statistics``) puts who spoke how much at the top, as a
+    table, where the session's speakers are told apart; the app writes none. A session's
+    summary comes before that (``summary_lines``; the app writes its own after the notes).
     """
     out: list[str] = [f"# {session.get('title', '')}"]
     header = format_date(session.get("createdAt", 0))
@@ -458,7 +617,12 @@ def session_markdown(session: dict, include_transcript: bool = True, model_names
         n = len(recs)
         header += f" · {n} recording{'s' if n > 1 else ''} · {format_time(total_duration_ms(session))}"
     out += [header, ""]
-    for note in ordered_notes(session):
+    summary, table, notes = summary_lines(session), statistics_markdown(statistics), ordered_notes(session)
+    if summary:
+        out += ["## Summary", ""] + summary + [""]
+    # Under a summary, what follows gets headings of its own: it would read as part of it otherwise.
+    out += (["## Speakers", ""] if summary and table else []) + table + (["## Notes", ""] if summary and notes else [])
+    for note in notes:
         label = note_label(session, note)
         text = note.get("text", "")
         photo = note.get("photo")
@@ -478,18 +642,26 @@ def session_markdown(session: dict, include_transcript: bool = True, model_names
             out += [f"_Transcribed with {', '.join(names)}._", ""]
         for heading, lines in _limitations_used(session, model_names, limitations):
             out += [f"> **{heading}**"] + [f"> - {line}" for line in lines] + [""]
+        if unconfirmed_names(session):
+            out += [f"_Speaker names not confirmed by a person: {', '.join(unconfirmed_names(session))}._", ""]
         for rec, seg, who in _transcript_lines(session):
             out.append(f"- [{time_label(session, rec['id'], seg['s'])}] {f'**{who}:** ' if who else ''}{seg.get('t', '')}")
     return "\n".join(out) + "\n"
 
 
-def session_text(session: dict, model_names: dict[str, str] | None = None, limitations: dict[str, list[str]] | None = None) -> str:
-    """Plain-text export: header, notes and transcript with [time] labels."""
+def session_text(session: dict, model_names: dict[str, str] | None = None, limitations: dict[str, list[str]] | None = None,
+                 statistics: dict | None = None) -> str:
+    """Plain-text export: header, the summary if there is one (``summary_lines``), who spoke how
+    much (with ``statistics``), notes and transcript with [time] labels."""
     out: list[str] = [session.get("title", ""), format_date(session.get("createdAt", 0))]
     recs = session.get("recordings", [])
     if recs:
         n = len(recs)
         out[-1] += f" · {n} recording{'s' if n > 1 else ''} · {format_time(total_duration_ms(session))}"
+    if summary_lines(session):
+        out += ["", "SUMMARY", ""] + [f"- {line[6:]}" if line.startswith("- [ ] ") else line for line in summary_lines(session)]
+    if statistics_text(statistics):
+        out += ["", "SPEAKERS", ""] + statistics_text(statistics)
     notes = ordered_notes(session)
     if notes:
         out += ["", "NOTES", ""]
@@ -506,6 +678,8 @@ def session_text(session: dict, model_names: dict[str, str] | None = None, limit
             out += [f"(Transcribed with {', '.join(names)})", ""]
         for heading, lines in _limitations_used(session, model_names, limitations):
             out += [f"{heading}:"] + [f"- {line}" for line in lines] + [""]
+        if unconfirmed_names(session):
+            out += [f"(Speaker names not confirmed by a person: {', '.join(unconfirmed_names(session))})", ""]
         for rec, seg, who in _transcript_lines(session):
             out.append(f"[{time_label(session, rec['id'], seg['s'])}] {f'{who}: ' if who else ''}{seg.get('t', '')}")
     return "\n".join(out) + "\n"

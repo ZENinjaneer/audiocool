@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
-from . import DESKTOP_DIR, audio, models_cache
+from . import DESKTOP_DIR, audio, models_cache, naming, people, recap, screenread, turns
+from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure
 from .engines.live import LiveEngine, default_live
-from .jobs import JobQueue
-from .library import Library
+from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES, JobQueue
+from .library import Library, turns_key
+from .sessionfmt import BadInput
 from .streams import StreamManager
-from .summaries import Summaries
+from .summaries import MODEL_ID, MODEL_NAME, Summaries
 
 log = logging.getLogger(__name__)
 
@@ -22,17 +25,24 @@ UNLOAD_AFTER_S = 600
 
 class App:
     def __init__(self, config: Config, registry: Registry, start_worker: bool = True, summaries: Summaries | None = None,
-                 live: LiveEngine | bool | None = True):
+                 live: LiveEngine | bool | None = True, reader: screenread.TextReader | None = None,
+                 embedder: people.Embedder | None = None):
         """``live`` is the engine that gives recordings text while they stream in: True for the
         usual one (the registry's own model: the default one, or the settings' "liveModel"),
-        None for none, or a stand-in."""
+        None for none, or a stand-in. ``reader`` reads the names on a meeting's screen and
+        ``embedder`` makes voiceprints; both load their models when first used, and tests
+        pass stand-ins."""
         self.config = config
         self.registry = registry
+        self.reader = reader or screenread.PaddleReader()
+        self.embedder = embedder or people.SherpaEmbedder()
+        # The voice library is with the settings, not among the sessions (people.py says why).
+        self.people = people.People(config.home / people.FILE)
         # Gemma 4 26B for the phone's summaries, once it's downloaded (see summaries.py).
         self.summaries = summaries or Summaries(DESKTOP_DIR / ".cache" / "summaries")
         if config.default_model and registry.get(config.default_model):
             registry.preferred_default = config.default_model
-        self.library = Library(config.library, probe_duration=audio.probe_duration_ms)
+        self.library = Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen)
         self.jobs = JobQueue(
             config.home / "jobs.db",
             runner=self.run_job,
@@ -68,7 +78,368 @@ class App:
         self.streams.recover()
 
     def run_job(self, job: dict, progress, cancelled) -> dict:
-        """Transcribes one recording and stores the result (called on the worker thread)."""
+        """Does one job, by its kind (called on the worker thread). A job that may have left a
+        session with another transcript, or other speakers, has its recap queued to be written
+        again; that waits until no other job does."""
+        if job.get("kind") == RECAP:
+            return self.write_recap(job, progress, cancelled)
+        outcome = self._run_job(job, progress, cancelled)
+        try:
+            self.queue_recap(job["sessionId"])
+        except Exception:  # noqa: BLE001 - the job itself is done: it doesn't fail for this
+            log.exception("The recap of session %s could not be queued", job["sessionId"])
+        return outcome
+
+    def _run_job(self, job: dict, progress, cancelled) -> dict:
+        if job.get("kind", TRANSCRIBE) == SCREEN:
+            return self.read_screen(job, progress, cancelled)
+        if job.get("kind") == SPEAKERS:
+            return self.find_speakers(job, progress, cancelled)
+        if job.get("kind") == VOICES:
+            return self.match_voices(job, progress, cancelled)
+        return self.transcribe(job, progress, cancelled)
+
+    # -- who is who --------------------------------------------------------------------------
+
+    def _recording(self, job: dict) -> tuple:
+        """The session and recording of a job."""
+        entry = self.library.get(job["sessionId"])
+        if entry is None:
+            raise RuntimeError("The session no longer exists")
+        rec = entry.recording(job["recordingId"])
+        if rec is None:
+            raise RuntimeError("The recording no longer exists")
+        return entry, rec
+
+    def queue_screen(self, session_id: str, again: bool = False) -> list[dict]:
+        """Queues the reading of the screen of every recording of a session that has a picture
+        kept and hasn't been read (``again``: or has). An imported video is read without asking."""
+        entry = self.library.get(session_id)
+        if entry is None:
+            return []
+        return [self.jobs.submit(session_id, rec["id"], SCREEN, kind=SCREEN) for rec in entry.session.get("recordings", [])
+                if entry.screen_file(rec["id"]) is not None and (again or entry.screen_read(rec["id"]) is None)]
+
+    def queue_speakers(self, session_id: str, rec_id: str | None = None, again: bool = False) -> list[dict]:
+        """Queues the model that tells voices apart, for its speaker turns alone, on the
+        recordings of a session it can be run on (``cannot_tell_voices``; with ``rec_id``, on
+        that one only) and whose turns it hasn't found (``again``: or has). Nothing if no such
+        model is set up. Its turns are put onto the transcript the recording has, whichever
+        model wrote the words. A picture is not needed: where there is a meeting's screen it
+        names the voices and this is what tells the people at one tile apart, and where there
+        is none the voices are named by a person or by the voice library."""
+        entry, model = self.library.get(session_id), self.registry.speaker_model
+        if entry is None or model is None:
+            return []
+        return [self.jobs.submit(session_id, rec["id"], model, kind=SPEAKERS) for rec in entry.session.get("recordings", [])
+                if (rec_id is None or rec["id"] == rec_id) and self.cannot_tell_voices(entry, rec) is None
+                and (again or entry.audio_turns(rec["id"]) is None)]
+
+    def cannot_tell_voices(self, entry, rec: dict) -> str | None:
+        """Why the model that tells voices apart can't be run on a recording for its speaker
+        turns; None if it can. It takes the recording's audio and a transcript made on the
+        desktop by a model that doesn't tell speakers apart, for the turns to be put onto."""
+        if self.registry.speaker_model is None:
+            return "No model that tells voices apart is set up."
+        streams = entry.sidecar.get("streams")
+        stream = streams.get(rec["id"]) if isinstance(streams, dict) else None
+        if isinstance(stream, dict) and stream.get("state") == "live":
+            return "This recording is still being made."
+        if entry.audio_file(rec) is None:
+            return "This recording's audio isn't here yet."
+        owned = entry.desktop_transcript(rec["id"])
+        if owned is None:
+            return "This recording has no transcript made on this computer yet."
+        if owned.get("live"):
+            return "This recording's transcript is still its live text: the whole recording is transcribed first."
+        if not owned.get("segments"):
+            return "This recording's transcript has no words."
+        if self._heard_by_its_model(entry, rec["id"]):
+            return f"{owned.get('modelName') or owned['model']} told the speakers apart itself when it wrote this transcript."
+        return None
+
+    def tell_voices(self, entry) -> dict:
+        """For the session page, so that it can offer it: whether the model that tells voices
+        apart can be run on this session for its speaker turns (``possible``: on at least one
+        recording), whether it has been (``done``: on every recording it can be run on), and
+        whether that happens by itself after a transcription (``automatic``, the setting). The
+        same for each recording, with why not where it can't be."""
+        recs = {}
+        for rec in entry.session.get("recordings", []):
+            why = self.cannot_tell_voices(entry, rec)
+            recs[rec["id"]] = {"possible": why is None, "done": entry.audio_turns(rec["id"]) is not None, "why": why}
+        can = [found for found in recs.values() if found["possible"]]
+        return {"possible": bool(can), "done": bool(can) and all(found["done"] for found in can),
+                "automatic": self.config.auto_tell_voices, "recordings": recs}
+
+    @staticmethod
+    def _heard_by_its_model(entry, rec_id: str) -> bool:
+        """Whether a recording's transcript is by a model that told its speakers apart itself."""
+        owned = entry.desktop_transcript(rec_id)
+        return bool(owned and owned.get("speakers") and not owned.get("speakersFrom"))
+
+    def find_speakers(self, job: dict, progress, cancelled) -> dict:
+        """Runs the model that tells voices apart on a recording for its speaker turns alone:
+        the words it wrote are left aside, and the transcript there is, by whichever model,
+        gets the turns put onto its lines (turns.py)."""
+        entry, rec = self._recording(job)
+        path = entry.audio_file(rec)
+        if path is None:
+            raise RuntimeError(f"{rec['file']} hasn't been uploaded yet")
+        spec = self.registry.get(job["model"])
+        if spec is None or not spec.speakers:
+            raise RuntimeError(f"{job['model']} is not a model that tells speakers apart")
+        self.summaries.release()  # as for a transcription: the GPU is needed
+        result = self.registry.engine(spec.id).transcribe_file(path, progress, cancelled)
+        self.registry.touch()
+        if result.line_voices is None or not result.segments:
+            self.library.set_audio_turns(entry.id, rec["id"], None)
+            return {"device": result.device, "info": "No speech was found, so no speakers."}
+        heard = turns.from_lines(result.segments, result.line_voices)
+        self.library.set_audio_turns(entry.id, rec["id"], {
+            "model": spec.id, "modelName": spec.name, "at": fmt.now_ms(), "audioDurationMs": result.duration_ms,
+            "voices": len(set(result.line_voices)), "turns": heard})
+        said = self.apply_speakers(entry.id, rec["id"])
+        self.queue_voices(entry.id, rec["id"])
+        return {"device": result.device, "info": f"{len(set(result.line_voices))} voices heard. {said}".strip()}
+
+    def name_voices(self, session_id: str, rec_id: str, voices: bool = True) -> list[dict]:
+        """A recording's transcript is new, or its speaker turns are: finds out who is who in
+        it, by every way there is. The speaker turns heard in its sound and what was read off
+        its screen are put to it at once, where they are there; where they aren't and could
+        be, finding them is queued. So a recording that has just been transcribed by a model
+        that doesn't tell speakers apart, and has no speaker turns but what a screen gave it,
+        has the model that does run on it by itself, picture or not (unless that is switched
+        off in Settings). Matching against the voice library is queued if that is on and has
+        anybody in it. Returns the jobs queued."""
+        if self.library.get(session_id) is None:
+            return []
+        self.apply_speakers(session_id, rec_id)
+        entry = self.library.get(session_id)  # as it is now: its speakers may just have been made
+        rec = entry.recording(rec_id) if entry else None
+        if rec is None:
+            return []
+        jobs = []
+        if entry.screen_read(rec_id) is None and entry.screen_file(rec_id) is not None:
+            jobs.append(self.jobs.submit(session_id, rec_id, SCREEN, kind=SCREEN))
+        owned = entry.desktop_transcript(rec_id)
+        if self.config.auto_tell_voices and (not fmt.speaker_turns(rec) or (owned or {}).get("speakersFrom") == naming.SCREEN):
+            jobs += self.queue_speakers(session_id, rec_id)
+        if voices:
+            jobs += self.queue_voices(session_id, rec_id)
+        return jobs
+
+    def queue_voices(self, session_id: str, rec_id: str) -> list[dict]:
+        """Queues matching a recording's voices against the voice library, if the recording has
+        speaker turns and its audio, and the library is on and has anybody in it."""
+        entry = self.library.get(session_id)
+        rec = entry.recording(rec_id) if entry else None
+        if (rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not self.config.voice_library
+                or not self.people.has_prints(self.embedder)):
+            return []
+        return [self.jobs.submit(session_id, rec_id, VOICES, kind=VOICES)]
+
+    def read_screen(self, job: dict, progress, cancelled) -> dict:
+        """Reads the picture kept of a recording (screenread.py), keeps the timeline of whose
+        tile was marked as speaking, and sets it against the recording's transcript."""
+        entry, rec = self._recording(job)
+        path = entry.screen_file(rec["id"])
+        if path is None:
+            raise RuntimeError("No picture of this recording is kept")
+        found = screenread.read(path, entry.screen_info(rec["id"]), self.reader, progress=progress, cancelled=cancelled)
+        self.library.set_screen_read(entry.id, rec["id"], found)
+        if found["detector"] is None:
+            return {"device": "cpu", "info": "No meeting was found on the screen: it shows no layout this can read."}
+        had_turns = bool(fmt.speaker_turns(rec))
+        said = self.apply_speakers(entry.id, rec["id"])
+        if not had_turns:
+            self.queue_voices(entry.id, rec["id"])  # the screen has just told its speakers apart
+        named = sum(1 for tile in found["tiles"] if tile["name"])
+        return {"device": "cpu", "info": f"{len(found['tiles'])} tiles on the screen, {named} with a name read. {said}".strip()}
+
+    def _made_speakers(self, entry, rec_id: str, segments: list[dict]) -> tuple[list[dict], list[int | None], str] | None:
+        """A transcript's lines cut by speaker, who spoke each (numbered in the order first
+        heard; None for a line nobody was heard saying, which is not a speaker) and what told
+        them apart, for a transcript by a model that doesn't: the model that tells voices
+        apart, if it has been run on the recording for its turns, or else the marks on the
+        recording's screen, if that was read and showed any."""
+        heard, read = entry.audio_turns(rec_id), entry.screen_read(rec_id)
+        made, source = None, None
+        if heard is not None and segments:
+            made, source = turns.by_voice(heard["turns"], segments), heard["model"]
+        if made is None and read is not None and segments:
+            made, source = screenread.speakers(read["tiles"], segments), naming.SCREEN
+        if made is None:
+            return None
+        lines, who = made
+        numbers: dict[int, int] = {}
+        return lines, [None if voice < 0 else numbers.setdefault(voice, len(numbers)) for voice in who], source
+
+    def apply_speakers(self, session_id: str, rec_id: str) -> str:
+        """Puts what is known of a recording's speakers to its transcript, and says what came
+        of it.
+
+        A transcript of the desktop's by a model that doesn't tell speakers apart gets its
+        speakers made: from the turns of the model that does, if it was run for them (the voices
+        are then the voices it heard), or else from the screen (the voices are then the tiles,
+        and the people of a room are one). A line nobody was heard saying, or said while no
+        tile was marked, gets no speaker. Speaker turns the transcript's own model heard, or
+        the phone found, are left as they are. Whichever turns there are, they are then
+        measured against the screen's marks, if it was read: the evidence the resolver names
+        the voices by, and by which it knows a tile with several voices for a room.
+        """
+        entry = self.library.get(session_id)
+        rec = entry.recording(rec_id) if entry else None
+        if rec is None:
+            return ""
+        owned = entry.desktop_transcript(rec_id)
+        said = ""
+        if owned is not None and not owned.get("live") and (not owned.get("speakers") or owned.get("speakersFrom")):
+            made = self._made_speakers(entry, rec_id, owned["segments"])
+            if (made is not None and any(voice is not None for voice in made[1])
+                    and self.library.set_speakers(session_id, rec_id, made[0], made[1], made[2], owned["createdAt"])):
+                said = ("The transcript's speakers were told apart by the screen." if made[2] == naming.SCREEN
+                        else f"The transcript's lines were given to the voices {self.registry.name_of(made[2])} heard.")
+                entry = self.library.require(session_id)
+                rec = entry.recording(rec_id)
+        read, heard = entry.screen_read(rec_id), fmt.speaker_turns(rec)
+        if read is None or not read.get("tiles") or not heard:
+            return said
+        # The lines that are nobody's are speech all the same: no silence, and no voice's own time.
+        own = fmt.own_turns(rec)
+        nobody = [(seg["s"], seg["e"]) for seg, voice in zip(rec.get("transcript") or [], own) if voice is None] if own is not None else []
+        found = {**{k: read.get(k) for k in ("at", "detector", "reader", "frames", "readFrames")}, **screenread.measure(read["tiles"], heard, nobody)}
+        self.library.set_evidence(session_id, rec_id, naming.SCREEN, found, turns=turns_key(rec))
+        return f"{said} {len(naming.screen_claims(found))} of {len(found['voices'])} voices point at a name.".strip()
+
+    def match_voices(self, job: dict, progress, cancelled) -> dict:
+        """Matches a recording's voices against the voice library (people.py) and keeps what it
+        found as evidence for the resolver. The prints of the voices are not kept."""
+        entry, rec = self._recording(job)
+        turns = fmt.speaker_turns(rec)
+        if not turns:
+            raise RuntimeError("This recording has no speaker turns to match")
+        if not self.config.voice_library:
+            raise RuntimeError("The voice library is switched off (Settings)")
+        path = entry.audio_file(rec)
+        if path is None:
+            raise RuntimeError(f"{rec['file']} hasn't been uploaded yet")
+        progress(0.0, "Reading the audio")
+        samples = audio.decode(path)
+        found = people.matches(samples, turns, self.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled)
+        self.library.set_evidence(entry.id, rec["id"], naming.VOICEPRINT, found, turns=turns_key(rec))
+        claims = naming.voiceprint_claims(found)
+        strong = sum(1 for found_for in claims.values() for claim in found_for if claim["strong"])
+        return {"device": "cpu", "info": f"{strong} of {len(found['voices'])} voices matched a remembered person"
+                                         + (f", {len(claims) - strong} more as a suggestion." if len(claims) > strong else ".")}
+
+    def remember_voice(self, session_id: str, voice: int, name: str) -> dict:
+        """Adds a voice of a session to the voice library under ``name``: its print from the
+        recording it speaks most in. An explicit act, on a name a person gave. Returns the person."""
+        if not self.config.voice_library:
+            raise BadInput("the voice library is switched off (Settings)")
+        entry = self.library.require(session_id)
+        best = None
+        for rec in entry.session.get("recordings", []):
+            turns = fmt.speaker_turns(rec)
+            mine = sum(e - s for s, e in people.own_speech(turns, voice))
+            if mine and entry.audio_file(rec) is not None and (best is None or mine > best[0]):
+                best = (mine, rec, turns)
+        if best is None:
+            raise BadInput("this voice has no speech with its audio here")
+        _, rec, turns = best
+        vector, seconds = people.voice_print(audio.decode(entry.audio_file(rec)), turns, voice, self.embedder)
+        if vector is None:
+            raise BadInput(f"this voice has {seconds:.0f} s of speech to itself; remembering a voice takes at least {people.MIN_SECONDS:.0f} s")
+        return self.people.remember(name, vector, seconds, self.embedder, session=entry.id, recording=rec["id"], voice=voice,
+                                    title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0))
+
+    # -- the recap (recap.py) ----------------------------------------------------------------
+
+    def cannot_recap(self, entry) -> str | None:
+        """Why a session's recap can't be written; None if it can."""
+        if not self.summaries.ready:
+            return f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries for the phone)."
+        if recap.too_little(entry.session, recap.unfinished(entry.sidecar)):
+            return "This session has too little transcript to summarize."
+        return None
+
+    def queue_recap(self, session_id: str, again: bool = False) -> list[dict]:
+        """Queues the writing of a session's recap: if it can be written and, unless ``again``
+        (somebody asked), if that happens by itself (a setting) and the session has none, or
+        one made from another transcript or other speakers. The job waits for every other
+        job, so it reads what the transcriptions and the telling apart of voices leave."""
+        entry = self.library.get(session_id)
+        if entry is None or self.cannot_recap(entry) is not None:
+            return []
+        kept = recap.clean(entry.sidecar.get("recap"))
+        if not again and (not self.config.auto_recap or (kept is not None and kept["basis"] == recap.basis(entry.session, recap.unfinished(entry.sidecar)))):
+            return []
+        return [self.jobs.submit(session_id, "", MODEL_ID, kind=RECAP)]
+
+    def write_recap(self, job: dict, progress, cancelled) -> dict:
+        """Has the summary model read a session's transcript and keeps the recap it writes,
+        checked against the transcript (recap.py)."""
+        entry = self.library.get(job["sessionId"])
+        if entry is None:
+            raise RuntimeError("The session no longer exists")
+        why = self.cannot_recap(entry)
+        if why is not None:
+            raise RuntimeError(why)
+        skip = recap.unfinished(entry.sidecar)
+
+        def stop() -> bool:
+            # A recording that starts meanwhile has the machine for its live text (the queue
+            # starts no job while one streams in): this stops between two replies and is queued again.
+            return cancelled() or self.streams.busy
+
+        try:
+            if stop():
+                raise recap.Cancelled()
+            # The summary model and a speech model together nearly fill a 24 GB GPU: this one has it now.
+            self.registry.unload()
+            # The model is loaded before anything is asked of it, and refused if it then writes too
+            # slowly to be of use (it isn't all on the GPU): reading a meeting with it would take
+            # hours and look as if nothing were happening.
+            progress(0.0, f"Loading {MODEL_NAME}")
+            self.summaries.start(fast=True)
+            started = time.monotonic()
+            found = recap.make(entry.session, self.summaries.reply_json, skip, progress, stop)
+        except recap.Cancelled:
+            if cancelled() or not self.streams.busy:
+                raise
+            self.summaries.release()
+            self.jobs.submit(entry.id, "", MODEL_ID, kind=RECAP)
+            return {"info": "Put off while a recording is being made: it is queued again."}
+        self.library.set_recap(entry.id, recap.stored(found, entry.session, skip, time.monotonic() - started))
+        actions = found["actions"]
+        possible = sum(1 for item in actions if item["status"] != recap.CHECKED)
+        return {"info": f"{len(found['topics'])} topics, {len(found['decisions'])} decisions, {len(actions) - possible} action items"
+                        + (f" and {possible} possible ones" if possible else "") + f", {len(found['questions'])} open questions."}
+
+    def recap_info(self, entry, jobs: list[dict]) -> dict:
+        """A session's recap for its page (``recap.shown``), with what the page needs to offer
+        one: whether the summary model is set up (``available``), whether a recap can be
+        written and why not, whether that happens by itself, the job that is writing one,
+        what went wrong the last time, and whether the transcript or its speakers have changed
+        since this one was made (``stale``)."""
+        mine = [job for job in jobs if job.get("kind") == RECAP]
+        kept = recap.clean(entry.sidecar.get("recap"))
+        why = self.cannot_recap(entry)
+        last = mine[-1] if mine else None
+        blank = {"title": None, "text": None, "model": None, "at": None, "seconds": None, "parts": None, "stretches": None,
+                 "topics": [], "decisions": [], "actions": [], "questions": []}
+        return {"available": self.summaries.ready, "possible": why is None, "why": why, "automatic": self.config.auto_recap,
+                "job": next((job for job in reversed(mine) if job["status"] in ("queued", "running")), None),
+                "error": last["error"] if last and last["status"] == "error" and last["error"] != "Cancelled" else None,
+                "stale": kept is not None and kept["basis"] != recap.basis(entry.session, recap.unfinished(entry.sidecar)),
+                "modelName": MODEL_NAME if kept is not None else None,
+                **(recap.shown(entry.session, kept) if kept is not None else blank)}
+
+    # -- transcription -----------------------------------------------------------------------
+
+    def transcribe(self, job: dict, progress, cancelled) -> dict:
+        """Transcribes one recording and stores the result."""
         entry = self.library.get(job["sessionId"])
         if entry is None:
             raise RuntimeError("The session no longer exists")
@@ -124,13 +495,21 @@ class App:
                 extra["limitations"] = list(spec.limitations)
             if result.engine_info:
                 extra["engineInfo"] = result.engine_info
+            # A model that doesn't tell speakers apart leaves that to the model that does, if it
+            # was run on this recording for its turns, or to the screen, where a meeting's was
+            # recorded and read: the lines are cut where the speaker changes.
+            segments, line_voices, speakers_from = result.segments, result.line_voices, None
+            made = self._made_speakers(entry, rec["id"], segments) if line_voices is None else None
+            if made is not None:
+                segments, line_voices, speakers_from = made
             self.library.set_transcript(
                 entry.id,
                 rec["id"],
-                result.segments,
+                segments,
                 model=spec.id,
                 model_name=spec.name,
-                line_voices=result.line_voices,
+                line_voices=line_voices,
+                speakers_from=speakers_from,
                 **extra,
                 audioFile=path.name,
                 audioDurationMs=result.duration_ms,
@@ -140,6 +519,8 @@ class App:
                 chunks=result.chunks,
                 quality=result.quality,
             )
+            # Now find out who is who in it, where there is a way to.
+            self.name_voices(entry.id, rec["id"])
         warnings = [w["message"] for w in result.quality.get("warnings", []) if w.get("message")]
         if not result.segments:
             warnings.insert(0, "No speech was found" + (", so the transcript this recording already had was kept." if kept else "."))

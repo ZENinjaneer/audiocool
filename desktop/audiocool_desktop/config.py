@@ -159,6 +159,32 @@ class Config:
         value = self._data.get("liveModel")
         return value if isinstance(value, str) and value else None
 
+    @property
+    def keep_screen(self) -> bool:
+        """Whether an imported video's picture is kept, reduced, so that who is speaking can be
+        read from a meeting's screen ("keepScreen" in config.json; on unless set to false)."""
+        return self._data.get("keepScreen") is not False
+
+    @property
+    def auto_tell_voices(self) -> bool:
+        """Whether the model that tells voices apart, when one is set up, is run by itself for
+        its speaker turns on a recording that has just been transcribed and has none
+        ("autoTellVoices" in config.json; on unless set to false)."""
+        return self._data.get("autoTellVoices") is not False
+
+    @property
+    def auto_recap(self) -> bool:
+        """Whether a session's recap is written by itself once its recordings are transcribed
+        and their speakers told apart, when the summary model is set up ("autoRecap" in
+        config.json; on unless set to false)."""
+        return self._data.get("autoRecap") is not False
+
+    @property
+    def voice_library(self) -> bool:
+        """Whether voices can be remembered and recordings are matched against the voice library
+        ("voiceLibrary" in config.json; on unless set to false)."""
+        return self._data.get("voiceLibrary") is not False
+
     def update(self, **values: Any) -> None:
         """Saves new values; ``library`` also clears a command-line override."""
         with self._lock:

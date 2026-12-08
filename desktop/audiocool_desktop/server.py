@@ -41,9 +41,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from . import APP_ID, API_VERSION, __version__
-from . import media, models_cache, netinfo
+from . import media, models_cache, naming, netinfo, people, screenread
 from . import sessionfmt as fmt
 from .app import App
+from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES
 from .library import PHONE_MODEL, PHOTO_NAME, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
@@ -179,11 +180,13 @@ def api_session(entry: Entry) -> dict:
 
 def latest_jobs(jobs: list[dict]) -> list[dict]:
     """What the phone needs to know about each recording (jobs are oldest first): its queued or
-    running jobs if it has any, otherwise its newest job.
+    running jobs if it has any, otherwise its newest job. Transcriptions only: the jobs that
+    work out who is who are the desktop's own business.
 
     An old failure that a later job fixed would otherwise look like the current state, and a
     cancelled newer job mustn't hide an older one that is still running.
     """
+    jobs = [j for j in jobs if j.get("kind", TRANSCRIBE) == TRANSCRIBE]
     active = {j["recordingId"] for j in jobs if j["status"] in ("queued", "running")}
     newest: dict[str, dict] = {}
     for job in jobs:
@@ -193,6 +196,9 @@ def latest_jobs(jobs: list[dict]) -> list[dict]:
         if (j["status"] in ("queued", "running") if j["recordingId"] in active else newest[j["recordingId"]] is j)
     ]
 
+
+#: What the jobs that aren't transcriptions are called where a model's name would stand.
+JOB_NAMES = {SCREEN: "Reading the screen", VOICES: "Matching voices", SPEAKERS: "Telling voices apart", RECAP: "Writing the recap"}
 
 #: Names for the models the app transcribes with on the phone (its SpeechModel.ID).
 PHONE_MODELS = {"parakeet-unified-en-0.6b": "Parakeet 0.6B (phone)"}
@@ -221,6 +227,10 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         "model": owned["model"] if owned else phone_model,
         "modelName": name,
         "edited": bool(owned and owned.get("edited")),
+        # What told the speakers apart, when it wasn't the model that made the transcript: "screen",
+        # or the model that tells voices apart, run for its turns alone (and what that is called).
+        "speakersFrom": owned.get("speakersFrom") if owned else None,
+        "speakersName": app.registry.name_of(owned["speakersFrom"]) if owned and owned.get("speakersFrom") not in (None, naming.SCREEN) else None,
         "transcribedAt": owned.get("createdAt") if owned else None,
         "device": owned.get("device") if owned else None,
         "quality": owned.get("quality") if owned else None,
@@ -240,10 +250,13 @@ def session_summary(app: App, entry: Entry, jobs: list[dict]) -> dict:
         "updatedAt": s.get("updatedAt", 0),
         "durationMs": sum(r["durationMs"] for r in recs),
         "noteCount": len(s.get("notes", [])),
+        # Who was in it: the names in use, how many people, and how many names wait to be confirmed.
+        "people": entry.participants(),
         "photoCount": len(entry.photo_names()),
         "thumbnail": f"/ui/api/sessions/{quote(entry.id)}/photo/{quote(thumb)}" if thumb else None,
         "recordings": recs,
         "activeJobs": active,
+        # (A transcription's: latest_jobs leaves the other kinds out.)
         "lastError": next((j["error"] for j in reversed(latest_jobs(jobs)) if j["status"] == "error" and j["error"] != "Cancelled"), None),
         # Recordings streaming into it right now (see streams.py).
         "streams": app.streams.for_session(entry.id),
@@ -420,6 +433,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         queued to transcribe it with the default model, as if the phone had asked. A file the
         library already has is a 200 with the session it made the first time, left as it is."""
         jobs = submit_jobs(entry, None) if created and transcribe else []
+        if created:
+            # A video's screen is read without asking, after the transcription. (The transcription
+            # itself has the voices told apart afterwards, where a model for that is set up.)
+            app.queue_screen(entry.id)
         body = {"id": entry.id, "title": entry.session.get("title", ""), "created": created, "jobs": [queued_job(j) for j in jobs]}
         return JSONResponse(body, status_code=201 if created else 200)
 
@@ -654,6 +671,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # For the Record page: recordings streaming in now, the model that writes their live
             # text (None: there is no live text) and what it runs on, and how this server is served.
             "streams": len([s for s in app.streams.all() if s.closed is None]),
+            # The model that tells voices apart, if one is set up: run on a recorded meeting for its speaker turns.
+            "speakerModel": reg.speaker_model,
             "liveModel": app.streams.live.name if app.streams.live else None,
             "liveDevice": app.streams.live.device if app.streams.live else None,
             "remoteUi": remote_ui,
@@ -668,6 +687,53 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             jobs_by_session.setdefault(j["sessionId"], []).append(j)
         return {"sessions": [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries], "library": str(lib.root)}
 
+    def known_names() -> list[str]:
+        """Names to offer when a voice is named: the people of the voice library, and every
+        name a voice has in the library of sessions."""
+        names: dict[str, str] = {}
+        for name in app.people.names() + [v["name"] for e in lib.entries() for v in fmt.voices(e.session) if "name" in v]:
+            names.setdefault(name.casefold(), name)
+        return sorted(names.values(), key=str.casefold)
+
+    def who_is_who(entry: Entry) -> dict:
+        """For the session page: each voice's name with its source, evidence and suggestions
+        (naming.resolve), how much it speaks, and what is known of each recording's screen."""
+        recs = entry.session.get("recordings", [])
+        voices = {}
+        remembered = {p["id"] for p in app.people.all()}
+        for voice, found in entry.who().items():
+            alone = max((sum(e - s for s, e in people.own_speech(fmt.speaker_turns(r), voice)) for r in recs), default=0)
+            speech = sum(e - s for r in recs for s, e, v in fmt.speaker_turns(r) if v == voice)
+            # ``remembered``: the name stands for a person of the voice library, who is still there.
+            voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered}
+        screens = {}
+        evidence = naming.section(entry.sidecar)["evidence"]
+        for r in recs:
+            kept, read = entry.screen_info(r["id"]), entry.screen_read(r["id"])
+            if kept is None and read is None:
+                continue
+            # Each tile with how long it was marked; set against speaker turns, also how much of
+            # that the recording has no speech (somebody whose sound isn't in it).
+            measured = evidence.get(r["id"], {}).get(naming.SCREEN, {}).get("tiles")
+            tiles = measured if isinstance(measured, list) else [
+                {"name": t.get("name"), "markedMs": sum(e - s for s, e, _ in t.get("marked", [])), "silentMs": None} for t in (read or {}).get("tiles", [])]
+            screens[r["id"]] = {
+                "kept": {k: kept.get(k) for k in ("fps", "width", "height", "frames", "bytes")} if kept else None,
+                "read": {"at": read.get("at"), "detector": read.get("detector"), "readFrames": read.get("readFrames"), "frames": read.get("frames"),
+                         "tiles": [{k: t.get(k) for k in ("name", "markedMs", "silentMs")} for t in tiles if isinstance(t, dict)]} if read else None,
+                # Whom the screen shows speaking and the recording didn't hear.
+                "missed": naming.missed(evidence.get(r["id"], {}).get(naming.SCREEN, {})),
+            }
+        # The speaker turns a model that tells voices apart found, by recording, apart from the transcript.
+        heard = {r["id"]: {k: entry.audio_turns(r["id"]).get(k) for k in ("model", "modelName", "voices", "at")} for r in recs if entry.audio_turns(r["id"])}
+        speaker = app.registry.speaker_model
+        return {"voices": voices, "rooms": naming.rooms(entry.who()), "screens": screens, "turns": heard,
+                "speakerModel": {"id": speaker, "name": app.registry.name_of(speaker)} if speaker else None,
+                # Whether that model can be run on this session for its speaker turns, picture or
+                # not, and whether it has been: {"possible", "done", "automatic", "recordings"}.
+                "tellVoices": app.tell_voices(entry),
+                "people": known_names(), "voiceLibrary": app.config.voice_library, "rememberSeconds": people.MIN_SECONDS}
+
     def ui_detail(entry: Entry) -> dict:
         jobs = app.jobs.for_session(entry.id)
         recs = entry.session.get("recordings", [])
@@ -680,6 +746,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # that have speaker turns, and what each voice is called.
             "speakers": {r["id"]: fmt.line_voices(r) for r in recs if r.get("transcript") and fmt.speaker_turns(r)},
             "voiceNames": {str(voice): name for voice, name in fmt.voice_names(entry.session).items()},
+            # Where each voice's name comes from, the suggestions not applied, and the screen.
+            "who": who_is_who(entry),
+            # Who spoke how much: each person's time, words and turns, and the session's totals (stats.py).
+            "statistics": entry.statistics(),
+            # What the meeting was about and what is to happen after it (recap.py): its summary, topics,
+            # decisions, action items and open questions, and whether one can be written or is being.
+            "recap": app.recap_info(entry, jobs),
             # What to know about the model behind a transcript, as kept with it.
             "limitations": entry.limitations(),
             # Photo notes whose file is here (they come with imported backups or the upload extension).
@@ -720,6 +793,134 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         seg = await run_in_threadpool(lib.edit_transcript_line, sid, rid, index, body["text"], start)
         return {"segment": seg}
 
+    def voice_of(entry: Entry, voice: str) -> int:
+        if not (voice.isascii() and voice.isdigit() and len(voice) <= 10) or int(voice) not in entry.voice_ids():
+            raise NotFound("no such voice in this session")
+        return int(voice)
+
+    @api.put("/ui/api/sessions/{sid}/voices/{voice}")
+    async def ui_name_voice(sid: str, voice: str, request: Request):
+        """Names a voice: {"name": "Ada Lovelace"}, with "remember": true to add its voice to the
+        voice library as that person's (an explicit act; it needs 30 s of the voice's own speech)."""
+        number = voice_of(entry_or_404(sid), voice)
+        body = await read_json(request)
+        name = naming.clean_name(body.get("name")) if isinstance(body, dict) else ""
+        if not name:
+            raise BadInput('expected {"name": "..."}')
+        remember = body.get("remember", False)
+        if not isinstance(remember, bool):
+            raise BadInput("remember must be true or false")
+        if remember:
+            person = await run_in_threadpool(app.remember_voice, sid, number, name)
+        else:
+            person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
+        if person:
+            name = person["name"]  # as that person is spelled
+        await run_in_threadpool(lib.name_voice, sid, number, name, person["id"] if person else None)
+        if remember:
+            # Other voices here may be the same person: match again with the new print.
+            for rec in entry_or_404(sid).session.get("recordings", []):
+                if fmt.speaker_turns(rec):
+                    app.jobs.submit(sid, rec["id"], VOICES, kind=VOICES)
+        return ui_detail(entry_or_404(sid))
+
+    @api.delete("/ui/api/sessions/{sid}/voices/{voice}")
+    async def ui_clear_voice(sid: str, voice: str):
+        """Takes back the name given to a voice here."""
+        await run_in_threadpool(lib.clear_voice_name, sid, voice_of(entry_or_404(sid), voice))
+        return ui_detail(entry_or_404(sid))
+
+    @api.post("/ui/api/sessions/{sid}/voices/{voice}/suggestion")
+    async def ui_suggestion(sid: str, voice: str, request: Request):
+        """Accepts or rejects a name a machine source has for a voice: {"name": "...", "accept": true}.
+        Accepted, it is a name you gave; rejected, it is not offered for that voice again."""
+        entry = entry_or_404(sid)
+        number = voice_of(entry, voice)
+        body = await read_json(request)
+        name = naming.clean_name(body.get("name")) if isinstance(body, dict) else ""
+        if not name or not isinstance(body.get("accept"), bool):
+            raise BadInput('expected {"name": "...", "accept": true or false}')
+        if body["accept"]:
+            found = entry.who()[number]
+            claim = next((c for c in found["evidence"] + found["suggestions"] if naming.same_name(c["name"], name)), None)
+            if claim is None and found["room"] and naming.same_name(found["room"]["name"], name):
+                # A voice of a room may be said to be the person on its tile whether or not the
+                # question is still open: two voices there may be one person heard as two.
+                claim = {"name": found["room"]["name"], "source": naming.SCREEN}
+            if claim is None:
+                raise BadInput(f"nothing suggests {name} for this voice")
+            await run_in_threadpool(lib.name_voice, sid, number, claim["name"], claim.get("person"), claim["source"])
+        else:
+            await run_in_threadpool(lib.reject_voice_name, sid, number, name)
+        return ui_detail(entry_or_404(sid))
+
+    @api.post("/ui/api/sessions/{sid}/who")
+    async def ui_who(sid: str):
+        """Works out who is who again: reads the screen of the session's recordings afresh
+        (which then names their voices), and matches their voices against the voice library."""
+        entry = entry_or_404(sid)
+        jobs = app.queue_screen(sid, again=True)
+        for rec in entry.session.get("recordings", []):
+            if entry.screen_file(rec["id"]) is None:
+                jobs += await run_in_threadpool(app.name_voices, sid, rec["id"])
+            else:
+                jobs += app.queue_voices(sid, rec["id"])
+        return {"jobs": jobs}
+
+    @api.post("/ui/api/sessions/{sid}/speakers")
+    def ui_speakers(sid: str):
+        """Has the model that tells voices apart find the speaker turns of the session's
+        recordings (again, if it has before), with a picture or without: the transcript's
+        lines then go to the voices it heard. A meeting's screen names them, where there is
+        one; otherwise you do, or the voice library. 400 with the reason when it can be run on
+        none of the session's recordings."""
+        entry = entry_or_404(sid)
+        if app.registry.speaker_model is None:
+            raise BadInput("no model that tells voices apart is set up (README, \"Speaker by speaker\")")
+        jobs = app.queue_speakers(sid, again=True)
+        if not jobs:
+            reasons = [found["why"] for found in app.tell_voices(entry)["recordings"].values() if found["why"]]
+            raise BadInput(reasons[0] if reasons else "this session has no recordings")
+        return {"jobs": jobs}
+
+    @api.get("/ui/api/sessions/{sid}/screen/{rid}/frame")
+    async def ui_screen_frame(sid: str, rid: str, t: int = 0, box: str | None = None):
+        """The picture ?t= ms into a recording (the part ?box=x0,y0,x1,y1 of it), as a JPEG:
+        the moments the session page shows as evidence."""
+        path = entry_or_404(sid).screen_file(rid)
+        if path is None:
+            raise NotFound("no picture of this recording is kept")
+        corners = None
+        if box is not None:
+            parts = box.split(",")
+            if len(parts) != 4 or not all(part.isascii() and part.isdigit() and len(part) <= 5 for part in parts):
+                raise BadInput("box must be x0,y0,x1,y1")
+            corners = tuple(int(part) for part in parts)
+        if not 0 <= t <= fmt.MAX_MS:
+            raise BadInput("t must be milliseconds from the start of the recording")
+        image = await run_in_threadpool(screenread.crop, path, t, corners)
+        if image is None:
+            raise NotFound("no picture at that moment")
+        return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @api.delete("/ui/api/sessions/{sid}/screen/{rid}")
+    async def ui_screen_delete(sid: str, rid: str):
+        """Deletes the picture kept of a recording (what was read from it stays)."""
+        entry_or_404(sid)
+        await run_in_threadpool(lib.drop_screen, sid, rid)
+        return ui_detail(entry_or_404(sid))
+
+    @api.post("/ui/api/sessions/{sid}/recap")
+    def ui_recap(sid: str):
+        """Has the summary model write the session's recap (again, if it has one): its summary,
+        topics, decisions, action items and open questions. The job waits for the session's
+        other jobs. 400 with the reason when it can't be written."""
+        entry = entry_or_404(sid)
+        why = app.cannot_recap(entry)
+        if why is not None:
+            raise BadInput(why)
+        return {"jobs": app.queue_recap(sid, again=True)}
+
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):
         entry = entry_or_404(sid)
@@ -754,9 +955,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         base = fmt.safe_filename(s.get("title", ""), entry.id)
         names, limitations = entry.model_names(), entry.limitations()
         if ext == "md":
-            body, media, filename = fmt.session_markdown(s, True, names, limitations), "text/markdown", f"{base}.md"
+            body, media, filename = fmt.session_markdown(s, True, names, limitations, entry.statistics()), "text/markdown", f"{base}.md"
         elif ext == "txt":
-            body, media, filename = fmt.session_text(s, names, limitations), "text/plain", f"{base}.txt"
+            body, media, filename = fmt.session_text(s, names, limitations, entry.statistics()), "text/plain", f"{base}.txt"
         elif ext == "srt":
             recs = s.get("recordings", [])
             rec = entry.recording(recording) if recording else next((r for r in recs if r.get("transcript")), recs[0] if recs else None)
@@ -789,7 +990,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             j["sessionTitle"] = entry.session.get("title") if entry else None
             j["recordingNumber"] = fmt.recording_number(entry.session, j["recordingId"]) if entry else 0
             j["recordingCount"] = len(entry.session.get("recordings", [])) if entry else 0
-            j["modelName"] = app.registry.name_of(j["model"])
+            j["modelName"] = JOB_NAMES.get(j["kind"]) or app.registry.name_of(j["model"])
         return {"jobs": jobs}
 
     @api.delete("/ui/api/jobs/{jid}")
@@ -865,6 +1066,35 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         await run_in_threadpool(app.summaries.delete)
         return app.summaries.status()
 
+    @api.exception_handler(people.NotKnown)
+    async def _unknown_person(_: Request, exc: people.NotKnown):
+        return error(404, str(exc))
+
+    @api.get("/ui/api/people")
+    def ui_people():
+        """The voice library: everybody in it, each print with where it came from (never its numbers)."""
+        return {"people": app.people.all(), "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS}
+
+    @api.patch("/ui/api/people/{pid}")
+    async def ui_person_rename(pid: str, request: Request):
+        body = await read_json(request)
+        if not isinstance(body, dict) or not naming.clean_name(body.get("name")):
+            raise BadInput('expected {"name": "..."}')
+        who = app.people.rename(pid, body["name"])
+        await run_in_threadpool(lib.rename_person, pid, who["name"])  # the voices given this person follow
+        return ui_people()
+
+    @api.delete("/ui/api/people/{pid}")
+    async def ui_person_delete(pid: str):
+        app.people.delete(pid)
+        await run_in_threadpool(lib.forget_person, pid)
+        return ui_people()
+
+    @api.delete("/ui/api/people/{pid}/prints/{print_id}")
+    def ui_print_delete(pid: str, print_id: str):
+        app.people.delete_print(pid, print_id)
+        return ui_people()
+
     def live_models() -> list[str]:
         """The models that can write live text: those that recognize a piece of audio by themselves."""
         reg = app.registry
@@ -875,7 +1105,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return {"library": str(lib.root), "name": app.config.name, "defaultModel": app.registry.default_id,
                 "libraryOverridden": app.config.library_overridden,
                 # The model for live text: None for the default model, which is how it starts out.
-                "liveModel": app.config.live_model, "liveModels": live_models()}
+                "liveModel": app.config.live_model, "liveModels": live_models(),
+                # Who is who: whether voices can be remembered and matched, and whether a video's picture is kept.
+                "voiceLibrary": app.config.voice_library, "keepScreen": app.config.keep_screen,
+                # Whether a recording that was just transcribed has its voices told apart by itself.
+                "autoTellVoices": app.config.auto_tell_voices,
+                # Whether a session's recap is written by itself once its recordings are transcribed.
+                "autoRecap": app.config.auto_recap}
 
     @api.put("/ui/api/settings")
     async def ui_settings_put(request: Request):
@@ -897,6 +1133,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if model is not None and model not in live_models():
                 raise BadInput(f"{model!r} isn't a model that can write live text")
             app.config.update(liveModel=model)
+        for switch in ("voiceLibrary", "keepScreen", "autoTellVoices", "autoRecap"):
+            if switch in body:
+                if not isinstance(body[switch], bool):
+                    raise BadInput(f"{switch} must be true or false")
+                app.config.update(**{switch: body[switch]})
         if "library" in body:
             if not isinstance(body["library"], str) or not body["library"].strip():
                 raise BadInput("the library folder can't be empty")
@@ -922,10 +1163,21 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/")
     def index():
-        return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+        return FileResponse(STATIC_DIR / "index.html", media_type="text/html", headers={"Cache-Control": "no-cache"})
 
-    api.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    api.mount("/static", _Fresh(directory=STATIC_DIR), name="static")
     return api
+
+
+class _Fresh(StaticFiles):
+    """The web UI's files, which a browser is to check with the server each time it uses them
+    (it is told "not modified" unless they have changed). Left to guess, a browser may go on
+    using yesterday's script with today's page after an upgrade, and the page comes out broken."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
 
 
 def _import_zip(lib, archive: Path, dest: Path) -> dict:

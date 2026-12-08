@@ -9,6 +9,10 @@ librosa==1.0.0          # Parakeet's feature extractor builds its mel filters wi
 av==19.0.0              # PyAV: decodes the phone's AAC (.aac/.m4a) with its bundled FFmpeg
 numpy==2.5.3
 
+# Who is who
+pillow==13.0.0          # frames of a meeting's screen for the text reader, and the crops the page shows
+sherpa-onnx==2.0.3      # runs the phone's voiceprint model (the voice library)
+
 # Server
 fastapi==0.142.2
 uvicorn[standard]==0.54.0

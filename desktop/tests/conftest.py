@@ -22,9 +22,12 @@ from audiocool_desktop.engines.fake import EnergyDetector, FakeEngine, FakeLive 
 from audiocool_desktop.engines.live import default_live  # noqa: E402
 from audiocool_desktop.server import create_app  # noqa: E402
 from audiocool_desktop.summaries import Summaries  # noqa: E402
+from standins import FakeEmbedder, FakeReader  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
 T0 = 1790000000000
+#: The people of the meetings the tests draw (standins.py): the stand-in reader knows their names.
+PEOPLE = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Notetaker Bot", "Edsger Dijkstra", "Barbara Liskov"]
 
 
 def tone(seconds: float, freq: float = 440.0, sr: int = 44_100) -> np.ndarray:
@@ -80,7 +83,7 @@ class Env:
 
     def open(self) -> None:
         self.config = Config(self.home, library=self.library)
-        specs = [ModelSpec(e.id, e.name, f"{e.name} for tests", "cuda", (lambda dev, e=e: e)) for e in self.engines]
+        specs = [ModelSpec(e.id, e.name, f"{e.name} for tests", "cuda", (lambda dev, e=e: e), speakers=getattr(e, "speakers", False)) for e in self.engines]
         self.registry = Registry(specs, cuda=self.cuda)
         # Summaries with a stand-in for llama.cpp's server (see test_summaries.py), not the real model.
         from test_summaries import fake_launcher
@@ -92,7 +95,10 @@ class Env:
             self.live = default_live(self.registry, wanted=lambda: self.config.live_model, busy=lambda: self.app.jobs.busy, detector=EnergyDetector)
         else:
             self.live = FakeLive()
-        self.app = App(self.config, self.registry, start_worker=self.start_worker, summaries=summaries, live=self.live)
+        # Who is who without models: a reader that knows the tests' names, and tones for voices.
+        self.reader, self.embedder = FakeReader(PEOPLE), FakeEmbedder()
+        self.app = App(self.config, self.registry, start_worker=self.start_worker, summaries=summaries, live=self.live,
+                       reader=self.reader, embedder=self.embedder)
         self.app.streams.tick_s = 0.02  # streams are looked after often, so tests needn't wait
         self.client = TestClient(create_app(self.app))
         self.remote = TestClient(create_app(self.app), client=("192.168.1.77", 40000))

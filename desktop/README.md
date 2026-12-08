@@ -27,12 +27,23 @@ library, so the desktop can be used without the phone, on this computer or
   BUT's Pandemonium with NVIDIA's Nemotron 3 Diarization transcribes each speaker separately, so
   words said while someone else is talking are kept and every line says who spoke. It has
   limitations of its own, which are shown wherever it is used, and runs in its own Python environment.
+- **Who is who** (see [Who is who](#who-is-who)): the voices of a recording get names from you,
+  from the names a recorded meeting shows on its screen, and from voices you asked to have
+  remembered. An imported video of a video call is read without asking and ends up with named
+  speakers, also on a transcript by a model that doesn't tell voices apart. A name a machine gave
+  is marked as such, with what it rests on, and is yours to change.
 - **Summaries for the phone** (optional; Settings › Summaries for the phone): Google's Gemma 4
   26B, run by llama.cpp on the GPU, writes the phone's chapter and session summaries and answers
   its questions whenever the phone can reach this computer. The 14.6 GB download (llama.cpp's
   CUDA 12.8 build and Google's 4-bit QAT model, pinned versions, checked by SHA-256) goes into
   `desktop/.cache/summaries`. The model loads on the first request (about 15 s) and unloads after
-  five minutes without one, so the GPU is free for transcribing.
+  five minutes without one, so the GPU is free for transcribing. Its prebuilt llama.cpp needs
+  glibc 2.38 (Ubuntu 24.04); on an older system, build llama.cpp at the same tag with CUDA and
+  put its `llama-server` and libraries in `desktop/.cache/summaries/llama-b11364/`.
+- **A recap of each session** ([The recap](#the-recap)), written by the same model on this
+  computer: a title, a summary, the topics with their times, the decisions, the action items
+  with who is to do them and by when, and the open questions. Every action item is held to
+  the transcript: its quote must be there, and its owner must have said it or be named in it.
 - **Web UI** (this computer only, unless it is switched on for others): recording, library,
   search with highlighted hits, a player with note markers, a transcript that follows playback,
   inline editing, import, export (Markdown, SRT, TXT), pairing with a QR code, and the job queue.
@@ -79,6 +90,8 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 |---|---|
 | Pairing code, library folder, computer name, default model, the model for live text | `~/.config/audiocool-desktop/config.json` (change them on the Settings/Pair pages); `$AUDIOCOOL_HOME` moves this folder |
 | Job queue | `~/.config/audiocool-desktop/jobs.db` (SQLite) |
+| The voice library (remembered voices) | `~/.config/audiocool-desktop/people.json`, readable by you only; never in the library of sessions (see [Who is who](#who-is-who)) |
+| Whether a video's picture is kept, and whether voices are remembered and matched | Settings › Who is who (`"keepScreen"` and `"voiceLibrary"` in `config.json`; both on unless set to `false`) |
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
@@ -192,6 +205,7 @@ again, even when the server was restarted in between.
   2026-09-22_15-05_a1b2c3d4e5f6/      start time (local) + session id, as the phone names backups
     session.json                      the session, with the best transcripts merged in
     recording-1.m4a                   audio exactly as the phone recorded it
+    screen-1.mp4                      of an imported video: its picture, much reduced (see Who is who)
     photo-<id>.jpg                    photos attached to notes (from phone backups)
     notes.md                          notes and transcript, readable without the app
     audiocool-desktop.json            desktop-only data (see below)
@@ -200,8 +214,10 @@ again, even when the server was restarted in between.
 `audiocool-desktop.json` holds what the desktop owns: transcripts made on the desktop (per
 recording, with the model that made them, the audio length and timings and, from the optional
 Pandemonium model, who spoke each line and the model's limitations), corrections made in
-the web UI, a title changed in the web UI, cached audio lengths and, for a session made from an
-imported audio or video file, where its audio came from (`import`, below). The phone never writes it,
+the web UI, a title changed in the web UI, cached audio lengths, for a session made from an
+imported audio or video file where its audio came from (`import`, below), and who is who: the
+names given to voices and what was found out about them (`names` and `screen`,
+[below](#who-is-who)). The phone never writes it,
 so when the phone sends a session again (or overwrites `session.json` in a shared folder), the
 desktop's transcripts survive and are merged back in. `session.json` stays in the phone's format,
 with each recording's `transcriptModel` saying which model made its transcript (the desktop's id
@@ -247,8 +263,10 @@ the API):
   | Anything else PyAV decodes (wav, mp3, flac, ogg/opus, webm, aiff…) | `recording-1.m4a`: encoded to AAC at 96 kbps per channel, at the source's sample rate (the next AAC rate up if it has none; 48 kHz at most) |
 
   The channels are kept (more than two are mixed down to stereo), because telling speakers apart
-  works better with both; recognition still gets a mono mix. Of a video only the audio is kept
-  (its first audio track). `audiocool-desktop.json` records the import:
+  works better with both; recognition still gets a mono mix. Of a video the audio is kept (its
+  first audio track) and, beside it, a much reduced copy of the picture, `screen-1.mp4`, from
+  which a meeting's speakers are read ([Who is who](#who-is-who); it can be switched off in
+  Settings). `audiocool-desktop.json` records the import:
   `"import": {"name": "Standup.wav", "sha256": "…", "size": 34560044, "stored": "encoded", "channels": 2, "sampleRate": 48000, "source": {"container": "wav", "codec": "pcm_s16le", "channels": 2, "sampleRate": 48000}, "importedAt": 1790000000000}`,
   where `stored` is `copied`, `remuxed` or `encoded`, and `channels`/`sampleRate` describe the
   recording as stored. Importing the same file again (same SHA-256) gives the session it made the
@@ -451,8 +469,7 @@ their lines overlap in time, and one that starts while another is still going co
 text is stored as the model writes it, less the hesitation sounds that are dropped for every
 model. A "word" that seems to last more than 2 s (two fragments the model joined) is taken to end
 2 s after it starts. Voices are numbered in the order they are first heard: "Speaker 1",
-"Speaker 2". They can't be named in the web UI yet, and nothing matches the speakers of one
-recording to those of another.
+"Speaker 2", until they have names ([Who is who](#who-is-who)).
 
 `audiocool-desktop.json` keeps, with the transcript, a speaker turn for each line in the same
 order (`"speakers": [[400, 2640, 1000], ...]`: start, end and voice id) and the voices heard
@@ -461,8 +478,8 @@ app uses for its own "who said what": `speakers` on the recording, in place of t
 that recording, and `voices` on the session, after the phone's own. Like the transcript they
 belong to the desktop: the phone sending the session again doesn't remove them, and they go when
 another model's transcript replaces this one. A name the phone sends for one of these voices is
-kept and shown. The desktop's voice ids start at 1000 and skip any id the session already uses,
-so they never meet the phone's, which count from 0.
+kept and shown, unless you gave the voice one here. The desktop's voice ids start at 1000 and
+skip any id the session already uses, so they never meet the phone's, which count from 0.
 
 **Setting it up.** `run.sh` doesn't install it. Pandemonium needs NeMo at a development commit and
 PyTorch 2.14, which the desktop's own environment can't hold, so it gets an environment of its
@@ -487,6 +504,365 @@ picker and in Settings. Without the setting, or when that file isn't there, it i
 the default only if you make it so in Settings. If the GPU runs out of memory the job fails and
 says so: this model isn't retried on the CPU. Using the models means taking on their licences,
 CC-BY-4.0 and the OpenMDW License Agreement 1.1 (see [NOTICE](../NOTICE)).
+
+## Who is who
+
+A transcript that tells speakers apart has voices, "Speaker 1" and "Speaker 2" until somebody
+says who they are. A voice's name can come from:
+
+| Source | What it is | Is it applied? |
+|---|---|---|
+| You | A name typed on the session page, or a suggestion accepted there | Always |
+| The phone | A name the phone has for the voice (given in the app) | When you gave none here |
+| The screen | The name on the tile a meeting app marked as speaking while the voice spoke | When it is clear, the tile has that one voice (a tile with several is a [room](#rooms)), and the voice library doesn't say somebody else |
+| The voice library | A person whose remembered voice the voice sounds like | When it is clear, and the screen doesn't say somebody else |
+| What was said | A name said aloud around the voice's turns | Never; it would only suggest. Not built yet: the resolver has its place |
+
+The screen and the voice library are peers: the screen is direct evidence about this meeting, a
+voiceprint is evidence from an earlier one. When one of them is clear and the other agrees or
+has nothing to say, the name is applied (with both marks when both say it). When they name
+different people, neither name is applied, however sure each is, and the page shows both as a
+disagreement for you to settle. Whatever is not applied is a suggestion: accept it (it is then a
+name you gave) or reject it (it is not offered for that voice again). A wrong name is worse
+than no name, so every rule leans towards leaving a voice "Speaker 2".
+
+**On the session page** the Speakers card lists the voices: each with its name, a small mark
+when a machine gave it (a screen, a wave, or both) with the reason in words, how long it spoke,
+its suggestions with Accept and "Not …", and for the screen a few moments as cropped frames (click
+one to hear it). Clicking a speaker's label in the transcript, or Name/Rename, opens a field:
+type a name or pick one already known (the people of the voice library and every name used in
+the library). Giving two voices the same name makes them one person: one colour on the page, and
+the exports say the speaker only where the person changes. Clear takes your name back. The
+exports use the names in use, and say which of them no person has confirmed:
+`_Speaker names not confirmed by a person: Ada Lovelace (from the screen)._`
+
+**Names you give** are the desktop's. They are kept in `audiocool-desktop.json` and merged into
+the session's `voices`, so the phone's shapes and every export carry them, and they stay when
+the phone sends the session again. Transcribing a recording again keeps them: a name goes to
+the voice of the new transcript that speaks at least four fifths of what the named voice spoke
+(and the other way round), which for the same model is the same voice, and is dropped when no
+voice is that one any more. As with a title, the phone has the last word if it speaks later:
+the sidecar remembers what the phone called the voice when you named it, and a different name
+from the phone after that replaces yours.
+
+### Words by one model, voices by another
+
+Qwen3-ASR's text has capitals, punctuation and the glossary's terms, and doesn't say who spoke.
+The optional speaker engine ([Speaker by speaker](#speaker-by-speaker-optional)) tells the voices
+apart and writes lowercase text without punctuation. So when that engine is set up, a recording
+gets both: the default model's transcript, and then the engine run on the same audio for its
+speaker turns alone, a job of its own ("Telling voices apart") that is queued by itself when a
+transcription ends. That goes for any recording that a model which doesn't tell speakers apart
+has just transcribed and that has no speaker turns, or only a screen's: an imported audio or
+video file, what the phone sent, a recording made on the Record page. No picture is needed.
+
+- **The words stay as they are.** Every word goes to the voice that was speaking for most of
+  it (where two talk at once, to the one that went on speaking), or failing that to the voice
+  whose turn is nearest, within a second. The lines are cut where the voice changes, so a line
+  is one speaker's.
+- **Words nobody was heard saying** (a word under the breath, a noise taken for one) are not a
+  speaker. A line of them between two lines of one voice, each within two seconds of it, is
+  that voice's. Any other has no speaker: no label in the transcript or the exports, no voice
+  made for it, and "Not attributed" in the figures.
+- **The voices are kept beside the transcript**, not in it (`turns` in the sidecar).
+  Transcribing again with another model that writes words puts the new words onto the same
+  voices without listening again, and their names stay.
+- **Who they are** comes from the screen, where a meeting's was recorded, and otherwise from
+  you and from the voice library.
+- **Asking for it.** `POST /ui/api/sessions/{id}/speakers` runs the engine on the session's
+  recordings (again, where it has run before) and answers 400 with the reason when there is
+  nothing it can do. `who.tellVoices` in `GET /ui/api/sessions/{id}` says whether it can be
+  done here and whether it has been: `{"possible", "done", "automatic", "recordings":
+  {"<id>": {"possible", "done", "why"}}}`. It takes the recording's audio and a transcript
+  made on the desktop by a model that doesn't tell speakers apart: a recording with only the
+  phone's own transcript is transcribed here first, and a transcript Pandemonium wrote has
+  its own speakers. `"autoTellVoices": false` in `config.json` (or `PUT /ui/api/settings`)
+  stops the job being queued by itself; asking still works.
+- **The phone** is told of transcriptions only, and takes its transcript when that job ends,
+  which is before the lines are cut by voice.
+
+Measured on a 54-minute recording of five people in one room on one microphone (an RTX A5000 in
+a shared machine): the transcription took 115 s and the engine's turns 56 s after it. Of the
+890 lines, 888 went to five voices; the other two, 3 of the 8,987 words, were nobody's.
+
+### The screen
+
+A screen recording of a video call shows who is speaking: the app marks that person's tile and
+writes a name on it. Nothing has to be asked for. Importing a video keeps a reduced copy of
+its picture and queues the reading of it; when the recording has a transcript, the two are put
+together, and again whenever the transcript changes.
+
+- **What is kept.** `screen-N.mp4` beside `recording-N.m4a`: two frames a second at the size
+  recorded (no wider than 1920), H.264, no sound. The names on the tiles are small, so the size
+  is kept and the frame rate given up. A 33-minute 1280×720 capture of 1.5 GB became 70 MB (a
+  twentieth; about 2 MB a minute), and importing it took 50 s where the audio alone takes 3 s.
+  It shows the participants' faces: Settings switches the keeping off, and the session page
+  deletes a copy once it has been read (what was read stays).
+- **Reading it** (`screenread.py`) takes a detector and a reader. The detector knows one app's
+  layout: where the tiles are in a frame, which is marked, and where the name is written.
+  `GoogleMeet` is the one there is: tiles of one size on a plain background, a light-blue outline
+  round the active speaker's, the name at the bottom left. It finds tiles by what separates them,
+  the background's colour or the outline's, since an outline smears into the narrow gap beside it
+  once the video is compressed. Another app's layout (Teams, Zoom) is another class with
+  `name`, `title` and `tiles(frame)`, added to `screenread.DETECTORS`; nothing else changes.
+  The reader finds and reads text: PaddleOCR's PP-OCRv5 mobile detector (14 MB) and PP-OCRv6
+  small recognizer (21 MB), Apache 2.0, run through Transformers on the processor, each pinned
+  to a revision and checked by SHA-256 every time it loads. On 198 labels cut from a test
+  capture (letters seven pixels high) the recognizer read 192 exactly; PP-OCRv5's mobile and
+  server recognizers read 127 and 155, PP-OCRv6 tiny 162, and TrOCR's base models, sixty
+  times the size, wrote capitals only or ran the words together. Labels are read every ten
+  seconds until they read the same three times, then every thirty, and whenever tiles move.
+  A participant is a name: if the grid is reordered or a side panel opens, the tile is theirs
+  wherever it goes. Readings of one label are brought to one spelling, the one read most; a
+  label half covered by a pop-up is still that label.
+- **The timeline** that comes of it, for each name the stretches its tile was marked, is kept
+  (`screen` in the sidecar) and used in two ways.
+  - *A model heard the voices* (Pandemonium, for its own transcript or for another model's
+    words, or the phone's own "who said what"): for every voice, how much of its speech fell
+    while each name's tile was marked. Only speech the voice had to itself counts, from a
+    second into each stretch, because the app's mark lags. A voice with at least 10 s of that,
+    half of it at one name's tile, is suggested the name; with four fifths, and 30 s of it,
+    and no other voice with real speech at that tile (which would make it a [room](#rooms)),
+    it is given the name.
+  - *No model did* (Qwen3-ASR or Parakeet, where the speaker engine isn't set up, hasn't run
+    yet or failed): the speakers are told apart by the screen alone. Each word goes to the name
+    whose tile was marked when it was said, the lines are cut where that changes, and the
+    voices are the tiles. The marks are not taken at their word: one that drops out for a
+    second or less was there all along, a brief one inside a longer one of somebody else is
+    noise, and the words a participant says in the second and a half before their mark appears
+    are theirs from the last pause on. A line said while no tile was marked is treated as one
+    nobody was heard saying ([above](#words-by-one-model-voices-by-another)). Such turns are
+    marked as the screen's (`"speakersFrom": "screen"`), and wherever the page shows them it
+    says that people sharing a tile appear as one speaker, and what would tell them apart.
+    They give way to the voices the speaker engine hears once it has run.
+- **What the screen can't tell**, said on the page where it applies:
+  - Which of several people at one tile is speaking: see [Rooms](#rooms).
+  - Somebody who never speaks is never marked (a notetaker): listed as such.
+  - Meeting apps mark the loudest source, not always the speaker, and move the mark late.
+  - What somebody said whose sound isn't in the recording: see
+    [Not in the recording](#not-in-the-recording).
+
+Measured on that capture (Google Meet, six tiles, one of them a room and one a notetaker that
+never spoke): all six names were read exactly; reading took 70 s on a busy 56-core machine. Each
+of the four voices Pandemonium heard had 94 to 100 % of its own speech at one tile, and all four
+were named. Over the speech where one named voice spoke and one tile was marked, the voice's name
+was the marked tile's 93 % of the time. Told apart by the screen alone, the Qwen3-ASR transcript
+got the same four speakers, and where both it and Pandemonium had one named speaker they agreed
+on who 96 % of the time. One tile was marked for 3 min 44 s, nearly all of it with no speech in
+the recording: whoever recorded was talking, and their microphone was not in the capture.
+
+### Rooms
+
+One tile can be several people: a conference room that joined the call as one participant. The
+screen marks the tile and cannot say which of them is speaking; their voices can. So a tile at
+which two or more voices each have real speech (10 s or more of their own while it was marked,
+and at least half of what they said alone) is a room, not a mistake to warn about:
+
+- The page lists the tile as a room with its voices under it, and the transcript and the
+  exports label them with it until they have names: "Speaker 2 (Ada Lovelace's tile)".
+- The screen gives the tile's name to none of them. The page asks instead which of them, if
+  any, is the person named on the tile. Choosing one names that voice, as a name you gave;
+  "None of them" is kept too, and the name is not offered there again. Once one of them has
+  the name the others are asked about no more. Another voice there can still be given it, for
+  one person heard as two voices, which the page points out where the voices of a tile never
+  speak at once.
+- The voice library names people in a room on its own strength, by its usual rule: there the
+  screen names nobody, so it neither backs a voiceprint nor contradicts it.
+- Each voice of a room is named and remembered like any other.
+- A stray voice doesn't make a room. Somebody with a few seconds at a tile (less than 10 s of
+  their own speech there) is left alone, and the tile's one real voice still gets its name.
+- Without the speaker engine nothing tells the people of a room apart: speakers made from the
+  screen are the tiles, and a room is one speaker under the tile's name.
+
+Tried on real audio with a stand-in for the screen, there being no capture of a meeting with
+several people in one room: a 54-minute recording of five people in one room, given a timeline
+on which a single tile is marked throughout. It came out as one room of five voices (from 23
+minutes of speech down to one), none of them named by the screen and all five asked about.
+
+### Not in the recording
+
+A tile marked as speaking while the recording has no speech is somebody the recording didn't
+hear, typically whoever recorded, whose microphone the recorder didn't capture. A participant
+whose tile was marked for 20 s or more with nothing to hear, and for at least half the time it
+was marked, is listed among the speakers as not in the recording, by the tile's name and with
+how long. A notice above the transcript says that this person appears to have spoken for about
+that long, that the recording has no sound from them, and that if it is your own tile your
+microphone was probably not captured. Both show a few frames of the tile, marked, from inside
+such a stretch. A tile marked only briefly, or never (somebody who didn't speak), is not
+pointed out. The capture measured above had one such tile.
+
+### The voice library
+
+"Remember this voice", ticked when you name a voice, keeps its voiceprint under that name: a
+list of 192 numbers the model makes of the voice, by which it is known again in other
+recordings. It is only ever added by that tick, never by a machine's guess, and it takes 30 s of
+the voice speaking alone.
+
+- **Where.** In `people.json` in the settings folder, readable by its owner only: a voiceprint
+  identifies a person, and the library of sessions is often a synced or shared folder that goes
+  back to the phone. Each person has one print for each recording they were remembered from,
+  with the model that made it, the seconds of speech in it, the session and its date. What a
+  session keeps of matching is names and scores, never a print.
+- **The model** is the phone's: 3D-Speaker's ERes2Net (English, 26 MB, Apache 2.0), the same
+  file at the same revision and SHA-256 as the app pins (`speakers/VoiceModel.kt`; a test keeps
+  the two the same), run by sherpa-onnx as on the phone. A print is the average over ten-second
+  pieces of up to two minutes of the voice's longest stretches alone.
+- **The rule.** A voice is judged only on 30 s or more of its own speech, never a single turn,
+  against the person its print is most like (all that person's prints together, weighted by
+  their seconds). It is given that person's name when its speech taken together is 0.70 or
+  more alike (cosine similarity), leads the next person by 0.10, and is that person's piece
+  by piece as well: more than half of its ten-second pieces are each 0.60 or more alike. From
+  0.50 up to that the name is suggested; below, nothing. Prints of another model are not
+  compared. A match made before the pieces were compared can only suggest, until the voices
+  are matched again.
+- **People** are renamed (the voices given that person in your sessions follow) and deleted
+  with their prints (names you gave stay as plain names; names only matching gave go) in
+  Settings, where a switch turns the whole voice library off: nothing is remembered or matched
+  then, and what is in it stays until deleted.
+
+Measured on two recordings, each cut in two, with two people remembered from the first half
+and the second half matched against them. The meeting capture: both were known again (0.98
+alike, the other of the two 0.42 and 0.39), a third voice that wasn't remembered scored 0.37
+at best and was left alone, and one with 7 s of speech wasn't judged. Five people in one room
+on one microphone, 54 minutes: both were known again (0.92 and 0.97, the other of the two 0.34
+and 0.30), and two voices that weren't remembered scored 0.35 at most. A third that wasn't,
+with 65 s of speech, was 0.61 like one of the remembered people and far ahead of the other: by
+the rule as it first was (0.60 and the lead) it got that person's name, wrongly. Set print
+against print across the halves, the people of that room were 0.84 to 0.97 like themselves
+and 0.17 to 0.37 like each other, except that voice, 0.61 and 0.50 like two of the others.
+What told it apart was the pieces: none of its seven reached 0.60 (0.50 to 0.58), and every
+piece of every right match did (0.63 at the least). Hence 0.70 and the pieces, by which that
+match is a suggestion and the right ones on both recordings still apply. Two recordings are
+thin evidence for these numbers.
+
+sherpa-onnx 2.0.3 here and 1.13.8, which the app is built with, gave the same print to the
+last bit for the same audio (on a PC; not compared on a phone).
+
+### In the files
+
+```
+"names": {
+  "given":    {"1000": {"name": "Ada Lovelace", "at": 1790000000000, "person": "p4f2a9c81d3e", "from": "screen", "phoneName": "Ada"}},
+  "rejected": {"1001": ["Grace Hopper"]},
+  "evidence": {"<recording id>": {
+    "screen":     {"detector": "google-meet", "turns": "…",
+                   "tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 532000, "silentMs": 72000}],
+                   "voices": {"1000": {"speechMs": 610000, "aloneMs": 467000, "markedMs": 461000, "together": {"1001": 1200},
+                                       "names": [{"name": "Ada Lovelace", "ms": 442000, "moments": [{"t": 61000, "box": [8, 84, 428, 374]}]}]}}},
+    "voiceprint": {"model": "3dspeaker-eres2net-en-voxceleb-16k", "turns": "…",
+                   "voices": {"1000": {"seconds": 120.0, "matches": [{"person": "p4f2a9c81d3e", "name": "Ada Lovelace", "score": 0.83,
+                                                                        "pieces": [0.81, 0.86, 0.79]}]}}}}}
+},
+"screen": {"<recording id>": {"file": "screen-1.mp4", "fps": 2, "width": 1280, "height": 720, "frames": 3942, "bytes": 70317710,
+                              "read": {"detector": "google-meet", "reader": "…", "frames": 3942, "readFrames": 3935, "stepMs": 500,
+                                       "tiles": [{"name": "Ada Lovelace", "boxes": [[8, 84, 428, 374]], "seenMs": 1967500, "marked": [[1000, 4500, 0]]}]}}},
+"turns": {"<recording id>": {"model": "pandemonium", "modelName": "…", "at": 1790000000000, "audioDurationMs": 1800000, "voices": 2,
+                             "turns": [[400, 2640, 0], [1200, 1440, 1]]}}
+```
+
+`given` is what you said (`from`: the source of a suggestion you accepted; `person`: who it is in
+the voice library; `phoneName`: what the phone called the voice then). `evidence` is what each
+machine source measured, with the speaker turns it is about (`turns`): it is dropped when those
+change, and found again. A tile's `silentMs` is how long it was marked with no speech in the
+recording, and a match's `pieces` how like the stored voice each ten-second piece of the voice
+is. The thresholds are applied when the page is shown (`naming.py`), not when the evidence is
+kept. The top-level `turns` is what the speaker engine heard in a recording when it was run
+for its turns alone, the voices as it numbers them: it stays when the transcript is replaced,
+and is dropped with the transcript when the recording's audio is replaced by other audio.
+
+In `session.json`, a voice named by a machine carries where the name came from, `{"id": 1000,
+"name": "Ada Lovelace", "nameSource": "screen"}` (`voiceprint`, `screen` or
+`voiceprint+screen`), and a voice that is one of several at a tile carries the tile's name,
+`{"id": 1001, "room": "Ada Lovelace"}`. A recording whose speakers didn't come from the model
+that wrote its transcript says what told them apart: `"speakersFrom": "screen"`, or the id of
+the model whose turns they are (`"pandemonium"`). Its `speakers` then has a turn for each line
+that is somebody's, in the lines' order, and none for a line that is nobody's. The app ignores
+the three fields, and a name without the mark is a person's.
+
+Reading a screen, telling voices apart and matching voices are jobs like transcriptions, in the
+same queue (shown on the Jobs page and the session page); the phone is told of transcriptions
+only.
+
+## The recap
+
+With the summary model set up (Settings › Summaries for the phone), a session gets a recap: a
+title, a summary of a few sentences, the topics in order with the time each starts, the
+decisions made, the action items, and the questions left open. An action item has who is to do
+it (one or two of the session's voices, somebody named aloud, or nobody), the task, by when
+as it was said and as a date, the moment it was said, the words of the transcript it rests on,
+whether its owner committed to it, was given it by somebody else or is only implied, and how
+sure the model is.
+
+**When.** By itself, once a session's recordings are transcribed and their voices told apart
+and matched: the job waits until no other job is queued, so it reads what they leave, and it
+runs again when a transcription or the telling apart of voices leaves another transcript.
+`"autoRecap": false` in `config.json` (or `PUT /ui/api/settings`) leaves it to
+`POST /ui/api/sessions/{id}/recap`, which writes one on request. A line corrected by hand
+doesn't start it; the recap is then marked as made from another transcript (`stale`). Naming a
+voice needs no model: owners are kept by voice.
+
+The job unloads the speech model, loads the summary model ("Loading Gemma 4 26B") and then
+says which pass it is at ("Reading the meeting", "Looking for decisions and action items, 3 of
+8"). The model has to be all on the GPU: where a part of it doesn't fit, llama.cpp keeps the
+rest on the CPU without a word and it writes half a token a second where it should write a
+hundred. So how fast it writes is measured as it starts, and a model slower than five tokens a
+second is stopped and the job fails at once, saying why: "The GPU has 9.7 GB free and the
+model needs 14.8 GB". (The phone's replies are not refused; `GET /ui/api/summaries` has the
+speed as `tokensPerSecond`.) A recording that starts while the job runs has the machine: the
+job stops between two replies and is queued again.
+
+**How the model reads a meeting.** Twice. Once as a whole, for what it was about: the title, the
+summary, the topics and the open questions. Then in stretches of eight to ten minutes, told
+what the whole was about, for the decisions and the action items: asked about a whole hour at
+once it named one task and no decision, and stretch by stretch it names many more of them.
+The model runs with 32,768 tokens of context, which holds about an hour and a half of
+meeting; a longer one is read in parts for the first pass too, each told what the parts before
+it were about, with one more reply for the title and summary of the whole. Parts and stretches
+overlap by a minute, and what two of them both found is listed once. Every reply is held to a
+JSON schema as it is written (llama.cpp's constrained output), so it always parses, and an
+owner can only be one of the session's speakers or "nobody".
+
+**What is checked in code.** The model is good at saying what a meeting was about and is not
+relied on for who said what, or when:
+
+- An action item's quote must be in the transcript within two minutes of the time the model
+  gave, word for word or with four in five of its words in order. The item's moment is where
+  the quote is, and the quote kept is the transcript's own words.
+- Its owner must be the speaker of that quote, or be named in it as the one to do the thing.
+  Whoever only asks in it ("can you send it?", "should I ask her?") hasn't taken it on, and a
+  name after "to" or "with" is somebody it is done to.
+- An item that fails either is kept as *possible*, without an owner, with the reason.
+- The words of a due date must be in the transcript beside the quote. The date is worked out
+  from the day of the recording ("tomorrow", "by Friday", "the beginning of next week", "in
+  two weeks", "December 12"); words that name no day stay words.
+- A topic, a decision or a question keeps its time only if the transcript has that moment.
+- Of everything that sounds like a task the model says what it takes it for. A question, a joke
+  and what is already done are dropped; what was only said to be needed is kept as nobody's.
+  A "decision" that is a task found at the same moment is listed once, as the task.
+
+**Where it is kept.** In the sidecar (`recap`), and from there in `session.json` as the
+session's `summary`, in the shape the app writes: `text`, the topics as `keyPoints`, the action
+items as `actionItems` strings such as `"Ada Lovelace: send the draft (by Friday, Dec 11)"`
+(those somebody has first, then nobody's, then the possible ones, which say so), `title`,
+`basis`, `model` and `createdAt`. Beside them, which the app skips: `origin: "desktop"` and the
+lists themselves (`topics`, `decisions`, `actions`, `questions`). The phone's own summary of
+such a session gives way to it. The recap's title becomes the session's while the session is
+still called after the file it was imported from or after its date; a title you or the phone
+gave stays. `GET /ui/api/sessions/{id}` has it as `recap`, with whether one can be written and
+the job that is writing one, and the Markdown and text exports (and `notes.md`) start with it.
+
+Measured on two real meetings on an RTX A5000, with the model loaded (loading it takes 6 s
+more): a 54-minute meeting of five people in one room (10,750 words, 17,800 tokens) took 50 s
+in nine replies, a 33-minute video call (4,970 words, 8,000 tokens) 30 s in five. The model's
+server held 14.8 GB of GPU memory (15,138 MiB). Every quote kept was in the transcript, and every owner was
+the speaker of their quote. On the first meeting, set against a list of its action items made
+by hand, the recap had two of the five clear ones, both with the right owner, and neither of
+the two whose owner that list calls unsure got one; the three it missed were said in passing.
+Of the seventeen other things it listed there, thirteen were needs nobody took on (eight of
+them are in the hand-made list too, as decisions or open questions), and two were remarks it
+took for somebody's task. The transcript sets the limit: that one was lowercase, unpunctuated
+and full of misheard words. On the video call, with a punctuated transcript and named
+speakers, eight of the nine items with an owner were commitments that person made.
 
 ## API (phone)
 
@@ -519,7 +895,7 @@ many at once.
 
 **`POST /api/v1/reply`** — body `{"prompt": "<text>", "maxTokens": 140}` → `{"text": "<the model's
 reply>", "model": "gemma-4-26b-a4b"}`. The phone's summary prompts, answered by Gemma 4 26B as a
-single user turn (temperature 0.3, top-k 40, top-p 0.95, thinking off, 8,192 tokens of context);
+single user turn (temperature 0.3, top-k 40, top-p 0.95, thinking off, 32,768 tokens of context);
 one at a time. 400 for an empty prompt, over 60,000 characters, or `maxTokens` outside 1–2048;
 503 when the model isn't downloaded; 500 (with the reason) when it fails. The first request after
 a while loads the model, so allow a few minutes.
@@ -699,6 +1075,14 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
   for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
+- Addition: `nameSource` on a voice whose name a machine gave, and `speakersFrom` on a recording
+  whose speaker turns were made from a meeting's screen ([Who is who](#who-is-who)). Voices named
+  on the desktop carry their `name`, as the app writes it.
+- `jobs` lists transcriptions only: the jobs that read a screen, match voices or write a recap
+  are not the phone's business.
+- Addition: a session with a recap made on the desktop ([The recap](#the-recap)) carries it as
+  its `summary`, with `origin: "desktop"` and the lists `topics`, `decisions`, `actions` and
+  `questions` beside the fields the app reads; the phone's own summary is not kept beside it.
 - Addition: the streams routes, and `streams` in `ping`. A recording that is streaming in, or
   whose transcription hasn't run yet, shows its live text as `transcript` (with a
   `transcriptModel` such as `live-qwen3-asr-1.7b`) in `GET /api/v1/sessions/{id}`, but it
@@ -742,7 +1126,9 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   current line highlighted and followed during playback
   (scrolling by hand pauses following), the model that made it, and inline editing (double-click
   a line or use the pencil; Enter saves, Esc cancels); the speaker beside each line when the
-  recording has speaker turns ("Speaker 1", or the voice's name), and the model's limitations
+  recording has speaker turns ("Speaker 1", or the voice's name; click it to name the voice),
+  the Speakers card with each voice's name, where it came from, its suggestions and the
+  screen's evidence ([Who is who](#who-is-who)), and the model's limitations
   above a transcript by a model that has some; the title is editable in place;
   "Transcribe" with a model picker (which shows a model's limitations when it is picked) and live
   progress; export as Markdown, plain text or SRT, with the speakers and the limitations.
@@ -752,7 +1138,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   file is in.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (queue with
   progress, cancel), **Settings** (computer name shown to the phone, default model, the model for
-  live text, library folder, model status and limitations).
+  live text, library folder, model status and limitations, and Who is who: keeping a video's
+  picture, the voice library and the people in it).
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -782,7 +1169,15 @@ CPU after a CUDA error), AAC decoding of both containers (files made with PyAV),
 and video (what is copied, remuxed or encoded, channels, duplicates, both routes; every file is
 made in the test), the web UI's API
 (search, exports, edits, ranges, import, settings), the optional speaker-by-speaker model with a
-stand-in for its worker process, streams (the life of one, a piece sent at a stale offset, a
+stand-in for its worker process, who is who (names given, what they outlive and how they follow
+a voice; the resolver's rules, conflicts included; a meeting drawn frame by frame, its tiles,
+marks and labels found and read by a stand-in reader, speech measured against the marks,
+speakers told apart by the marks alone, an imported video ending up named; the voice library
+with tones for voices and a stand-in for the voiceprint model), the recap (an invented meeting
+and a stand-in for the summary model: what is asked, a quote that isn't in the transcript, an
+owner who didn't say it, a time that doesn't exist, due dates, a long meeting read in parts,
+the phone's shape, the exports, the job waiting for every other job, a model that writes far
+too slowly refused with the reason), streams (the life of one, a piece sent at a stale offset, a
 server killed in mid-stream and picked up again, one stopped in good order, a stream nobody
 sends to, notes and marks, live text from the fake engine, jobs waiting meanwhile, the web UI's
 routes and the phone's unchanged), the ADTS writer (frames, channels, a file cut short, a writer
@@ -822,6 +1217,12 @@ not part of the suite: it needs Chrome.
 | `audiocool_desktop/jobs.py` | SQLite job queue and the worker thread |
 | `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`; the optional `pandemonium.py` and the worker it runs in another environment, `pandemonium_worker.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
 | `audiocool_desktop/sessionfmt.py` | session.json validation, voices and speaker turns, Markdown/SRT/TXT exports |
+| `audiocool_desktop/naming.py` | who is who: what each source's evidence comes to, and which name a voice goes by |
+| `audiocool_desktop/recap.py` | a session's recap: what the summary model is asked, the checks on what it answers, the days of due dates, the recap as the phone's `summary` |
+| `audiocool_desktop/summaries.py` | the summary model: its download, llama.cpp's server and its life, replies as text (for the phone) or held to a JSON schema |
+| `audiocool_desktop/screen.py` | the reduced copy kept of an imported video's picture, and single frames out of it |
+| `audiocool_desktop/screenread.py` | reading a meeting's screen: layouts (detectors), the text reader, the timeline of marked tiles, speech measured against it, speakers told apart by it |
+| `audiocool_desktop/people.py` | the voice library (`people.json`), voiceprints with the phone's model, matching |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |
 | `audiocool_desktop/media.py` | probing audio and video files and storing them as recordings (copy, remux or encode) |
 | `audiocool_desktop/streams.py` | recordings that arrive in pieces: append at an offset, ending, picking up after a restart, live text and its saving |
@@ -847,6 +1248,20 @@ not part of the suite: it needs Chrome.
   streamed into a session that the phone also sends is dropped from that session's
   `session.json` the next time the phone sends it (the audio file stays in the folder): the
   phone's copy of a session replaces its recordings and notes.
-- Speaker labels (diarization) come only from the optional Pandemonium model; the other models
-  don't tell speakers apart. Voices can't be named in the web UI yet.
+- Speaker turns heard in the sound come only from the optional Pandemonium model. The other
+  models' transcripts get speakers only from a meeting's screen, where a video of one was
+  imported, and those are whoever the meeting app marked.
+- The recap is as good as the summary model and the transcript let it be: it misses tasks that
+  are taken on in passing, lists as action items things that were only said to be needed (as
+  nobody's), and now and then takes a remark for a decision. The checks keep a wrong owner and
+  a wrong time out; they can't tell whether a quote that is there means what the model made of
+  it, so every item shows its quote. English only: the checks on who takes a task on, and the
+  due dates, read English words. It is not sent to the phone unless the phone asks for the
+  session, and the app doesn't yet use it when it does.
+- Who is who: Google Meet's grid in its dark theme is the only layout read, and only that one
+  capture has been tried (Teams, Zoom, a presentation being shared, a light theme and more
+  participants than fit the grid have not). The screen can't tell the people of a room apart.
+  Names said aloud are not used yet. The voice library is the desktop's own: the phone's
+  remembered voices stay on the phone, and neither is sent to the other. A voiceprint is
+  biometric data about the people in your recordings; whether you may keep it is for you to know.
 - Of an imported video only the audio is kept, and only its first audio track.

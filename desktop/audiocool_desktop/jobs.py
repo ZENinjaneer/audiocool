@@ -1,8 +1,16 @@
-"""Transcription jobs: a queue in SQLite (so it survives restarts) and one background worker.
+"""Jobs: a queue in SQLite (so it survives restarts) and one background worker.
 
-Jobs run one at a time, oldest first. A job that was running when the server stopped is queued
-again on the next start. Statuses are those of the API: queued, running, done, error (a
-cancelled job ends as an error with the message "Cancelled").
+Jobs run one at a time, oldest first, except that a session's recap waits until nothing else
+is queued. A job that was running when the server stopped is queued again on the next start.
+Statuses are those of the API: queued, running, done, error (a cancelled job ends as an error
+with the message "Cancelled").
+
+Most jobs transcribe a recording with a model. The others work out who is who in one
+(``kind``): reading the screen of an imported video, having the model that tells voices apart
+find the speaker turns for another model's transcript, and matching the voices against the
+voice library. One more kind reads a session's transcript when all that is done and writes its
+recap (recap.py): a job of the session, with no recording. The phone is only ever told about
+the transcriptions.
 """
 
 from __future__ import annotations
@@ -22,6 +30,10 @@ log = logging.getLogger(__name__)
 
 ACTIVE = ("queued", "running")
 KEEP_FINISHED = 500
+#: What a job does. Reading a screen and matching voices have their kind for a model; finding
+#: the speaker turns has the model that finds them.
+TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP = "transcribe", "screen", "voices", "speakers", "recap"
+KINDS = (TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP)
 
 Runner = Callable[[dict, Callable[[float], None], Callable[[], bool]], dict | None]
 
@@ -72,6 +84,9 @@ class JobQueue:
                 )"""
             )
             self._db.execute("CREATE INDEX IF NOT EXISTS jobs_session ON jobs(session_id)")
+            # Queues made before there were other kinds of job hold transcriptions only.
+            if "kind" not in {row["name"] for row in self._db.execute("PRAGMA table_info(jobs)")}:
+                self._db.execute(f"ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT '{TRANSCRIBE}'")
             # Whatever was running when the server stopped starts over.
             n = self._db.execute(
                 "UPDATE jobs SET status='queued', progress=0, started_at=NULL WHERE status='running'"
@@ -87,6 +102,7 @@ class JobQueue:
             "id": r["id"],
             "sessionId": r["session_id"],
             "recordingId": r["recording_id"],
+            "kind": r["kind"],
             "model": r["model"],
             "status": r["status"],
             "progress": round(float(progress), 4),
@@ -132,19 +148,25 @@ class JobQueue:
 
     # -- changes ----------------------------------------------------------------------------
 
-    def submit(self, session_id: str, recording_id: str, model: str) -> dict:
-        """Queues a job, or returns the identical one already queued or running."""
+    def submit(self, session_id: str, recording_id: str, model: str, kind: str = TRANSCRIBE) -> dict:
+        """Queues a job, or returns the identical one already queued. One that is running is
+        the identical one only for a transcription: the other kinds look at what the recording
+        holds when they start, which may have changed since."""
+        if kind not in KINDS:
+            raise ValueError(f"unknown kind of job {kind!r}")
         with self._lock:
             r = self._db.execute(
-                "SELECT * FROM jobs WHERE session_id=? AND recording_id=? AND model=? AND status IN ('queued','running') ORDER BY seq LIMIT 1",
-                (session_id, recording_id, model),
+                "SELECT * FROM jobs WHERE session_id=? AND recording_id=? AND model=? AND kind=? AND status IN ('queued','running') ORDER BY seq DESC LIMIT 1"
+                if kind != TRANSCRIBE else
+                "SELECT * FROM jobs WHERE session_id=? AND recording_id=? AND model=? AND kind=? AND status IN ('queued','running') ORDER BY seq LIMIT 1",
+                (session_id, recording_id, model, kind),
             ).fetchone()
-            if r is not None:
+            if r is not None and (kind == TRANSCRIBE or r["status"] == "queued"):
                 return self._row(r)
             job_id = secrets.token_hex(6)
             self._db.execute(
-                "INSERT INTO jobs (id, session_id, recording_id, model, status, progress, created_at) VALUES (?,?,?,?, 'queued', 0, ?)",
-                (job_id, session_id, recording_id, model, now_ms()),
+                "INSERT INTO jobs (id, session_id, recording_id, model, kind, status, progress, created_at) VALUES (?,?,?,?,?, 'queued', 0, ?)",
+                (job_id, session_id, recording_id, model, kind, now_ms()),
             )
             self._prune()
         self._wake.set()
@@ -218,7 +240,9 @@ class JobQueue:
 
     def _next(self) -> dict | None:
         with self._lock:
-            r = self._db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY seq LIMIT 1").fetchone()
+            # A recap is made from what the other jobs leave, and with a model of its own: it runs
+            # when no other job is waiting, its session's or anybody's.
+            r = self._db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY (kind=?), seq LIMIT 1", (RECAP,)).fetchone()
             if r is None:
                 return None
             self._db.execute("UPDATE jobs SET status='running', progress=0, started_at=?, error=NULL WHERE id=?", (now_ms(), r["id"]))
@@ -263,7 +287,7 @@ class JobQueue:
         def cancelled() -> bool:
             return job_id in self._cancel or self._stop.is_set()
 
-        log.info("Job %s: transcribing %s/%s with %s", job_id, job["sessionId"], job["recordingId"], job["model"])
+        log.info("Job %s (%s): %s/%s with %s", job_id, job["kind"], job["sessionId"], job["recordingId"], job["model"])
         t0 = time.monotonic()
         try:
             outcome = self.runner(job, progress, cancelled) or {}

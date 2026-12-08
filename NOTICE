@@ -23,3 +23,18 @@ not part of this repository, and using them means taking on their licences:
 The same script fetches the code that runs them: Pandemonium's inference code
 (Apache-2.0, https://github.com/BUTSpeechFIT/Pandemonium) and NVIDIA NeMo
 (Apache-2.0, https://github.com/NVIDIA/NeMo).
+
+AudioCool Desktop's "Who is who" (desktop/README.md) downloads three models on first use, none
+of them part of this repository:
+
+- PP-OCRv5 mobile detection and PP-OCRv6 small recognition, by the PaddleOCR authors
+  (https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_safetensors,
+  https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_safetensors), Apache-2.0: they read the
+  names on a recorded meeting's screen.
+- The ERes2Net speaker-verification model of 3D-Speaker (Alibaba DAMO Academy, Apache-2.0,
+  https://github.com/modelscope/3D-Speaker), in the form sherpa-onnx publishes
+  (https://huggingface.co/csukuangfj/speaker-embedding-models): the same file the app uses for
+  its voiceprints.
+
+It is built with Pillow (MIT-CMU, https://github.com/python-pillow/Pillow) and sherpa-onnx
+(Apache-2.0, https://github.com/k2-fsa/sherpa-onnx).

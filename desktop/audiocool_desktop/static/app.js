@@ -46,6 +46,12 @@
     chip: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/></svg>',
     heading: '<svg viewBox="0 0 24 24"><path d="M6 4.5v15M18 4.5v15M6 12h12"/></svg>',
     image: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg>',
+    screen: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>',
+    user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+    down: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
+    info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5h.01"/></svg>',
+    target: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3.2M12 17.8V21M3 12h3.2M17.8 12H21"/></svg>',
+    arrowdown: '<svg viewBox="0 0 24 24"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -126,15 +132,18 @@
     return () => { stopped = true; clearTimeout(timer); };
   }
 
-  /** What to know about a model's transcripts (the model's "limitations"), as a notice; nothing
-   * for a model that has none. Shown where a model is chosen and above the transcripts it made. */
-  function limitsNotice(name, limits, cls = '') {
-    if (!Array.isArray(limits) || !limits.length) return '';
-    return html`<aside class="transcript-quality limits ${cls}" aria-label="Limitations">
-      <strong>Limitations of ${name}</strong><ul>${limits.map((x) => html`<li>${x}</li>`)}</ul></aside>`;
-  }
-  /** A colour for each speaker, by where the voice comes among the session's (as "Speaker 2" is numbered). */
-  const SPEAKER_HUES = [228, 18, 150, 285, 190, 42, 330, 95];
+  /** Where a voice's name came from, in words and as a small mark: a person's word has no mark. */
+  const NAME_SOURCES = {
+    you: { words: 'named by you' },
+    phone: { words: 'named on the phone', icons: ['phone'] },
+    voiceprint: { words: 'recognized by voice', icons: ['wave'] },
+    screen: { words: 'read from the screen', icons: ['screen'] },
+    'voiceprint+screen': { words: 'recognized by voice, and read from the screen', icons: ['wave', 'screen'] },
+    context: { words: 'from what was said', icons: ['speech'] },
+  };
+  /** What a job that isn't a transcription is doing. */
+  const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart' };
+  const jobDoes = (j, what) => JOB_KINDS[j.kind] || what;
 
   function closeMenus(except) {
     $$('.menu-pop').forEach((m) => { if (m !== except) m.hidden = true; });
@@ -245,63 +254,97 @@
   // ---------------------------------------------------------------------------------------
   // Library
 
+  /** What a session is doing or lacks, where there is something to say: a session that is simply
+   * transcribed says nothing, so that the ones that want attention stand out. */
   function statusBadge(s) {
     // A recording is streaming into it right now (the Record page, or another recorder).
     if (s.streams && s.streams.length) return html`<span class="badge rec run"><span class="dot"></span>Recording</span>`;
     const running = s.activeJobs.find((j) => j.status === 'running');
     if (running) {
-      const pct = Math.round(running.progress * 100);
-      return html`<span class="badge accent run" title="${running.phase || ''}"><span class="dot"></span>Transcribing ${pct}%</span><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div>`;
+      const done = Math.round(running.progress * 100);
+      return html`<span class="badge accent run" title="${running.phase || ''}"><span class="dot"></span>${jobDoes(running, 'Transcribing')} ${done}%</span><div class="progress ${done === 0 ? 'indet' : ''}"><div style="width:${done}%"></div></div>`;
     }
     if (s.activeJobs.length) return html`<span class="badge accent run"><span class="dot"></span>Queued</span>`;
     const recs = s.recordings;
-    if (!recs.length) return html`<span class="badge">Notes only</span>`;
+    if (!recs.length) return html`<span class="muted">Notes only</span>`;
     const desktop = recs.filter((r) => r.transcriptSource === 'desktop' || r.transcriptSource === 'phone-edited');
-    const models = [...new Set(recs.filter((r) => r.transcriptSource === 'desktop').map((r) => r.modelName))];
     if (desktop.length === recs.length) {
-      return html`<span class="badge ok">${icon('check')}Transcribed</span><span class="muted small">${models.join(', ') || 'edited'}</span>`;
+      const asks = s.people ? s.people.toConfirm : 0;
+      const models = [...new Set(recs.filter((r) => r.transcriptSource === 'desktop').map((r) => r.modelName))];
+      return asks ? html`<span class="badge warn" title="Names a machine suggests, for you to confirm">${plural(asks, 'name')} to confirm</span>` : html`<span class="done" title="Transcribed${models.length ? ` with ${models.join(', ')}` : ''}"></span>`;
     }
     if (s.lastError && !desktop.length) return html`<span class="badge err" title="${s.lastError}">${icon('alert')}Failed</span>`;
     if (!recs.some((r) => r.hasAudio)) return html`<span class="badge warn">Waiting for audio</span>`;
-    if (desktop.length) return html`<span class="badge ok">${desktop.length} of ${recs.length} transcribed</span>`;
-    if (recs.some((r) => r.transcriptSource === 'live')) return html`<span class="badge">Live text only</span>`;
-    if (recs.some((r) => r.transcriptSource === 'phone')) return html`<span class="badge">Phone transcript</span>`;
-    return html`<span class="badge">Not transcribed</span>`;
+    if (desktop.length) return html`<span class="muted">${desktop.length} of ${recs.length} transcribed</span>`;
+    if (recs.some((r) => r.transcriptSource === 'live')) return html`<span class="muted">Live text only</span>`;
+    if (recs.some((r) => r.transcriptSource === 'phone')) return html`<span class="muted">Phone transcript</span>`;
+    return html`<span class="muted">Not transcribed</span>`;
   }
 
+  const dayOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const daysAgo = (ms) => Math.round((dayOf(new Date()) - dayOf(new Date(ms))) / 86400000);
+
   function groupLabel(ms) {
-    const d = new Date(ms), now = new Date();
-    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const diff = Math.round((day(now) - day(d)) / 86400000);
+    const diff = daysAgo(ms);
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Yesterday';
     if (diff < 7) return 'This week';
-    return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    return new Date(ms).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
-  function sessionCard(s) {
-    const d = new Date(s.createdAt);
+  /** When a session was made, as its row says it under the label of its group: the time for
+   * today's and yesterday's, the day for this week's, the date for the rest. */
+  function whenLabel(ms) {
+    const d = new Date(ms), diff = daysAgo(ms);
+    if (diff < 2) return fmtClock(ms);
+    if (diff < 7) return `${d.toLocaleDateString(undefined, { weekday: 'short' })} ${d.getDate()}`;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  /** Who was in a session: the names in use, and how many more were told apart. */
+  function peopleLine(s) {
+    const people = s.people;
+    if (!people || !people.count) return '';
+    const names = people.names.slice(0, 3), more = people.count - names.length;
+    if (!names.length) return `${plural(people.count, 'speaker')}, not named yet`;
+    return names.join(', ') + (more > 0 ? ` and ${more} more` : '');
+  }
+
+  /** A session as a row of a list: when, what and who, how long, and its state. */
+  function sessionCard(s, when = whenLabel(s.createdAt)) {
     const recs = s.recordings.length;
-    return html`<a class="card session-card" href="#/session/${encodeURIComponent(s.id)}">
-      ${s.thumbnail
-        ? html`<img class="session-thumb" src="${s.thumbnail}" alt="" loading="lazy">`
-        : html`<div class="session-date"><span class="m">${d.toLocaleDateString(undefined, { month: 'short' })}</span><span class="d">${d.getDate()}</span></div>`}
-      <div style="min-width:0">
-        <div class="session-title">${s.title || 'Untitled'}</div>
-        <div class="session-meta">
-          <span>${icon('clock')}${fmtClock(s.createdAt)}</span><span class="sep"></span>
-          <span>${icon('mic')}${recs ? fmtDuration(s.durationMs) : 'no audio'}</span><span class="sep"></span>
-          <span>${icon('note')}${plural(s.noteCount, 'note')}</span>
-          ${recs > 1 ? html`<span class="sep"></span><span>${recs} recordings</span>` : ''}
-        </div>
-      </div>
-      <div class="session-status">${statusBadge(s)}</div>
+    const who = peopleLine(s);
+    const facts = [recs ? fmtDuration(s.durationMs) : null, s.noteCount ? plural(s.noteCount, 'note') : null, recs > 1 ? `${recs} recordings` : null].filter(Boolean).join(' · ');
+    return html`<a class="session-card" href="#/session/${encodeURIComponent(s.id)}" title="${fmtDateTime(s.createdAt)}">
+      <span class="session-when">${when}</span>
+      <span class="session-main">${s.thumbnail ? html`<img class="session-thumb" src="${s.thumbnail}" alt="" loading="lazy">` : ''}
+        <div><div class="session-title">${s.title || 'Untitled'}</div>${who ? html`<div class="session-people">${who}</div>` : ''}</div></span>
+      <span class="session-facts">${facts}</span>
+      <span class="session-status">${statusBadge(s)}</span>
     </a>`;
   }
 
   routes.library = async (el) => {
     el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
     let last = '';
+    let wanted = ''; // what is typed in the filter: rows are shown whose title or people have every word of it
+    const matches = (s) => {
+      const text = `${s.title || ''} ${s.people ? s.people.names.join(' ') : ''}`.toLowerCase();
+      return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+    };
+    function draw(data) {
+      const list = data.sessions.filter(matches);
+      const box = $('#sessions', el);
+      if (!box) return;
+      if (!list.length) { box.innerHTML = out(html`<p class="muted">No session's title or people match “${wanted}”.</p>`); return; }
+      const groups = [];
+      for (const s of list) {
+        const g = groupLabel(s.createdAt);
+        if (!groups.length || groups[groups.length - 1].label !== g) groups.push({ label: g, rows: [] });
+        groups[groups.length - 1].rows.push(sessionCard(s));
+      }
+      box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`));
+    }
     async function load() {
       const data = await api('/sessions');
       const sig = JSON.stringify(data);
@@ -309,34 +352,35 @@
       last = sig;
       const list = data.sessions;
       const total = list.reduce((a, s) => a + s.durationMs, 0);
-      let body;
       if (!list.length) {
-        body = html`<div class="card empty">
-          <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
-          <h2>No sessions yet</h2>
-          <p>Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
-             Sessions are kept in <span class="mono">${data.library}</span>.</p>
-          <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a><a class="btn" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
-        </div>`;
-      } else {
-        let group = null;
-        const parts = [];
-        for (const s of list) {
-          const g = groupLabel(s.createdAt);
-          if (g !== group) { parts.push(html`<div class="group-label">${g}</div>`); group = g; }
-          parts.push(sessionCard(s));
-        }
-        body = html`<div class="sessions">${parts}</div>`;
+        el.innerHTML = out(html`
+          <div class="page-head"><div><h1>Library</h1><div class="sub">No sessions yet</div></div></div>
+          <div class="card empty">
+            <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
+            <h2>No sessions yet</h2>
+            <p>Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
+               Sessions are kept in <span class="mono">${data.library}</span>.</p>
+            <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a><a class="btn" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
+          </div>`);
+        return;
       }
-      el.innerHTML = out(html`
-        <div class="page-head">
-          <div><h1>Library</h1><div class="sub">${plural(list.length, 'session')}${list.length ? html` · ${fmtDuration(total)} of audio` : ''}</div></div>
-          <div class="spacer"></div>
-          <a class="btn primary" href="#/">${icon('mic')}Record</a>
-          <a class="btn" href="#/import">${icon('upload')}Import</a>
-          <a class="btn" href="#/pair">${icon('phone')}Pair phone</a>
-        </div>
-        ${body}`);
+      // The head stays as it is while the list is drawn again, so that what is typed in the filter isn't lost.
+      if (!$('#sessions', el)) {
+        el.innerHTML = out(html`
+          <div class="page-head">
+            <div><h1>Library</h1><div class="sub" id="lib-sub"></div></div>
+            <div class="spacer"></div>
+            <div class="lib-tools">
+              <label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or person" aria-label="Filter sessions by title or person" spellcheck="false"></label>
+              <a class="btn primary" href="#/">${icon('mic')}Record</a>
+              <a class="btn" href="#/import">${icon('upload')}Import</a>
+            </div>
+          </div>
+          <div id="sessions"></div>`);
+        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(JSON.parse(last)); });
+      }
+      $('#lib-sub', el).textContent = `${plural(list.length, 'session')} · ${fmtDuration(total)} of audio`;
+      draw(data);
     }
     await load();
     return { cleanup: poll(load, 3000) };
@@ -392,7 +436,37 @@
 
   const LEAD_IN_MS = 3000; // a note plays from a little before it, like on the phone
   const LINE_LEAD_MS = 150; // a transcript line starts a hair early so its first word is heard whole
+  /** Within a speaker's turn a new paragraph begins after a pause this long, or this many lines, or this much time. */
+  const PARA_PAUSE_MS = 2000, PARA_LINES = 5, PARA_MS = 40000;
   const audio = $('#audio');
+
+  /** The notices somebody has put away, kept in this browser. What to know about a model is put
+   * away for every session; a notice about one recording, for that recording. */
+  const putAway = {
+    kept: null,
+    all() {
+      if (this.kept) return this.kept;
+      try { const v = JSON.parse(localStorage.getItem('ac-notices') || '[]'); this.kept = Array.isArray(v) ? v : []; } catch (e) { this.kept = []; }
+      return this.kept;
+    },
+    has(key) { return this.all().includes(key); },
+    add(key) {
+      this.kept = this.all().filter((x) => x !== key).concat(key).slice(-500);
+      try { localStorage.setItem('ac-notices', JSON.stringify(this.kept)); } catch (e) { /* private mode: for this visit */ }
+    },
+  };
+
+  /** A length of time to the second: "58 s", "2 min 26 s", "1 h 05 min". */
+  function fmtSpan(ms) {
+    const t = Math.round((ms || 0) / 1000);
+    if (t < 60) return `${t} s`;
+    if (t < 3600) return `${Math.floor(t / 60)} min ${pad2(t % 60)} s`;
+    return `${Math.floor(t / 3600)} h ${pad2(Math.floor((t % 3600) / 60))} min`;
+  }
+  const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+  const num = (n) => Number(n || 0).toLocaleString('en-US');
+  const nWords = (n) => `${num(n)} ${n === 1 ? 'word' : 'words'}`;
+  const oneName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase();
 
   routes.session = async (el, r) => {
     const sid = r.args[0];
@@ -406,14 +480,20 @@
       return null;
     }
     if (!INFO) await loadInfo();
+    el.classList.add('view-session');
     let recIdx = 0;
     let follow = true;
     let editing = false;
     let lastSig = '';
-    let activeLine = -1, activeNote = null;
+    let activeLine = -1, activeEl = null, activeNote = null;
     let raf = 0;
     let wasActive = new Set(data.jobs.filter((j) => j.status === 'queued' || j.status === 'running').map((j) => j.id));
     let pendingSeek = null;
+    let naming = null; // the voice whose name is being typed, if one is
+    let namingAt = null; // where: the name that was clicked in the transcript, or null for the Speakers tab
+    let sideTab = null; // the tab of the panel beside the transcript that is open
+    let pane = 'transcript'; // on a narrow window: the transcript, or the panel
+    const openRows = new Set(); // the rows of the Speakers tab that are open
 
     const s = () => data.session;
     const rec = () => s().recordings[recIdx];
@@ -427,32 +507,31 @@
     }
     pickRecording(r.params);
 
+    /** The model picker and its button: transcribing is for every recording of the session. */
+    const transcribeForm = (again) => {
+      const models = INFO ? INFO.models : [];
+      const defaultModel = INFO ? INFO.defaultModel : '';
+      const picker = html`<select class="select" id="model" aria-label="Model">
+        ${models.map((m) => html`<option value="${m.id}" ${m.id === defaultModel ? 'selected' : ''}>${m.name}${m.device === 'cpu' && !m.id.endsWith('-cpu') ? ' (CPU)' : ''}</option>`)}</select>`;
+      const button = html`<button class="btn primary" id="transcribe" type="button">${icon('wave')}${again ? 'Transcribe again' : 'Transcribe'}</button>`;
+      if (!again) return html`<div class="split-btn" title="Transcribe every recording in this session">${picker}${button}</div><div id="model-note"></div>`;
+      return html`<div class="menu-form">
+        <h3>Transcribe again</h3>${picker}<div id="model-note"></div>
+        <span class="small muted">Replaces the transcript of every recording in this session. The names you gave stay with their voices.</span>${button}</div>`;
+    };
+
     function render() {
       const sess = s();
       const recs = sess.recordings;
-      const models = INFO ? INFO.models : [];
-      const defaultModel = INFO ? INFO.defaultModel : '';
-      const anyDesktop = data.summary.recordings.some((x) => x.transcriptSource === 'desktop');
+      const transcribed = data.summary.recordings.some((x) => x.transcriptSource);
+      if (namingAt) { naming = null; namingAt = null; } // a name field under a name in the transcript goes with the transcript
       el.innerHTML = out(html`
-        <a class="back" href="#/library">${icon('left')}Library</a>
         <div class="session-head">
+          <a class="back" href="#/library">${icon('left')}Library</a>
           <h1 class="title-edit" id="title" contenteditable="true" spellcheck="false" title="Click to rename">${sess.title || 'Untitled'}</h1>
-          <div class="session-sub">
-            <div class="session-meta">
-              <span>${fmtDateTime(sess.createdAt)}</span><span class="sep"></span>
-              <span>${recs.length ? fmtDuration(data.summary.durationMs) : 'no audio'}</span><span class="sep"></span>
-              <span>${plural(sess.notes.length, 'note')}</span>
-              ${recs.length > 1 ? html`<span class="sep"></span><span>${recs.length} recordings</span>` : ''}
-            </div>
           <div class="actions">
-            ${recs.length ? html`<div class="split-btn" title="Transcribe every recording in this session">
-              <select class="select" id="model" aria-label="Model">
-                ${models.map((m) => html`<option value="${m.id}" ${m.id === defaultModel ? 'selected' : ''}>${m.name}${m.device === 'cpu' && !m.id.endsWith('-cpu') ? ' (CPU)' : ''}</option>`)}
-              </select>
-              <button class="btn primary" id="transcribe">${icon('wave')}${anyDesktop ? 'Re-transcribe' : 'Transcribe'}</button>
-            </div>` : ''}
             <div class="menu">
-              <button class="btn" data-menu>${icon('download')}Export</button>
+              <button class="btn" type="button" data-menu>${icon('download')}Export</button>
               <div class="menu-pop" hidden>
                 <a href="/ui/api/sessions/${encodeURIComponent(sid)}/export.md" download>${icon('note')}<span>Markdown<span class="desc">Notes and transcript (.md)</span></span></a>
                 <a href="/ui/api/sessions/${encodeURIComponent(sid)}/export.txt" download>${icon('note')}<span>Plain text<span class="desc">Notes and transcript (.txt)</span></span></a>
@@ -460,37 +539,60 @@
               </div>
             </div>
             <div class="menu">
-              <button class="icon-btn" data-menu aria-label="More">${icon('dots')}</button>
+              <button class="icon-btn" type="button" data-menu id="more" aria-label="More">${icon('dots')}</button>
               <div class="menu-pop" hidden>
-                <button id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>
+                ${recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : ''}
+                <button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>
                 <div class="hr"></div>
-                <button id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">Removes the folder from the library</span></span></button>
+                <button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">Removes the folder from the library</span></span></button>
               </div>
             </div>
           </div>
+          <div class="session-meta">
+            <span>${fmtDateTime(sess.createdAt)}</span><span class="sep"></span>
+            <span>${recs.length ? fmtDuration(data.summary.durationMs) : 'no audio'}</span><span class="sep"></span>
+            <span>${plural(sess.notes.length, 'note')}</span>
+            ${recs.length > 1 ? html`<span class="sep"></span><span>${recs.length} recordings</span>` : ''}
+            <span id="model-by" hidden><span class="sep"></span><span class="model-label" id="model-label"></span></span>
           </div>
         </div>
-        <div id="model-note"></div>
-        <div id="banner"></div>
-        ${recs.length > 1 ? html`<div class="rec-tabs" role="tablist">${recs.map((x, i) => html`<button class="rec-tab ${i === recIdx ? 'active' : ''}" data-rec="${i}" role="tab">Recording ${i + 1} · ${fmtTime(data.summary.recordings[i].durationMs)}</button>`)}</div>` : ''}
-        ${recs.length ? html`<div class="card player" id="player"></div>` : ''}
-        <div class="pane-tabs"><button class="rec-tab active" data-pane="transcript">Transcript</button><button class="rec-tab" data-pane="notes">Notes (${sess.notes.length})</button></div>
-        <div class="panes" data-tab="transcript">
-          <section class="card pane pane-notes">
-            <div class="pane-head"><h3>Notes</h3><span class="muted small">${sess.notes.length}</span></div>
-            <div class="pane-body scroll" id="notes"></div>
+        ${recs.length > 1 ? html`<div class="rec-tabs" role="tablist">${recs.map((x, i) => html`<button class="rec-tab ${i === recIdx ? 'active' : ''}" type="button" data-rec="${i}" role="tab">Recording ${i + 1} · ${fmtTime(data.summary.recordings[i].durationMs)}</button>`)}</div>` : ''}
+        <div class="tabs view-tabs" role="tablist" aria-label="Parts of this session" id="view-tabs"></div>
+        ${recs.length ? html`<div class="player" id="player"></div>` : ''}
+        <div class="session-body" id="session-body">
+          <aside class="card side" id="side" aria-label="About this session">
+            <div class="tabs" role="tablist" aria-label="About this session" id="side-tabs"></div>
+            <div class="tab-panels" id="tab-panels">
+              <div class="tab-panel" id="tab-speakers" role="tabpanel" hidden></div>
+              <div class="tab-panel" id="tab-stats" role="tabpanel" hidden></div>
+              <div class="tab-panel" id="tab-notes" role="tabpanel" hidden><div class="notes" id="notes"></div></div>
+              <div class="tab-panel" id="tab-details" role="tabpanel" hidden></div>
+            </div>
+          </aside>
+          <section class="reading" aria-label="Transcript">
+            <div id="banner"></div>
+            <div id="notices"></div>
+            <div class="card transcript" id="transcript"></div>
           </section>
-          <section class="card pane pane-transcript">
-            <div class="pane-head"><h3>Transcript</h3><span class="model-label" id="model-label"></span><span class="grow"></span>
-              <label class="toggle"><input type="checkbox" id="follow" ${follow ? 'checked' : ''}>Follow playback</label></div>
-            <div class="pane-body scroll" id="transcript"></div>
-          </section>
-        </div>`);
+        </div>
+        <button class="now-pill" type="button" id="now-pill" hidden>${icon('arrowdown')}<span></span></button>`);
       bindHead();
       renderPlayer();
+      renderSpeakers();
+      renderStats();
       renderNotes();
+      renderDetails();
       renderTranscript();
+      renderTabs();
       renderBanner();
+    }
+
+    /** Draws the page again where it stands: the window and the panel keep their places. */
+    function redraw() {
+      const y = window.scrollY, side = $('#tab-panels', el) ? $('#tab-panels', el).scrollTop : 0;
+      render();
+      if ($('#tab-panels', el)) $('#tab-panels', el).scrollTop = side;
+      window.scrollTo(0, y);
     }
 
     // -- header ------------------------------------------------------------------------
@@ -511,35 +613,9 @@
           toast('Renamed');
         } catch (e) { title.textContent = before; toast(e.message, 'err'); }
       });
-      // Picking a model that has limitations says what they are, before it is used.
-      const picker = $('#model', el);
-      const showLimits = () => {
-        const m = (INFO ? INFO.models : []).find((x) => x.id === picker.value);
-        $('#model-note', el).innerHTML = out(m ? limitsNotice(m.name, m.limitations, 'model-note') : '');
-      };
-      if (picker) { picker.addEventListener('change', showLimits); showLimits(); }
-      const tb = $('#transcribe', el);
-      if (tb) tb.addEventListener('click', async () => {
-        if (data.summary.recordings.some((x) => x.edited) && !confirm('Transcribing again replaces the transcript, including the lines you corrected. Continue?')) return;
-        tb.disabled = true;
-        try {
-          const model = $('#model', el).value;
-          const res = await api(`/sessions/${encodeURIComponent(sid)}/transcribe`, { method: 'POST', json: { model, recordingIds: null } });
-          res.jobs.forEach((j) => wasActive.add(j.id));
-          toast(`Queued ${plural(res.jobs.length, 'recording')} for ${INFO.models.find((m) => m.id === model)?.name || model}`);
-          await refresh(true);
-        } catch (e) { toast(e.message, 'err'); }
-        tb.disabled = false;
-      });
       $$('[data-rec]', el).forEach((b) => b.addEventListener('click', () => {
         recIdx = Number(b.dataset.rec);
-        $$('[data-rec]', el).forEach((x) => x.classList.toggle('active', x === b));
-        activeLine = -1; activeNote = null;
-        renderPlayer(); renderNotes(); renderTranscript();
-      }));
-      $$('[data-pane]', el).forEach((b) => b.addEventListener('click', () => {
-        $('.panes', el).dataset.tab = b.dataset.pane;
-        $$('[data-pane]', el).forEach((x) => x.classList.toggle('active', x === b));
+        redraw();
       }));
       $('#copy-folder', el).addEventListener('click', async () => {
         try { await navigator.clipboard.writeText(data.folder); toast('Folder path copied'); } catch (e) { toast(data.folder); }
@@ -550,11 +626,70 @@
         if (!confirm(`Delete “${s().title}” and its audio from the library?\n\n${data.folder}\n\nThis can't be undone (the phone keeps its copy).`)) return;
         try { await api(`/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }); toast('Session deleted'); location.hash = '#/library'; } catch (e) { toast(e.message, 'err'); }
       });
-      $('#follow', el).addEventListener('change', (e) => { follow = e.target.checked; if (follow) scrollToActive(true); });
-      const tr = $('#transcript', el);
-      const stopFollow = () => { if (follow && !audio.paused) { follow = false; $('#follow', el).checked = false; } };
-      tr.addEventListener('wheel', stopFollow, { passive: true });
-      tr.addEventListener('touchmove', stopFollow, { passive: true });
+    }
+
+    /** The model picker, wherever it stands just now: in the page's menu, or where the transcript will be. */
+    function bindTranscribe() {
+      // Picking a model that has limitations says what they are, before it is used.
+      const picker = $('#model', el), note = $('#model-note', el);
+      const showLimits = () => {
+        const m = (INFO ? INFO.models : []).find((x) => x.id === picker.value);
+        const limits = m && Array.isArray(m.limitations) ? m.limitations : [];
+        note.innerHTML = out(limits.length ? html`<div class="limits-note small"><strong>Limitations of ${m.name}</strong><ul>${limits.map((x) => html`<li>${x}</li>`)}</ul></div>` : '');
+      };
+      if (picker && note) { picker.addEventListener('change', showLimits); showLimits(); }
+      const tb = $('#transcribe', el);
+      if (tb) tb.addEventListener('click', async () => {
+        if (data.summary.recordings.some((x) => x.edited) && !confirm('Transcribing again replaces the transcript, including the lines you corrected. Continue?')) return;
+        tb.disabled = true;
+        try {
+          const model = $('#model', el).value;
+          const res = await api(`/sessions/${encodeURIComponent(sid)}/transcribe`, { method: 'POST', json: { model, recordingIds: null } });
+          res.jobs.forEach((j) => wasActive.add(j.id));
+          toast(`Queued ${plural(res.jobs.length, 'recording')} for ${INFO.models.find((m) => m.id === model)?.name || model}`);
+          closeMenus();
+          await refresh(true);
+        } catch (e) { toast(e.message, 'err'); }
+        tb.disabled = false;
+      });
+    }
+
+    // -- tabs: the panel beside the transcript -----------------------------------------
+    const TABS = { speakers: 'Speakers', stats: 'Stats', notes: 'Notes', details: 'Details' };
+    let tabsThere = ['notes', 'details'];
+
+    function renderTabs() {
+      const { order } = voiceColours();
+      const scr = rec() && data.who.screens[rec().id];
+      const engine = speakerEngine();
+      tabsThere = [(order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats', 'notes', 'details'].filter(Boolean);
+      // The panel opens on its first tab; where that would be Speakers with nobody told apart yet
+      // (the tab is there to offer it), and the session has notes, on the notes.
+      if (!tabsThere.includes(sideTab)) sideTab = !order.length && !scr && s().notes.length ? 'notes' : tabsThere[0];
+      const counts = { speakers: order.length, notes: s().notes.length };
+      const asks = toConfirm().length;
+      const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
+      $('#side-tabs', el).innerHTML = out(tabsThere.map((key) => tab(key, key === sideTab)));
+      $('#view-tabs', el).innerHTML = out([tab('transcript', pane === 'transcript'), ...tabsThere.map((key) => tab(key, pane === 'side' && key === sideTab))]);
+      const body = $('#session-body', el);
+      body.dataset.pane = pane;
+      body.dataset.side = sideTab;
+      $$('.tab-panel', el).forEach((p) => { p.hidden = p.id !== `tab-${sideTab}`; });
+    }
+    /** Opens a tab of the panel (on a narrow window the panel takes the transcript's place). */
+    function showTab(key) {
+      if (key === 'transcript') pane = 'transcript'; else { pane = 'side'; sideTab = key; }
+      renderTabs();
+      if (pane === 'transcript') markActive(audio.currentTime * 1000, true);
+    }
+    /** Opens the Details tab at one of its parts, and marks it for a moment. */
+    function showDetail(id) {
+      showTab('details');
+      const part = document.getElementById(id);
+      if (!part) return;
+      part.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      part.classList.remove('flash');
+      requestAnimationFrame(() => part.classList.add('flash'));
     }
 
     // -- player ------------------------------------------------------------------------
@@ -569,13 +704,23 @@
       return s().notes.filter((n) => n.recId === r0.id && n.offsetMs != null).sort((a, b) => a.offsetMs - b.offsetMs);
     }
 
+    /** The stretches the transcript's review points at: sound without words, and words whose timing was estimated. */
+    function flagged() {
+      const quality = recInfo() && recInfo().quality;
+      if (!quality) return [];
+      const valid = (g) => g && Number.isFinite(g.s) && Number.isFinite(g.e) && g.s >= 0 && g.e >= g.s;
+      const gaps = (Array.isArray(quality.gaps) ? quality.gaps : []).filter((g) => valid(g) && g.audible);
+      const estimates = (Array.isArray((quality.alignment || {}).estimatedTiming) ? quality.alignment.estimatedTiming : []).filter(valid);
+      return [...gaps.map((g) => ({ s: g.s, e: g.e, what: 'Untranscribed audio' })), ...estimates.map((g) => ({ s: g.s, e: g.e, what: 'Estimated word timing' }))];
+    }
+
     function renderPlayer() {
       const box = $('#player', el);
       if (!box) return;
       const info = recInfo();
       if (!info.hasAudio) {
         audio.removeAttribute('src');
-        box.innerHTML = out(html`<div class="row muted">${icon('alert')}<span>The audio for this recording (${rec().file}) hasn't arrived from the phone yet.</span></div>`);
+        box.innerHTML = out(html`<div class="player-row muted">${icon('alert')}<span>The audio for this recording (${rec().file}) hasn't arrived from the phone yet.</span></div>`);
         return;
       }
       const src = `/ui/api/sessions/${encodeURIComponent(sid)}/audio/${encodeURIComponent(rec().id)}`;
@@ -586,28 +731,30 @@
         audio.load();
       }
       const total = durationMs() || 1;
-      const markers = linkedNotes().map((n) => html`<div class="seek-marker" data-note="${n.id}" style="left:${Math.min(100, (n.offsetMs / total) * 100)}%"></div>`);
+      const at = (ms) => Math.min(100, (ms / total) * 100);
+      const markers = linkedNotes().map((n) => html`<div class="seek-marker" data-note="${n.id}" style="left:${at(n.offsetMs)}%"></div>`);
+      const flags = flagged().map((g) => html`<div class="seek-flag" data-review-ms="${g.s}" data-what="${g.what}" style="left:${at(g.s)}%;width:${Math.max(0, at(g.e) - at(g.s))}%"></div>`);
       box.innerHTML = out(html`
         <div class="player-row">
-          <button class="play-btn" id="play" aria-label="Play">${icon(audio.paused ? 'play' : 'pause')}</button>
-          <button class="icon-btn" id="back" title="Back 10 s (←)" aria-label="Back 10 seconds">${icon('back')}</button>
-          <button class="icon-btn" id="fwd" title="Forward 10 s (→)" aria-label="Forward 10 seconds">${icon('fwd')}</button>
-          <div class="seek" id="seek" role="slider" aria-label="Position" tabindex="0">
-            <div class="seek-track"></div><div class="seek-fill"></div>${markers}<div class="seek-thumb"></div>
+          <button class="icon-btn" id="back" type="button" title="Back 10 s (the ← key: 5 s)" aria-label="Back 10 seconds">${icon('back')}</button>
+          <button class="play-btn" id="play" type="button" title="Play or pause (Space)" aria-label="Play">${icon(audio.paused ? 'play' : 'pause')}</button>
+          <button class="icon-btn" id="fwd" type="button" title="Forward 10 s (the → key: 5 s)" aria-label="Forward 10 seconds">${icon('fwd')}</button>
+          <span class="time" id="time">00:00</span>
+          <div class="seek" id="seek" role="slider" aria-label="Position" aria-valuemin="0" aria-valuemax="${Math.round(total / 1000)}" tabindex="0">
+            <div class="seek-track"></div><div class="seek-fill"></div>${markers}${flags}<div class="seek-thumb"></div>
             <div class="seek-hover" hidden></div>
           </div>
-          <span class="time" id="time">00:00 / ${fmtTime(total)}</span>
+          <span class="time total">${fmtTime(total)}</span>
           <select class="select speed" id="speed" aria-label="Playback speed">
             ${[0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => html`<option value="${v}" ${audio.playbackRate === v ? 'selected' : ''}>${v}×</option>`)}
           </select>
-        </div>
-        <div class="player-foot"><span class="mono">${rec().file}</span><span class="sep"></span><span>${fmtDuration(total)}</span>
-          ${markers.length ? html`<span class="sep"></span><span><span style="display:inline-block;width:4px;height:10px;border-radius:2px;background:var(--note);vertical-align:-1px;margin-right:6px"></span>${plural(markers.length, 'note')} on the timeline</span>` : ''}
-          <span class="sep hint"></span><span class="hint">Space play/pause · ← → 5 s</span></div>`);
+          <label class="toggle follow" title="Follow the playback: keep the line being played in view"><input type="checkbox" id="follow" aria-label="Follow the playback" ${follow ? 'checked' : ''}>${icon('target')}<span>Follow</span></label>
+        </div>`);
       $('#play', box).addEventListener('click', togglePlay);
       $('#back', box).addEventListener('click', () => seekBy(-10000));
       $('#fwd', box).addEventListener('click', () => seekBy(10000));
       $('#speed', box).addEventListener('change', (e) => { audio.playbackRate = Number(e.target.value); });
+      $('#follow', box).addEventListener('change', (e) => setFollow(e.target.checked));
       bindSeek($('#seek', box));
       updateTime();
     }
@@ -619,6 +766,8 @@
       bar.addEventListener('pointerdown', (e) => {
         const m = e.target.closest('.seek-marker');
         if (m) { const n = s().notes.find((x) => x.id === m.dataset.note); if (n) playNote(n); return; }
+        const flag = e.target.closest('.seek-flag');
+        if (flag) { seekTo(Math.max(0, Number(flag.dataset.reviewMs)), true); return; }
         dragging = true; bar.setPointerCapture(e.pointerId);
         seekTo(frac(e) * durationMs());
       });
@@ -628,9 +777,10 @@
         if (dragging) seekTo(ms);
         const m = e.target.closest('.seek-marker');
         const note = m ? s().notes.find((x) => x.id === m.dataset.note) : null;
+        const flag = e.target.closest('.seek-flag');
         tip.hidden = false;
         tip.style.left = `${f * 100}%`;
-        tip.innerHTML = out(html`${fmtTime(note ? note.offsetMs : ms)}${note ? html`<span class="note-tip">${note.text.slice(0, 120)}</span>` : ''}`);
+        tip.innerHTML = out(html`${fmtTime(note ? note.offsetMs : flag ? Number(flag.dataset.reviewMs) : ms)}${note ? html`<span class="note-tip">${note.text.slice(0, 120)}</span>` : flag ? html`<span class="note-tip">${flag.dataset.what}</span>` : ''}`);
       });
       bar.addEventListener('pointerup', () => { dragging = false; });
       bar.addEventListener('pointerleave', () => { tip.hidden = true; });
@@ -665,10 +815,11 @@
       const pos = audio.currentTime * 1000;
       const total = durationMs() || 1;
       const f = Math.min(1, pos / total);
-      const fill = $('.seek-fill', box), thumb = $('.seek-thumb', box), time = $('#time', box);
+      const fill = $('.seek-fill', box), thumb = $('.seek-thumb', box), time = $('#time', box), bar = $('#seek', box);
       if (fill) fill.style.width = `${f * 100}%`;
       if (thumb) thumb.style.left = `${f * 100}%`;
-      if (time) time.textContent = `${fmtTime(pos)} / ${fmtTime(total)}`;
+      if (time) time.textContent = fmtTime(pos);
+      if (bar) { bar.setAttribute('aria-valuenow', String(Math.round(pos / 1000))); bar.setAttribute('aria-valuetext', `${fmtTime(pos)} of ${fmtTime(total)}`); }
       markActive(pos);
     }
 
@@ -693,7 +844,7 @@
       box.innerHTML = out(ordered.map((n) => {
         const linked = n.offsetMs != null && recNum(n.recId) > 0;
         const label = linked ? (sess.recordings.length > 1 ? `#${recNum(n.recId)} ${fmtTime(n.offsetMs)}` : fmtTime(n.offsetMs)) : '—';
-        return html`<div class="note-item ${linked ? 'linked' : ''} ${n.photo ? 'has-photo' : ''}" data-note="${n.id}" ${linked ? '' : 'title="Not linked to the audio"'}>
+        return html`<div class="note-item ${linked ? 'linked' : ''} ${n.photo ? 'has-photo' : ''}" data-note="${n.id}" title="${linked ? 'Play from just before this note' : 'Not linked to the audio'}">
           <span class="chip">${label}</span>
           <div>${n.photo ? photoBlock(n) : ''}${n.text ? html`<div class="note-text">${n.text}</div>` : ''}
             ${n.photoText ? html`<details class="photo-text"><summary>Text in the photo</summary><div>${n.photoText}</div></details>` : ''}
@@ -703,88 +854,559 @@
         if (e.target.closest('a, details')) return; // opening a photo or its text isn't "play"
         const n = sess.notes.find((x) => x.id === item.dataset.note);
         const i = sess.recordings.findIndex((x) => x.id === n.recId);
-        if (i !== recIdx) { recIdx = i; render(); }
+        if (i !== recIdx) { recIdx = i; redraw(); }
         playNote(n);
       }));
       activeNote = null;
     }
 
-    // -- transcript --------------------------------------------------------------------
-    function qualityNotice(quality) {
-      if (!quality || !Array.isArray(quality.warnings) || !quality.warnings.length) return '';
-      const warnings = quality.warnings.filter((w) => w && typeof w.message === 'string');
-      if (!warnings.length) return '';
-      const validInterval = (g) => g && Number.isFinite(g.s) && Number.isFinite(g.e) && g.s >= 0 && g.e >= g.s;
-      const gaps = (Array.isArray(quality.gaps) ? quality.gaps : []).filter((g) => validInterval(g) && g.audible);
-      const alignment = quality.alignment || {};
-      const estimates = (Array.isArray(alignment.estimatedTiming) ? alignment.estimatedTiming : []).filter(validInterval);
-      return html`<aside class="transcript-quality" aria-label="Transcript review">
-        <strong>Review this transcript</strong>
-        ${warnings.map((w) => html`<p>${w.message}</p>`)}
-        ${gaps.length || estimates.length ? html`<details><summary>Listen to flagged intervals</summary>
-          <ul>${gaps.map((g) => html`<li><button class="quality-jump" data-review-ms="${g.s}">${fmtTime(g.s)}–${fmtTime(g.e)}</button> Untranscribed audio</li>`)}
-          ${estimates.map((g) => html`<li><button class="quality-jump" data-review-ms="${g.s}">${fmtTime(g.s)}–${fmtTime(g.e)}</button> Estimated word timing</li>`)}</ul>
-          ${quality.coverage?.gapsTruncated || alignment.truncated ? html`<p>Only a limited set of intervals is shown. Review the rest of the recording too.</p>` : ''}
-        </details>` : ''}
-      </aside>`;
+    // -- speakers: who is who ----------------------------------------------------------
+    const whoOf = (voice) => (data.who && data.who.voices[voice]) || { suggestions: [], evidence: [], speechMs: 0, aloneMs: 0 };
+    /** The voices in the order they are numbered, and a colour for each: voices with one name are
+     * one person, one colour. The eight colours go to the first eight people; the rest are grey. */
+    function voiceColours() {
+      const order = Object.keys(data.voiceNames || {}).map(Number).sort((a, b) => a - b);
+      const slots = {}, people = new Map();
+      for (const v of order) {
+        const name = whoOf(v).name;
+        const key = name ? `n:${oneName(name)}` : `v:${v}`;
+        if (!people.has(key)) people.set(key, people.size < 8 ? people.size + 1 : 0);
+        slots[v] = people.get(key);
+      }
+      return { order, slots };
+    }
+    const colour = (slot) => `--sp: var(--sp-${slot || 0})`;
+    /** A voice's label without the room it is in: the room is said beside it. */
+    const plainName = (v) => ((data.voiceNames || {})[v] || `voice ${v}`).replace(/ \(.*'s tile\)$/, '');
+    /** The tile a voice shares with others (a room), by the name on it. */
+    function roomOf(voice) {
+      const room = (data.who.rooms || []).find((x) => x.voices.includes(voice));
+      return room || null;
+    }
+    /** The small mark beside a name a machine gave: where it came from, and why on hover. */
+    function sourceMark(w) {
+      const src = NAME_SOURCES[w.source];
+      if (!src || !src.icons) return '';
+      return html`<span class="src" title="${src.words}${w.why ? `: ${w.why}` : ''}">${src.icons.map((i) => icon(i))}</span>`;
+    }
+    /** A claim's moments as cropped frames of the screen (click one to hear it). */
+    function momentsHtml(claim) {
+      const kept = data.who.screens[claim.recording] && data.who.screens[claim.recording].kept;
+      if (!kept || !claim.moments || !claim.moments.length) return '';
+      const base = `/ui/api/sessions/${encodeURIComponent(sid)}/screen/${encodeURIComponent(claim.recording)}/frame`;
+      return html`<div class="moments">${claim.moments.map((m) => html`<button type="button" class="moment" data-seek="${m.t}" data-rec="${claim.recording}" title="Play from ${fmtTime(m.t)}">
+        <img src="${base}?t=${m.t}&box=${m.box.join(',')}" alt="The screen at ${fmtTime(m.t)}" loading="lazy"><span>${fmtTime(m.t)}</span></button>`)}</div>`;
     }
 
+    /** Who spoke how much (the server's figures): the rows, the people among them (a room's people
+     * too), what is nobody's, and the totals. */
+    function statRows() {
+      const st = data.statistics;
+      const rows = (st && Array.isArray(st.rows)) ? st.rows : [];
+      const people = rows.flatMap((row) => (row.kind === 'room' ? row.people : row.kind === 'person' ? [row] : []));
+      return { rows, people, nobody: rows.find((row) => row.kind === 'unattributed') || null, totals: st ? st.totals : null, onScreen: !!(st && st.onScreen) };
+    }
+
+    /** The model that tells voices apart by their sound, for the recording shown: its name,
+     * whether it can be run on this recording for its speaker turns (and why not, where it
+     * can't), whether it has been, and whether it is at work. The server says which
+     * (who.tellVoices), with a picture or without; a server that doesn't say is taken to
+     * offer it for recordings with a meeting's screen, as it did before it said. */
+    function speakerEngine() {
+      const model = data.who.speakerModel, info = recInfo();
+      if (!model || !info) return null;
+      const told = data.who.tellVoices, found = told && told.recordings ? told.recordings[info.id] : null;
+      const scr = data.who.screens[info.id], heard = (data.who.turns || {})[info.id];
+      return { name: model.name,
+        can: found ? !!found.possible : !!scr && info.hasAudio,
+        done: found ? !!found.done : !!heard || (!!info.transcriptSource && !info.speakersFrom && !!(data.speakers && data.speakers[info.id])),
+        why: (found && typeof found.why === 'string' && found.why) || '',
+        busy: data.jobs.some((j) => j.kind === 'speakers' && (j.status === 'queued' || j.status === 'running')) };
+    }
+    /** The button that has it tell the voices apart, and what it says while it does. Its words
+     * are few, for the panel it stands in is narrow and a model's name can be long: the name is
+     * in the sentence beside the button (and in what the button says when pointed at). */
+    const tellVoices = (engine) => html`<button class="btn sm" type="button" data-tell-voices title="${engine.busy ? `${engine.name} is at work` : `With ${engine.name}`}" ${engine.busy ? 'disabled' : ''}>${icon('wave')}${
+      engine.busy ? 'Telling the voices apart' : engine.done ? 'Tell them apart again' : 'Tell the voices apart'}</button>`;
+
+    /** The names that wait for a person's word: a room whose person isn't known, and the names
+     * a machine suggests without being sure. */
+    function toConfirm() {
+      const { order } = voiceColours();
+      const rooms = (data.who.rooms || []).filter((x) => x.asked && x.voices.some((v) => order.includes(v)))
+        .map((x) => ({ room: x, open: x.voices.filter((v) => order.includes(v) && whoOf(v).suggestions.some((c) => c.room)) })).filter((x) => x.open.length);
+      const names = order.flatMap((v) => whoOf(v).suggestions.filter((c) => !c.room).map((c) => ({ voice: v, claim: c })));
+      return [...rooms, ...names];
+    }
+
+    /** The field a voice's name is typed in, with what goes with it. Under a name in the
+     * transcript it also offers the names suggested for the voice. */
+    function nameForm(v, inTranscript) {
+      const w = whoOf(v);
+      const can = data.who.voiceLibrary && w.aloneMs >= data.who.rememberSeconds * 1000;
+      return html`<form class="voice-form" data-voice="${v}">
+        <input class="input" name="name" list="known-people" value="${w.name || ''}" placeholder="Who is this?" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Name of ${plainName(v)}">
+        ${inTranscript ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
+          <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
+        ${data.who.voiceLibrary ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
+          <span class="hint">${w.remembered ? 'This person is in the voice library. ' : ''}${can ? 'Its voiceprint is kept with the settings on this computer, never with the recordings.' : `That takes ${data.who.rememberSeconds} s of the voice speaking alone; this one has ${Math.round(w.aloneMs / 1000)} s.`}</span>` : ''}
+        <div class="row wrap">
+          <button class="btn sm primary" type="submit">Save</button>
+          ${w.source === 'you' ? html`<button class="btn sm" type="button" data-clear="${v}">Clear</button>` : ''}
+          <button class="btn sm ghost" type="button" data-cancel>Cancel</button>
+        </div>
+      </form>`;
+    }
+
+    function renderSpeakers() {
+      const box = $('#tab-speakers', el);
+      if (!box) return;
+      const { order, slots } = voiceColours();
+      const scr = rec() && data.who.screens[rec().id];
+      const engine = speakerEngine();
+      if (!order.length && !scr && !(engine && engine.can)) { box.innerHTML = ''; return; }
+      const st = statRows();
+      const statOf = (v) => st.people.find((p) => p.voices.includes(v)) || null;
+
+      // Who spoke how much, as one bar over the list: the list's dots are its key.
+      const inOrder = [...st.people].sort((a, b) => Math.min(...a.voices) - Math.min(...b.voices));
+      const bar = inOrder.length ? html`<div class="share-bar" role="img" aria-label="Share of the speaking time: ${inOrder.map((p) => `${p.name} ${pct(p.share)}`).join(', ')}">
+          ${inOrder.map((p) => html`<span style="${colour(slots[p.voices[0]])}; flex: ${Math.max(p.speechMs, 1)} 0 0" title="${p.name}: ${fmtSpan(p.speechMs)}, ${pct(p.share)}"></span>`)}
+          ${st.nobody && st.nobody.speechMs ? html`<span style="${colour(0)}; flex: ${st.nobody.speechMs} 0 0" title="Not attributed: ${fmtSpan(st.nobody.speechMs)}, ${pct(st.nobody.share)}"></span>` : ''}</div>
+        <div class="share-cap"><span>Share of the speaking time</span><span>${fmtSpan(st.totals.speechMs)} of speech</span></div>` : '';
+
+      // The names that wait for an answer: one question each, its buttons, the reason one click off.
+      const asks = toConfirm().map((ask) => {
+        if (ask.room) {
+          const r0 = ask.room, claim = whoOf(ask.open[0]).suggestions.find((c) => c.room);
+          const members = r0.voices.filter((v) => order.includes(v));
+          return html`<div class="confirm">
+            <div class="confirm-q">Which of them is ${r0.name}?</div>
+            <div class="confirm-why">${['', 'One voice speaks', 'Two voices speak', 'Three voices speak'][members.length] || `${members.length} voices speak`} from ${r0.name}’s tile, so it is a room. The screen can't say which of them is ${r0.name}: you can, or a remembered voice.</div>
+            <div class="row wrap">${ask.open.map((v) => html`<button class="btn sm" type="button" data-accept="${v}" data-name="${r0.name}" style="${colour(slots[v])}"><span class="swatch"></span>${plainName(v)}</button>`)}
+              <button class="btn sm ghost" type="button" data-reject="${ask.open.join(',')}" data-name="${r0.name}">${ask.open.length > 2 ? 'None of them' : 'Neither'}</button></div>
+            <details><summary>Why it asks</summary><div>The screen marks the tile; the voices at it were told apart by their sound.
+              ${r0.sameSpeaker ? html` They never speak at once: if they are one person heard as several voices, pick one, then “Also ${r0.name}” on the others.` : ''}${claim ? momentsHtml(claim) : ''}</div></details>
+          </div>`;
+        }
+        const v = ask.voice, c = ask.claim, src = NAME_SOURCES[c.source] || { words: '' };
+        return html`<div class="confirm ${c.conflict ? 'conflict' : ''}">
+          <div class="confirm-q"><span class="swatch" style="${colour(slots[v])}; display: inline-block; margin-right: 7px"></span>Is ${plainName(v)} ${c.name}?</div>
+          <div class="confirm-why">${c.conflict ? html`<span class="badge warn">${icon('alert')}sources disagree</span> ` : ''}${src.words.charAt(0).toUpperCase() + src.words.slice(1)}${c.strong ? '' : ', not sure enough to apply'}.</div>
+          <div class="row wrap"><button class="btn sm primary" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}Yes</button>
+            <button class="btn sm" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>
+          <details><summary>Why it asks</summary><div>${c.why}${c.note ? html` <span class="limit">${c.note}</span>` : ''}${momentsHtml(c)}</div></details>
+        </div>`;
+      });
+
+      const seen = new Set();
+      const row = (v) => {
+        const w = whoOf(v), src = NAME_SOURCES[w.source], stat = statOf(v), room = roomOf(v);
+        const machine = src && src.icons && w.source !== 'phone';
+        const open = openRows.has(`v${v}`) || (naming === v && !namingAt);
+        // A person heard as several voices has their share once, on the first of them.
+        const first = stat && !seen.has(stat);
+        if (stat) seen.add(stat);
+        const nobody = !stat && st.nobody && st.nobody.voices.includes(v);
+        const also = room && room.person != null && room.person !== v && !w.name;
+        return html`<div class="voice ${open ? 'open' : ''}" data-voice="${v}" style="${colour(slots[v])}">
+          <div class="voice-head"><span class="swatch"></span>
+            <button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
+            ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
+            <span class="grow"></span>
+            ${stat ? html`<span class="share">${first ? pct(stat.share) : 'same person'}</span>` : nobody ? html`<span class="share" title="Written while no voice was heard">no voice heard</span>` : ''}
+            <button class="icon-btn sm" type="button" data-expand="v${v}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${plainName(v)}">${icon('down')}</button></div>
+          ${open ? html`<div class="voice-body">
+            ${naming === v && !namingAt ? nameForm(v, false) : ''}
+            ${src ? html`<div><strong>${src.words.charAt(0).toUpperCase() + src.words.slice(1)}.</strong>${machine && w.why ? ` ${w.why}` : ''}</div>` : ''}
+            ${machine ? w.evidence.map((c) => momentsHtml(c)) : ''}
+            ${room ? html`<div>At ${room.name}’s tile, which is a room: ${plural(room.voices.length, 'voice')} under one name.${also ? ` One of them is ${room.name}. If this voice is the same person, heard as a second voice:` : ''}</div>` : ''}
+            ${nobody ? html`<div>These lines were written while no voice was heard: nobody the recording knows. Name the voice if you know who it is.</div>` : ''}
+            ${stat ? html`<div class="figures">Spoke ${fmtSpan(stat.speechMs)} in ${plural(stat.turns, 'turn')} · ${nWords(stat.words)}${stat.wordsPerMinute != null ? ` · ${Math.round(stat.wordsPerMinute)} words a minute` : ''}</div>` : ''}
+            <div class="row wrap">
+              ${naming === v && !namingAt ? '' : html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>`}
+              ${also ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
+              ${machine ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
+            </div></div>` : ''}
+        </div>`;
+      };
+      // Somebody the screen shows speaking whom the recording didn't hear.
+      const unheard = ((scr && scr.missed) || []).map((m, k) => {
+        const open = openRows.has(`m${k}`);
+        const name = m.name || "A participant whose name couldn't be read";
+        return html`<div class="voice unheard ${open ? 'open' : ''}">
+          <div class="voice-head"><span class="swatch"></span><span class="who">${name}</span><span class="badge warn">not in the recording</span><span class="grow"></span>
+            <button class="icon-btn sm" type="button" data-expand="m${k}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${name}">${icon('down')}</button></div>
+          ${open ? html`<div class="voice-body"><div>Marked as speaking for ${fmtDuration(m.markedMs)}; for ${fmtDuration(m.silentMs)} of that the recording has no speech. If this is your own tile, your microphone was probably not captured by the recorder.</div>
+            ${momentsHtml({ recording: rec().id, moments: m.moments })}</div>` : ''}
+        </div>`;
+      });
+      const read = scr && scr.read;
+      box.innerHTML = out(html`
+        <datalist id="known-people">${(data.who.people || []).map((n) => html`<option value="${n}"></option>`)}</datalist>
+        ${bar}
+        ${asks.length ? html`<div class="panel-head"><h3>To confirm</h3><span class="muted small">${asks.length}</span></div>${asks}<div class="panel-head"><h3>Speakers</h3></div>` : ''}
+        <div class="voices">${order.map(row)}${unheard}</div>
+        ${order.length || unheard.length ? '' : html`<p class="muted small">No speakers are told apart in this recording yet.</p>`}
+        ${engine && engine.can ? html`<div class="side-foot"><span class="small muted">${engine.busy ? `${engine.name} is listening for who speaks when.`
+          : recInfo().speakersFrom === 'screen' ? `These speakers were told apart by the screen alone: people who share a tile are one speaker. ${engine.name} can tell them apart by their voices.`
+            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${tellVoices(engine)}</div>` : ''}
+        ${scr ? html`<div class="side-foot"><span class="small muted">${read && read.detector ? 'Names can come from the screen of this recorded call.' : read ? 'No meeting was found on this recording’s screen.' : 'This recording’s screen hasn’t been read yet.'}</span>
+          <button class="link small" type="button" data-detail="d-screen">The screen${read && read.detector ? `: ${plural(read.tiles.length, 'tile')}` : ''}</button></div>` : ''}`);
+    }
+
+    // -- statistics: who spoke how much ------------------------------------------------
+    function renderStats() {
+      const box = $('#tab-stats', el);
+      if (!box) return;
+      const st = statRows();
+      if (!st.people.length) { box.innerHTML = ''; return; }
+      const { slots } = voiceColours();
+      // Both bars of every row are on one scale: the largest share fills the width.
+      const top = Math.max(...st.people.map((p) => Math.max(p.share, p.wordShare)), st.nobody ? Math.max(st.nobody.share, st.nobody.wordShare) : 0, 0.0001);
+      const onTile = (row) => (st.onScreen && row.markedMs != null ? html`<span class="tile-time" title="How long their tile was marked as speaking on the screen">tile marked ${fmtSpan(row.markedMs)}</span>` : '');
+      const bars = (row, name, slot, under) => html`<div class="stat" style="${colour(slot)}">
+        <div class="stat-name"><span class="swatch"></span><span>${name}</span>${onTile(row)}</div>
+        <div class="bar-row" title="${name}: ${fmtSpan(row.speechMs)} of speech, ${pct(row.share)} of it"><div class="bar-track"><div class="bar" style="width:${(row.share / top) * 100}%"></div></div><span class="fig"><b>${pct(row.share)}</b> · ${fmtSpan(row.speechMs)}</span></div>
+        <div class="bar-row" title="${name}: ${nWords(row.words)}, ${pct(row.wordShare)} of them"><div class="bar-track"><div class="bar two" style="width:${(row.wordShare / top) * 100}%"></div></div><span class="fig"><b>${pct(row.wordShare)}</b> · ${nWords(row.words)}</span></div>
+        <div class="stat-more">${under}</div></div>`;
+      const more = (p) => [p.wordsPerMinute != null ? `${Math.round(p.wordsPerMinute)} words a minute` : null, p.turns != null ? plural(p.turns, 'turn') : null,
+        p.longestTurnMs != null ? `longest turn ${fmtSpan(p.longestTurnMs)}` : null].filter(Boolean).join(' · ');
+      const rows = st.rows.map((row) => {
+        if (row.kind === 'person') return bars(row, row.name, slots[row.voices[0]], more(row));
+        if (row.kind === 'room') {
+          return html`<div class="stat-room"><div class="stat-name"><span>${row.name}’s tile</span><span class="badge">a room</span>${onTile(row)}</div>
+            <div class="stat-more">${pct(row.share)} of the speaking · ${fmtSpan(row.speechMs)} · ${nWords(row.words)}</div>
+            ${row.people.map((p) => bars(p, p.name, slots[p.voices[0]], more(p)))}</div>`;
+        }
+        if (row.kind === 'missed') {
+          return html`<div class="stat"><div class="stat-name"><span class="swatch hollow"></span><span>${row.name || "A participant whose name couldn't be read"}</span><span class="badge warn">not in the recording</span></div>
+            <div class="stat-more">Tile marked as speaking for ${fmtSpan(row.markedMs)}; no speech of theirs in the recording.</div></div>`;
+        }
+        return bars(row, `Not attributed${row.shownAs && row.shownAs.length ? ` (${row.shownAs.join(', ')} in the transcript)` : ''}`, 0,
+          row.wordsPerMinute != null && row.words ? `${Math.round(row.wordsPerMinute)} words a minute · no voice is known for these` : 'no voice is known for these');
+      });
+      const t = st.totals;
+      box.innerHTML = out(html`
+        <div class="panel-head"><h3>Who spoke how much</h3></div>
+        <dl class="kv totals"><dt>Length</dt><dd>${fmtSpan(t.lengthMs)}</dd><dt>Speech</dt><dd>${fmtSpan(t.speechMs)}</dd><dt>Silence</dt><dd>${fmtSpan(t.silenceMs)}</dd>
+          <dt>At once</dt><dd title="The time more than one person was speaking">${fmtSpan(t.overlapMs)}</dd></dl>
+        <div class="stats-key"><span><i></i>share of the speaking time</span><span><i class="two"></i>share of the words</span></div>
+        ${rows}
+        <p class="stat-foot small muted">A pause of up to a second in someone’s speech counts as theirs.${t.overlapMs ? ' Where people speak at once the time counts for each of them, so the shares are of all the speaking.' : ''}</p>`);
+    }
+
+    // -- details: what stands behind the page -------------------------------------------
+    function renderDetails() {
+      const box = $('#tab-details', el);
+      if (!box) return;
+      const info = recInfo();
+      const parts = [];
+      if (info) {
+        const scr = data.who.screens[info.id];
+        ((scr && scr.missed) || []).forEach((m, k) => parts.push(html`<div class="detail" id="d-missed-${k}"><h3>Not in the recording</h3>
+          <p><strong>${m.name || "A participant whose name couldn't be read"}</strong> appears to have spoken for about ${fmtDuration(m.silentMs)} (the tile was marked as speaking), but the recording has no sound from them.
+            If this is your own tile, your microphone was probably not captured by the recorder.</p>
+          ${momentsHtml({ recording: info.id, moments: m.moments })}</div>`));
+        const quality = info.quality, warnings = quality && Array.isArray(quality.warnings) ? quality.warnings.filter((w) => w && typeof w.message === 'string') : [];
+        if (warnings.length) {
+          const marked = flagged();
+          parts.push(html`<div class="detail" id="d-review"><h3>To review</h3>
+            ${warnings.map((w) => html`<p>${w.message}</p>`)}
+            ${marked.length ? html`<ul class="plain">${marked.map((g) => html`<li><button class="quality-jump" type="button" data-review-ms="${g.s}">${fmtTime(g.s)}–${fmtTime(g.e)}</button> ${g.what}</li>`)}</ul>` : ''}
+            ${(quality.coverage && quality.coverage.gapsTruncated) || (quality.alignment && quality.alignment.truncated) ? html`<p>Only a limited set of intervals is shown. Review the rest of the recording too.</p>` : ''}</div>`);
+        }
+        const device = info.device ? ` on the ${info.device === 'cuda' ? 'GPU' : 'CPU'}` : '';
+        const made = info.transcriptSource === 'live' ? html`<p><strong>${info.modelName}</strong> wrote this text while the recording was made: a preview until it is transcribed.</p>`
+          : info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited' ? html`<p><strong>${info.modelName}</strong> wrote the words${info.transcribedAt ? `, ${ago(info.transcribedAt)}` : ''}${device}.${info.edited ? ' Lines of it were corrected by hand.' : ''}</p>`
+            : info.transcriptSource === 'phone' ? html`<p>The transcript is the phone’s own.</p>` : html`<p>${info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</p>`;
+        const fromScreen = info.speakersFrom === 'screen' ? html`<p><strong>Speakers told apart by the screen.</strong></p><ul>
+          <li>Each line goes to whoever the meeting app marked as speaking when it was said, by the name on their tile; ${info.modelName} doesn't tell voices apart.</li>
+          <li>The app marks the loudest source, which isn't always the person speaking, and is slow to move its mark: words where two people change over can be given to the wrong one.</li>
+          <li>A tile that is a room with several people is one speaker here. ${speakerEngine() ? `${speakerEngine().name} separates them by their voices.` : 'A model that tells voices apart (Pandemonium, if it is set up) separates them.'}</li></ul>
+          ${speakerEngine() && speakerEngine().can ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
+        const fromVoices = info.speakersFrom && info.speakersFrom !== 'screen' ? html`<p><strong>${info.speakersName}</strong> told the speakers apart.</p><ul>
+          <li>Each word was given to the voice ${info.speakersName} heard speaking then, and the lines were cut where the voice changes.</li>
+          <li>Its voices are machine guesses: one person can be split into two voices or two merged into one, and where people talk at once the words go to one of them.</li></ul>` : '';
+        const engine = speakerEngine();
+        const notTold = engine && !engine.can && engine.why && info.transcriptSource && !(data.speakers && data.speakers[info.id])
+          ? html`<p class="muted">${engine.name} hasn't told this recording's speakers apart. ${engine.why}</p>` : '';
+        parts.push(html`<div class="detail" id="d-transcript"><h3>Transcript</h3>${made}${fromScreen}${fromVoices}${notTold}</div>`);
+        const limits = data.limitations && data.limitations[info.id];
+        if (Array.isArray(limits) && limits.length) parts.push(html`<div class="detail" id="d-limits"><h3>Limitations of ${info.modelName}</h3><ul>${limits.map((x) => html`<li>${x}</li>`)}</ul></div>`);
+        if (scr) {
+          const read = scr.read, size = scr.kept ? `${Math.max(1, Math.round(scr.kept.bytes / 1e6))} MB` : '';
+          const busy = data.jobs.some((j) => j.kind === 'screen' && (j.status === 'queued' || j.status === 'running'));
+          let body;
+          if (!read) body = html`<p>A reduced copy of this recording's picture is kept (${size}). Its screen ${busy ? 'is being read' : "hasn't been read yet"}.</p>`;
+          else if (!read.detector) body = html`<p>No meeting was found on the screen: nothing in the picture looks like a layout this can read (Google Meet's grid is the one it knows).</p>`;
+          else {
+            const never = read.tiles.filter((t) => !t.markedMs).length;
+            body = html`<p>${plural(read.tiles.length, 'tile')} read from the picture.</p>
+              <ul>${read.tiles.map((t) => html`<li><strong>${t.name || "A tile whose name couldn't be read"}</strong>
+                ${t.markedMs ? `marked as speaking for ${fmtDuration(t.markedMs)}` : 'never marked as speaking'}${t.silentMs >= 10000 && t.silentMs >= t.markedMs / 2
+                  ? html`<span class="limit">; for ${fmtDuration(t.silentMs)} of that the recording has no speech, so their sound may not be in it (the microphone of whoever recorded?)</span>` : ''}</li>`)}</ul>
+              <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
+          }
+          parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
+            <div class="row wrap">${scr.kept ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>
+              <button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
+        }
+        parts.push(html`<div class="detail" id="d-recording"><h3>Recording</h3>
+          <dl class="kv"><dt>File</dt><dd class="mono">${info.file}</dd><dt>Length</dt><dd>${fmtSpan(info.durationMs)}</dd><dt>Folder</dt><dd class="mono">${data.folder}</dd></dl></div>`);
+      } else {
+        parts.push(html`<div class="detail"><h3>Session</h3><dl class="kv"><dt>Folder</dt><dd class="mono">${data.folder}</dd></dl></div>`);
+      }
+      box.innerHTML = out(parts);
+    }
+
+    /** Sends a change to who is who, and shows the session as it then is. */
+    async function changeWho(method, path, json) {
+      try {
+        data = await api(`/sessions/${encodeURIComponent(sid)}${path}`, { method, json });
+      } catch (e) { toast(e.message, 'err'); return false; }
+      naming = null; namingAt = null;
+      lastSig = signature(data);
+      redraw();
+      return true;
+    }
+    /** Puts the name field away, wherever it is open. */
+    function closeNaming() {
+      if (naming == null) return false;
+      naming = null; namingAt = null;
+      $$('.name-pop', el).forEach((p) => p.remove());
+      renderSpeakers();
+      return true;
+    }
+    /** Opens the field for a voice's name: under the name that was clicked in the transcript
+     * (``anchor``), or in the voice's row of the Speakers tab. */
+    function openNaming(voice, anchor) {
+      closeNaming();
+      naming = voice;
+      if (anchor) {
+        namingAt = anchor;
+        const head = anchor.closest('.turn-head');
+        head.insertAdjacentHTML('beforeend', out(html`<div class="name-pop" role="dialog" aria-label="Name this speaker">${nameForm(voice, true)}</div>`));
+        const pop = $('.name-pop', head), input = $('input[name=name]', pop);
+        pop.scrollIntoView({ block: 'nearest' });
+        input.focus({ preventScroll: true }); input.select();
+        return;
+      }
+      openRows.add(`v${voice}`);
+      if (sideTab !== 'speakers' || pane !== 'side') showTab('speakers');
+      renderSpeakers();
+      const row = $(`#tab-speakers .voice[data-voice="${voice}"]`, el);
+      const input = row && $('input[name=name]', row);
+      if (row) row.scrollIntoView({ block: 'nearest' });
+      if (input) { input.focus({ preventScroll: true }); input.select(); }
+    }
+    const onNamed = async (e) => {
+      const f = e.target.closest('.voice-form');
+      if (!f) return;
+      e.preventDefault();
+      const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
+      if (!name) { f.elements.name.focus(); return; }
+      const remember = !!(f.elements.remember && f.elements.remember.checked);
+      $$('button', f).forEach((b) => { b.disabled = true; });
+      if (await changeWho('PUT', `/voices/${f.dataset.voice}`, { name, remember })) toast(remember ? `${name}'s voice will be remembered` : 'Named');
+      else $$('button', f).forEach((b) => { b.disabled = false; });
+    };
+    /** Queues work on who is who (reading the screen, telling voices apart) and says so. */
+    async function queue(b, path, said) {
+      b.disabled = true;
+      try {
+        const res = await api(`/sessions/${encodeURIComponent(sid)}${path}`, { method: 'POST' });
+        res.jobs.forEach((j) => wasActive.add(j.id));
+        toast(said);
+        await refresh(true);
+        // Drawn again, the button says what its job is doing. Where the page had no need to be
+        // drawn again the job is over already (or there was none), and the button is free.
+        if (b.isConnected) b.disabled = atWork(data).length > 0;
+      } catch (err) { toast(err.message, 'err'); b.disabled = false; }
+    }
+    /** Every click on the page that isn't bound where it is drawn: the tabs, the notices, who is
+     * who, and the transcript's lines. */
+    const onClick = async (e) => {
+      const b = e.target.closest('button');
+      if (b && el.contains(b)) {
+        if (b.classList.contains('tab')) { showTab(b.dataset.pane || b.dataset.side); return; }
+        if (b.dataset.detail) { showDetail(b.dataset.detail); return; }
+        if (b.classList.contains('notice-x')) { putAway.add(b.closest('.notice').dataset.notice); renderNotices(); return; }
+        if (b.dataset.expand) {
+          if (openRows.has(b.dataset.expand)) openRows.delete(b.dataset.expand); else openRows.add(b.dataset.expand);
+          if (naming != null && !namingAt && b.dataset.expand === `v${naming}`) naming = null;
+          renderSpeakers();
+          return;
+        }
+        if (b.dataset.nameVoice) { if (!editing) openNaming(Number(b.dataset.nameVoice), b.closest('#transcript') ? b : null); return; }
+        if ('cancel' in b.dataset) { closeNaming(); return; }
+        if (b.dataset.clear) { if (await changeWho('DELETE', `/voices/${b.dataset.clear}`)) toast('Name cleared'); return; }
+        if (b.dataset.accept) {
+          // One voice, or several the screen takes for one person heard as more.
+          for (const v of b.dataset.accept.split(',')) if (!(await changeWho('POST', `/voices/${v}/suggestion`, { name: b.dataset.name, accept: true }))) return;
+          toast(`Named ${b.dataset.name}`);
+          return;
+        }
+        if (b.dataset.reject) {
+          // One voice, or every voice of a room ("none of them").
+          for (const v of b.dataset.reject.split(',')) if (!(await changeWho('POST', `/voices/${v}/suggestion`, { name: b.dataset.name, accept: false }))) return;
+          toast(`Not ${b.dataset.name}: it won't be offered again here`);
+          return;
+        }
+        if ('tellVoices' in b.dataset) { queue(b, '/speakers', 'Telling the voices apart'); return; }
+        if (b.id === 'read-screen') { queue(b, '/who', 'Reading the screen again'); return; }
+        if (b.id === 'drop-screen') {
+          if (!confirm("Delete the picture kept of this recording? The names read from it stay; it can't be read again, and the moments shown as evidence go.")) return;
+          if (await changeWho('DELETE', `/screen/${encodeURIComponent(rec().id)}`)) toast('Picture deleted');
+          return;
+        }
+        if (b.dataset.seek) {
+          const i = s().recordings.findIndex((x) => x.id === b.dataset.rec);
+          if (i >= 0 && i !== recIdx) { recIdx = i; redraw(); }
+          seekTo(Math.max(0, Number(b.dataset.seek) - LINE_LEAD_MS), true);
+          return;
+        }
+        if (b.dataset.reviewMs) { const ms = Number(b.dataset.reviewMs); if (Number.isFinite(ms)) seekTo(Math.max(0, ms), true); return; }
+        if (b.id === 'now-pill') { setFollow(true); return; }
+        if ('openTranscribe' in b.dataset) { const more = $('#more', el); if (more) { more.click(); const picker = $('#model', el); if (picker) picker.focus(); } e.stopPropagation(); return; }
+        if (b.classList.contains('edit-btn')) { const line = b.closest('.line'); if (line && !editing) startEdit(line, Number(line.dataset.i)); return; }
+        if (b.classList.contains('t')) {
+          // A time in the margin: play from the line it stands beside.
+          const line = (b.closest('.para') || b.closest('.turn')).querySelector('.line');
+          if (line && !editing) seekTo(Math.max(0, segs()[Number(line.dataset.i)].s - LINE_LEAD_MS), true);
+          return;
+        }
+        return;
+      }
+      const line = e.target.closest('#transcript .line');
+      if (line && !editing && !e.target.closest('.name-pop')) seekTo(Math.max(0, segs()[Number(line.dataset.i)].s - LINE_LEAD_MS), true);
+    };
+    /** A click anywhere else puts the name field under a name in the transcript away, and so does Escape. */
+    const onOutside = (e) => { if (naming != null && namingAt && !e.target.closest('.name-pop, [data-name-voice]')) closeNaming(); };
+    const onEscape = (e) => { if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); } };
+    // (On the view and the document, which outlive this page: taken off again when the page is left.)
+    el.addEventListener('submit', onNamed);
+    el.addEventListener('click', onClick);
+    document.addEventListener('click', onOutside);
+    document.addEventListener('keydown', onEscape);
+
+    // -- notices -----------------------------------------------------------------------
+    /** What to know about the transcript shown, a line each: the most pressing first, each with
+     * the way to its detail, and without those somebody has put away. */
+    function renderNotices() {
+      const box = $('#notices', el);
+      if (!box) return;
+      const info = recInfo();
+      const found = [];
+      if (info) {
+        const scr = data.who.screens[info.id];
+        ((scr && scr.missed) || []).forEach((m, k) => found.push({ kind: 'warn', key: `missed:${sid}:${info.id}:${m.name || k}`, head: `${m.name || 'A participant'} is not in this recording.`,
+          more: `Marked as speaking for ${fmtDuration(m.silentMs)}, without sound.`, link: 'Details', detail: `d-missed-${k}` }));
+        const quality = info.quality;
+        if (quality && Array.isArray(quality.warnings) && quality.warnings.some((w) => w && typeof w.message === 'string')) {
+          const marked = flagged(), gaps = marked.filter((g) => g.what === 'Untranscribed audio').length, estimates = marked.length - gaps;
+          found.push({ kind: 'warn', key: `review:${sid}:${info.id}:${info.transcribedAt || ''}`,
+            head: gaps ? `${plural(gaps, 'stretch')} ${gaps === 1 ? 'has' : 'have'} sound but no words.` : estimates ? `${plural(estimates, 'line')} ${estimates === 1 ? 'has' : 'have'} estimated word timing.` : 'This transcript has something to review.',
+            more: gaps && estimates ? `${plural(estimates, 'line')} ${estimates === 1 ? 'has' : 'have'} estimated word timing.` : '', link: 'Review', detail: 'd-review' });
+        }
+        if (info.speakersFrom === 'screen') {
+          found.push({ kind: 'info', key: 'by-screen', head: 'Speakers told apart by the screen alone.', more: 'A tile several people share is one speaker.', link: 'Details', detail: 'd-transcript',
+            action: speakerEngine() && speakerEngine().can ? tellVoices(speakerEngine()) : '' });
+        } else if (info.speakersFrom) {
+          found.push({ kind: 'info', key: `voices:${info.speakersFrom}`, head: `Speakers by ${info.speakersName}.`, more: 'Its voices are machine guesses.', link: 'Details', detail: 'd-transcript' });
+        }
+        const limits = data.limitations && data.limitations[info.id];
+        if (Array.isArray(limits) && limits.length) {
+          found.push({ kind: 'info', key: `limits:${info.model}`, head: `Limitations of ${info.modelName}.`, more: `${plural(limits.length, 'thing')} to know.`, link: 'Read them', detail: 'd-limits' });
+        }
+      }
+      const shown = found.filter((n) => !putAway.has(n.key));
+      box.innerHTML = out(shown.length ? html`<div class="card notices" aria-label="About this transcript">${shown.map((n) => html`<div class="notice ${n.kind} ${n.action ? 'has-action' : ''}" data-notice="${n.key}">${icon(n.kind === 'warn' ? 'alert' : 'info')}
+        <span class="notice-text"><strong>${n.head}</strong>${n.more ? html` <span class="notice-more">${n.more}</span>` : ''}</span>${n.action || ''}
+        <button class="link" type="button" data-detail="${n.detail}">${n.link}</button>
+        <button class="icon-btn sm notice-x" type="button" aria-label="Put this notice away" title="Put away (it stays under Details)">${icon('x')}</button></div>`)}</div>` : '');
+    }
+
+    // -- transcript --------------------------------------------------------------------
     function renderTranscript() {
       const box = $('#transcript', el);
       const label = $('#model-label', el);
       const info = recInfo();
       const lines = segs();
-      activeLine = -1;
-      if (!info) { box.innerHTML = '<div class="transcript-empty">This session has no recordings.</div>'; label.innerHTML = ''; return; }
-      if (info.transcriptSource === 'live') {
-        // Text made while the recording streamed in: a preview until the job's transcript replaces it.
-        label.innerHTML = out(html`<span class="badge accent">${icon('mic')}${info.modelName}</span><span>a preview until it is transcribed</span>`);
-      } else if (info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited') {
-        label.innerHTML = out(html`<span class="badge ${info.transcriptSource === 'desktop' ? 'ok' : ''}">${icon('chip')}${info.modelName}</span>${info.transcribedAt ? html`<span>${ago(info.transcribedAt)}${info.device ? ` · ${info.device === 'cuda' ? 'GPU' : 'CPU'}` : ''}</span>` : ''}${info.edited ? html`<span>· edited</span>` : ''}`);
-      } else if (info.transcriptSource === 'phone') {
-        label.innerHTML = out(html`<span class="badge">${icon('phone')}Phone transcript</span>`);
-      } else {
-        label.innerHTML = '';
-      }
-      const notice = [limitsNotice(info.modelName, data.limitations && data.limitations[info.id]), qualityNotice(info.quality)];
-      // Who spoke each line, where the recording has speaker turns: the voice's name, or "Speaker 2".
-      const voices = (data.speakers && data.speakers[info.id]) || [];
-      const names = data.voiceNames || {};
-      const order = Object.keys(names).map(Number).sort((a, b) => a - b);
-      const who = (i) => {
-        const name = voices[i] == null ? null : names[voices[i]];
-        return name ? html`<span class="who" style="--hue:${SPEAKER_HUES[order.indexOf(voices[i]) % SPEAKER_HUES.length]}">${name}</span>` : '';
-      };
-      box.onclick = (e) => {
-        if (editing) return;
-        const jump = e.target.closest('.quality-jump');
-        if (jump) {
-          const ms = Number(jump.dataset.reviewMs);
-          if (Number.isFinite(ms)) seekTo(Math.max(0, ms), true);
-          return;
-        }
-        const line = e.target.closest('.line');
-        if (!line) return;
-        const i = Number(line.dataset.i);
-        if (e.target.closest('.edit-btn')) { startEdit(line, i); return; }
-        seekTo(Math.max(0, segs()[i].s - LINE_LEAD_MS), true);
-      };
+      activeLine = -1; activeEl = null;
+      // Which model made the transcript, said beside the session's date; the rest is under Details.
+      label.textContent = !info ? '' : info.transcriptSource === 'live' ? `${info.modelName}, a preview until it is transcribed`
+        : info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited' ? `${info.modelName}${info.transcribedAt ? ` · ${ago(info.transcribedAt)}` : ''}${info.edited ? ' · edited' : ''}`
+          : info.transcriptSource === 'phone' ? 'Phone transcript' : '';
+      $('#model-by', el).hidden = !label.textContent;
+      renderNotices();
+      if (!info) { box.innerHTML = '<div class="transcript-empty">This session has no recordings.</div>'; bindTranscribe(); return; }
       if (!lines.length) {
-        box.innerHTML = out(html`${notice}<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
-          <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet. Pick a model above and press Transcribe.' : 'Waiting for the audio from the phone.'}</div></div>`);
+        const untouched = !data.summary.recordings.some((x) => x.transcriptSource);
+        box.innerHTML = out(html`<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
+          <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</div>
+          ${!info.transcriptSource && data.summary.lastError ? html`<div class="failed">The last attempt failed: ${data.summary.lastError}</div>` : ''}
+          ${!info.transcriptSource && info.hasAudio ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
+        bindTranscribe();
         return;
       }
-      box.innerHTML = out([notice, lines.map((seg, i) => html`<div class="line" data-i="${i}">
-        <span class="chip">${fmtTime(seg.s)}</span>
-        <span>${who(i)}<span class="line-text">${seg.t}</span></span><button class="icon-btn edit-btn" title="Edit this line" aria-label="Edit line">${icon('edit')}</button></div>`)]);
+      // Who spoke each line, where the recording has speaker turns: once a turn, not on every line.
+      const voices = (data.speakers && data.speakers[info.id]) || [];
+      const names = data.voiceNames || {};
+      const { slots } = voiceColours();
+      const personOf = (v) => (v == null || !names[v] ? null : whoOf(v).name ? `n:${oneName(whoOf(v).name)}` : `v:${v}`);
+      const time = (seg) => html`<button class="t" type="button" tabindex="-1" title="Play from ${fmtTime(seg.s)}">${fmtTime(seg.s)}</button>`;
+      const parts = [];
+      const asked = new Set(); // the voices whose suggested name has been pointed out: once, where the voice first speaks
+      let turn, paraStart = 0, paraLines = 0, lastEnd = 0;
+      lines.forEach((seg, i) => {
+        const v = voices[i], person = personOf(v);
+        if (i === 0 || person !== turn) {
+          if (i) parts.push(raw('</p></section>'));
+          turn = person;
+          if (person == null) {
+            parts.push(raw('<section class="turn plain">'), voices.some((x) => x != null) ? html`<div class="turn-head">${time(seg)}<span class="nobody" title="No voice is known for these words">not attributed</span></div>${raw('<p class="para">')}` : html`${raw('<p class="para">')}${time(seg)}`);
+          } else {
+            const w = whoOf(v), room = roomOf(v);
+            parts.push(html`<section class="turn" style="${colour(slots[v])}"><div class="turn-head">${time(seg)}
+              <button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
+              ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
+              ${!w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
+            asked.add(v);
+          }
+          paraStart = seg.s; paraLines = 0;
+        } else if (seg.s - lastEnd >= PARA_PAUSE_MS || paraLines >= PARA_LINES || seg.s - paraStart >= PARA_MS) {
+          parts.push(raw('</p><p class="para">'), time(seg));
+          paraStart = seg.s; paraLines = 0;
+        }
+        parts.push(html`<span class="line" data-i="${i}" title="${fmtTime(seg.s)}"><span class="line-text">${seg.t}</span><button class="edit-btn" type="button" title="Edit this line" aria-label="Edit line">${icon('edit')}</button></span> `);
+        paraLines += 1;
+        lastEnd = seg.e;
+      });
+      parts.push(raw('</p></section>'));
+      box.innerHTML = out(parts);
       box.ondblclick = (e) => {
         const line = e.target.closest('.line');
         if (line && e.target.closest('.line-text') && !editing) startEdit(line, Number(line.dataset.i));
       };
+      bindTranscribe();
       markActive(audio.currentTime * 1000, true);
     }
 
+    /** Takes a line's words apart, so the one being said can be marked, or puts them back together. */
+    function words(line, apart) {
+      const text = line && $('.line-text', line), seg = line && segs()[Number(line.dataset.i)];
+      if (!text || !seg) return null;
+      if (!apart) { if (text.dataset.apart) { text.textContent = seg.t; delete text.dataset.apart; } return null; }
+      const said = seg.t.trim() ? seg.t.trim().split(' ') : [];
+      if (!Array.isArray(seg.w) || seg.w.length !== said.length || !said.length) return null;
+      if (!text.dataset.apart) { text.innerHTML = said.map((w) => `<span class="w">${esc(w)}</span>`).join(' '); text.dataset.apart = '1'; }
+      return text.children;
+    }
+
     function startEdit(line, i) {
+      closeNaming();
+      words(line, false);
       const textEl = $('.line-text', line);
       const before = textEl.textContent;
       editing = true;
@@ -804,6 +1426,7 @@
           const seg = segs()[i];
           const res = await api(`/sessions/${encodeURIComponent(sid)}/recordings/${encodeURIComponent(rec().id)}/transcript/${i}`, { method: 'PATCH', json: { text: t, s: seg.s } });
           seg.t = res.segment.t;
+          delete seg.w; delete seg.we; // a corrected line has no word timing any more
           line.classList.add('edited');
           toast('Line saved');
         } catch (e) { textEl.textContent = before; toast(e.message, 'err'); }
@@ -820,20 +1443,28 @@
       textEl.addEventListener('blur', onBlur);
     }
 
-    /** Highlights the transcript line and the note at the playback position. */
+    /** Highlights the transcript line and the word at the playback position, and the note. */
     function markActive(pos, force = false) {
       const lines = segs();
       let i = -1, lo = 0, hi = lines.length - 1;
       while (lo <= hi) { const mid = (lo + hi) >> 1; if (lines[mid].s <= pos + LINE_LEAD_MS + 50) { i = mid; lo = mid + 1; } else hi = mid - 1; }
       if (i >= 0 && pos > lines[i].e + 1500 && (i + 1 >= lines.length || pos < lines[i + 1].s)) i = -1; // in a long pause
-      if (i !== activeLine || force) {
-        const box = $('#transcript', el);
-        if (box) {
-          $$('.line.active', box).forEach((x) => x.classList.remove('active'));
-          const line = i >= 0 ? box.querySelector(`.line[data-i="${i}"]`) : null;
-          if (line) line.classList.add('active');
-          activeLine = i;
-          if (follow && line && !editing && (!audio.paused || force)) scrollToActive(false);
+      const box = $('#transcript', el);
+      if ((i !== activeLine || force) && box) {
+        if (activeEl) { activeEl.classList.remove('active'); if (!editing) words(activeEl, false); }
+        activeEl = i >= 0 ? box.querySelector(`.line[data-i="${i}"]`) : null;
+        if (activeEl) activeEl.classList.add('active');
+        activeLine = i;
+        if (follow && activeEl && !editing && (!audio.paused || force)) scrollToActive(false);
+        showPill();
+      }
+      if (activeEl && !editing) {
+        const spans = words(activeEl, true);
+        if (spans) {
+          const seg = lines[i];
+          let now = 0;
+          for (let k = 0; k < seg.w.length; k++) if (seg.s + seg.w[k] <= pos + LINE_LEAD_MS) now = k;
+          for (let k = 0; k < spans.length; k++) spans[k].classList.toggle('now', k === now);
         }
       }
       const notes = linkedNotes();
@@ -842,26 +1473,49 @@
       const nid = n ? n.id : null;
       if (nid !== activeNote) {
         activeNote = nid;
-        const box = $('#notes', el);
-        if (box) {
-          $$('.note-item.current', box).forEach((x) => x.classList.remove('current'));
-          if (nid) { const item = box.querySelector(`.note-item[data-note="${CSS.escape(nid)}"]`); if (item) item.classList.add('current'); }
+        const list = $('#notes', el);
+        if (list) {
+          $$('.note-item.current', list).forEach((x) => x.classList.remove('current'));
+          if (nid) { const item = list.querySelector(`.note-item[data-note="${CSS.escape(nid)}"]`); if (item) item.classList.add('current'); }
         }
       }
     }
 
+    /** The part of the window the transcript is read in: under what stays at the top, over the player. */
+    function readingBand() {
+      const bar = $('.topbar'), tabs = $('#view-tabs', el), dock = $('#player', el);
+      const top = (bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0) + (tabs && tabs.offsetHeight ? tabs.offsetHeight : 0);
+      return { top: top + 12, bottom: window.innerHeight - (dock ? dock.offsetHeight : 0) - 12 };
+    }
+    const inBand = (line) => { const r0 = line.getBoundingClientRect(), band = readingBand(); return r0.top >= band.top && r0.bottom <= band.bottom; };
     function scrollToActive(force) {
-      const box = $('#transcript', el);
-      const line = box && box.querySelector('.line.active');
-      if (!line) return;
-      const br = box.getBoundingClientRect(), lr = line.getBoundingClientRect();
-      const scrollable = box.scrollHeight > box.clientHeight + 4;
-      if (scrollable) {
-        if (force || lr.top < br.top + 40 || lr.bottom > br.bottom - 40) box.scrollTo({ top: box.scrollTop + (lr.top - br.top) - box.clientHeight / 3, behavior: 'smooth' });
-      } else if (force || lr.top < 150 || lr.bottom > window.innerHeight - 40) {
-        line.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (!activeEl || !activeEl.offsetParent) return; // (on a narrow window the panel may be in the transcript's place)
+      const r0 = activeEl.getBoundingClientRect(), band = readingBand();
+      if (force || r0.top < band.top + 30 || r0.bottom > band.bottom - 40) {
+        window.scrollTo({ top: Math.max(0, window.scrollY + r0.top - band.top - (band.bottom - band.top) / 3), behavior: 'smooth' });
       }
     }
+    function setFollow(on) {
+      follow = on;
+      const box = $('#follow', el);
+      if (box) box.checked = on;
+      if (on) scrollToActive(true);
+      showPill();
+    }
+    /** The way back to the line being played, shown while the page has been scrolled away from it. */
+    function showPill() {
+      const pill = $('#now-pill', el);
+      if (!pill) return;
+      const away = !follow && activeEl && activeEl.offsetParent && !inBand(activeEl);
+      pill.hidden = !away;
+      if (away) pill.lastElementChild.textContent = `Back to ${fmtTime(audio.currentTime * 1000)}`;
+    }
+    // Scrolling by hand while it plays stops the following (the panel and the menus scroll by themselves).
+    const stopFollow = (e) => { if (follow && !audio.paused && !(e.target.closest && e.target.closest('.side, .menu-pop, .player, .name-pop'))) setFollow(false); };
+    const onScroll = () => { if (!follow) showPill(); };
+    window.addEventListener('wheel', stopFollow, { passive: true });
+    window.addEventListener('touchmove', stopFollow, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
 
     // -- jobs banner -------------------------------------------------------------------
     function renderBanner() {
@@ -885,13 +1539,14 @@
       if (active.length) {
         const run = active.find((j) => j.status === 'running');
         const j = run || active[0];
-        const pct = Math.round(j.progress * 100);
+        const done = Math.round(j.progress * 100);
         const what = nRecs > 1 ? `recording ${recNum(j.recordingId)} of ${nRecs}` : 'the recording';
+        const doing = JOB_KINDS[j.kind] ? `${JOB_KINDS[j.kind]}${nRecs > 1 ? ` of recording ${recNum(j.recordingId)}` : ''}` : `Transcribing ${what}`;
         box.innerHTML = out(html`<div class="card job-banner">
-          <div class="grow"><strong>${run ? `Transcribing ${what}` : 'Waiting in the queue'}</strong>
-            <span class="muted"> · ${modelName(j.model)}${run && j.phase ? ` · ${j.phase}` : ''}${run ? ` · ${pct}%` : ''}${active.length > 1 ? ` · ${active.length - 1} more queued` : ''}</span>
-            <div class="progress ${run && pct === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(pct, 2) : 0}%"></div></div></div>
-          <button class="btn sm" id="cancel-job">Cancel</button></div>`);
+          <div class="grow"><strong>${run ? doing : 'Waiting in the queue'}</strong>
+            <span class="muted"> · ${JOB_KINDS[j.kind] ? (run ? 'working out who is who' : JOB_KINDS[j.kind]) : modelName(j.model)}${run && j.phase ? ` · ${j.phase}` : ''}${run ? ` · ${done}%` : ''}${active.length > 1 ? ` · ${active.length - 1} more queued` : ''}</span>
+            <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div></div>
+          <button class="btn sm" type="button" id="cancel-job">Cancel</button></div>`);
         $('#cancel-job', box).addEventListener('click', async () => {
           try { for (const a of active) await api(`/jobs/${a.id}`, { method: 'DELETE' }); toast('Cancelled'); refresh(true); } catch (e) { toast(e.message, 'err'); }
         });
@@ -900,8 +1555,8 @@
       const lastErr = [...jobs].reverse().find((j) => j.status === 'error' && j.error !== 'Cancelled' && wasActive.has(j.id));
       if (lastErr) {
         box.innerHTML = out(html`<div class="card job-banner err"><span style="color:var(--err)">${icon('alert')}</span>
-          <div class="grow"><strong>Transcription failed</strong><div class="small">${lastErr.error}</div></div>
-          <button class="btn sm ghost" id="dismiss">${icon('x')}</button></div>`);
+          <div class="grow"><strong>${JOB_KINDS[lastErr.kind] ? `${JOB_KINDS[lastErr.kind]} failed` : 'Transcription failed'}</strong><div class="small">${lastErr.error}</div></div>
+          <button class="btn sm ghost" type="button" id="dismiss" aria-label="Dismiss">${icon('x')}</button></div>`);
         $('#dismiss', box).addEventListener('click', () => { wasActive.delete(lastErr.id); box.innerHTML = ''; });
         return;
       }
@@ -909,7 +1564,11 @@
     }
 
     // -- refresh -----------------------------------------------------------------------
-    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos]);
+    /** What the page is drawn from, to tell when to draw it again: the session, and whether the
+     * jobs that parts of the page speak of are at work (the model that tells voices apart, the
+     * reading of the screen). A job of those starts and ends without the session changing. */
+    const atWork = (d) => ['speakers', 'screen'].filter((kind) => d.jobs.some((j) => j.kind === kind && (j.status === 'queued' || j.status === 'running')));
+    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d)]);
 
     async function refresh(force = false) {
       const fresh = await api(`/sessions/${encodeURIComponent(sid)}`);
@@ -918,10 +1577,11 @@
       // Job news first, so nothing is missed while an edit holds back the redraw.
       for (const j of fresh.jobs.filter((x) => wasActive.has(x.id) && x.status === 'done')) {
         wasActive.delete(j.id);
-        toast(`Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
+        toast(JOB_KINDS[j.kind] ? { screen: 'The screen has been read', voices: 'Voices matched', speakers: 'Voices told apart' }[j.kind] : `Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
       }
       fresh.jobs.filter((j) => j.status === 'queued' || j.status === 'running').forEach((j) => wasActive.add(j.id));
-      const busy = editing || (document.activeElement && document.activeElement.id === 'title');
+      // Something is being typed or picked: a name, a correction, the title, a menu's choice.
+      const busy = editing || naming != null || (document.activeElement && document.activeElement.id === 'title') || $$('.menu-pop', el).some((m) => !m.hidden);
       if (changed && busy) {
         // Keep what's on screen (and what an edit refers to) until the edit is done; the next
         // refresh after it brings the new content.
@@ -930,20 +1590,14 @@
         return;
       }
       data = fresh;
-      if (changed) {
-        const y = $('#transcript', el)?.scrollTop;
-        render();
-        if (y) $('#transcript', el).scrollTop = y;
-      } else {
-        renderBanner();
-      }
+      if (changed) redraw(); else renderBanner();
       lastSig = sessionSig;
       if (force) renderBanner();
     }
 
     // -- audio events ------------------------------------------------------------------
-    const onPlay = () => { const b = $('#play', el); if (b) b.innerHTML = ICONS.pause; loop(); };
-    const onPause = () => { const b = $('#play', el); if (b) b.innerHTML = ICONS.play; cancelAnimationFrame(raf); updateTime(); };
+    const onPlay = () => { const b = $('#play', el); if (b) { b.innerHTML = ICONS.pause; b.setAttribute('aria-label', 'Pause'); } loop(); };
+    const onPause = () => { const b = $('#play', el); if (b) { b.innerHTML = ICONS.play; b.setAttribute('aria-label', 'Play'); } cancelAnimationFrame(raf); updateTime(); };
     const onMeta = () => {
       if (pendingSeek) { const f = pendingSeek; pendingSeek = null; f(); }
       renderPlayer();
@@ -957,7 +1611,8 @@
     audio.addEventListener('seeked', onSeeked);
     const onKey = (e) => {
       if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      // Space plays and pauses, except on a button or a link the keyboard has gone to: there it presses that.
+      if (e.key === ' ') { if (e.target.closest && e.target.closest('button, a, summary') && e.target.matches(':focus-visible')) return; e.preventDefault(); togglePlay(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); seekBy(-5000); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); seekBy(5000); }
     };
@@ -966,15 +1621,18 @@
     function applyParams(params) {
       const before = recIdx;
       pickRecording(params);
-      if (before !== recIdx) render();
+      if (before !== recIdx) redraw();
       const t = params.get('t');
       const noteId = params.get('note');
       if (noteId) {
         const item = $(`.note-item[data-note="${CSS.escape(noteId)}"]`, el);
         if (item) {
-          item.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          // A note found by the search: its tab, with the note in view (beside the transcript, or in its place if it has no moment to play).
+          sideTab = 'notes';
+          if (t == null) pane = 'side';
+          renderTabs();
+          item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           item.classList.add('current');
-          $('.panes', el).dataset.tab = t == null ? 'notes' : $('.panes', el).dataset.tab;
         }
       }
       if (t != null && rec() && recInfo().hasAudio) {
@@ -1004,6 +1662,14 @@
         audio.removeEventListener('loadedmetadata', onMeta);
         audio.removeEventListener('seeked', onSeeked);
         document.removeEventListener('keydown', onKey);
+        document.removeEventListener('click', onOutside);
+        document.removeEventListener('keydown', onEscape);
+        window.removeEventListener('wheel', stopFollow);
+        window.removeEventListener('touchmove', stopFollow);
+        window.removeEventListener('scroll', onScroll);
+        el.removeEventListener('submit', onNamed);
+        el.removeEventListener('click', onClick);
+        el.classList.remove('view-session');
       },
     };
   };
@@ -1241,7 +1907,51 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
           </div>`)}
         </section>
         <section class="card card-pad" id="summaries"></section>
+        <section class="card card-pad stack" id="who"></section>
       </form>`);
+    // Who is who: its switches, and the voice library with its people.
+    const renderWho = async () => {
+      const box = $('#who', el);
+      if (!box || !document.body.contains(box)) return;
+      let lib, now;
+      try { [lib, now] = await Promise.all([api('/people'), api('/settings')]); } catch (err) { return; }
+      const where = (x) => html`${x.title || 'a session'}${x.date ? ` (${fmtDate(x.date)})` : ''}`;
+      // What the model that tells voices apart is called, if one is set up.
+      const teller = info.speakerModel ? (info.models.find((m) => m.id === info.speakerModel) || {}).name || info.speakerModel : null;
+      box.innerHTML = out(html`
+        <div><h2>Who is who</h2>
+          <p class="muted small">Voices get names from you, from the names on a recorded meeting's screen, and from voices you asked to have remembered. A name a machine gave is marked as such on the session's page, and can be changed there.</p></div>
+        <label class="toggle"><input type="checkbox" id="keep-screen" ${now.keepScreen ? 'checked' : ''}>Keep a reduced copy of an imported video's picture, to read who is speaking from a meeting's screen</label>
+        <span class="muted small">Two frames a second at the size recorded, about 2 MB for each minute of a 720p capture (a twentieth of the video). It shows the participants; it can be deleted from a session's page once read.</span>
+        <label class="toggle"><input type="checkbox" id="voice-library" ${now.voiceLibrary ? 'checked' : ''}>Voice library: remember voices when asked, and recognize them in other recordings</label>
+        <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
+        ${teller && typeof now.autoTellVoices === 'boolean' ? html`<label class="toggle"><input type="checkbox" id="auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>
+        <span class="muted small">A recording transcribed by a model that doesn't say who speaks is then listened to by ${teller} for its speaker turns, with a picture or without. Switched off, the Speakers tab of a session's page has a button for it.</span>` : ''}
+        <div class="people">${lib.people.length ? lib.people.map((p) => html`<div class="model-row" data-person="${p.id}">
+          <div><strong>${p.name}</strong><div class="muted small">${plural(p.prints.length, 'print')}, ${fmtDuration(p.seconds * 1000)} of speech:
+            ${p.prints.map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${Math.round(x.seconds)} s`)}</div></div>
+          <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
+        </div>`) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>`);
+      const flip = (id, key) => $(id, box) && $(id, box).addEventListener('change', async (e) => {
+        try { await api('/settings', { method: 'PUT', json: { [key]: e.target.checked } }); toast('Saved'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      });
+      flip('#keep-screen', 'keepScreen');
+      flip('#voice-library', 'voiceLibrary');
+      flip('#auto-tell', 'autoTellVoices');
+      $$('[data-rename]', box).forEach((b) => b.addEventListener('click', async () => {
+        const name = prompt(`A new name for ${b.dataset.name} (the voices given this person in your sessions are renamed too):`, b.dataset.name);
+        if (!name || !name.trim() || name.trim() === b.dataset.name) return;
+        try { await api(`/people/${b.dataset.rename}`, { method: 'PATCH', json: { name: name.trim() } }); toast('Renamed'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
+      $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm(`Delete ${b.dataset.name} from the voice library, with their voiceprints? The names you gave in sessions stay; names that only matching gave go.`)) return;
+        try { await api(`/people/${b.dataset.forget}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
+    };
+    renderWho();
     // Summaries for the phone: the model's download, and whether it's running.
     const renderSummaries = async () => {
       const box = $('#summaries', el);
@@ -1295,6 +2005,6 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
 
   // Pages kept in files of their own (record.js) use these and add themselves to `routes`; the
   // first page is shown once every script has run.
-  window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO };
+  window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO, sessionCard, daysAgo };
   window.addEventListener('DOMContentLoaded', route);
 })();

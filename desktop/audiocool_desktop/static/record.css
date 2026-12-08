@@ -1,47 +1,56 @@
 /* AudioCool Desktop — the Record page (record.js), and the marks of a recording in progress elsewhere. */
 
-:root { --rec: #d92d20; --rec-soft: #fdeceb; }
+:root { --rec: #cc2a1e; --rec-soft: #fdeceb; --on-rec: #ffffff; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --rec: #ff6b5e; --rec-soft: #33150f; }
+  :root:not([data-theme="light"]) { --rec: #ff6b5e; --rec-soft: #33150f; --on-rec: #1d0704; }
 }
-:root[data-theme="dark"] { --rec: #ff6b5e; --rec-soft: #33150f; }
+:root[data-theme="dark"] { --rec: #ff6b5e; --rec-soft: #33150f; --on-rec: #1d0704; }
 
 /* ---- recording, wherever it shows --------------------------------------------------------- */
 
 .badge.rec { background: var(--rec-soft); color: var(--rec); border-color: transparent; }
 .nav-rec {
   display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; border-radius: 9px;
-  font: 700 11px/1 var(--mono); background: var(--rec); color: #fff; font-variant-numeric: tabular-nums;
+  font: 700 11px/1 var(--mono); background: var(--rec); color: var(--on-rec); font-variant-numeric: tabular-nums;
 }
 .nav-rec::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
-.nav-rec.paused { background: var(--warn); }
+.nav-rec.paused { background: var(--warn); color: var(--bg-elev); }
 .nav-rec.paused::before { animation: none; }
 
 /* ---- the recorder ------------------------------------------------------------------------- */
 
-.recorder { margin-bottom: 16px; overflow: hidden; }
-.rec-top { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(220px, 340px); gap: 22px 26px; align-items: center; padding: 26px 26px 22px; }
+/* Before a recording the page is the recorder and, under it, the sessions made last. While one
+   runs (data-rec="on") the recorder shrinks to a strip, what was set up becomes one line, and
+   the room goes to the words and the notes. */
+.record { display: flex; flex-direction: column; gap: 16px; }
+.record > :empty { display: none; }
+.record .page-head { margin-bottom: 0; }
+.record[data-rec="off"] { max-width: 860px; margin: 0 auto; }
+.recorder { overflow: hidden; }
+.rec-top { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(200px, 300px); gap: 18px 24px; align-items: center; padding: 26px 28px 24px; }
+.rec-main { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .rec-btn {
-  width: 92px; height: 92px; border-radius: 50%; border: 0; background: var(--rec); color: #fff; cursor: pointer;
+  width: 92px; height: 92px; border-radius: 50%; border: 0; background: var(--rec); color: var(--on-rec); cursor: pointer;
   display: grid; place-items: center; flex: none; position: relative;
-  box-shadow: 0 6px 22px color-mix(in srgb, var(--rec) 38%, transparent); transition: transform .08s, filter .15s, background .15s;
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--rec) 34%, transparent); transition: transform .08s, filter .15s, background .15s;
 }
 .rec-btn svg { width: 38px; height: 38px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .rec-btn:hover { filter: brightness(1.07); }
 .rec-btn:active { transform: scale(.96); }
 .rec-btn:disabled { opacity: .55; cursor: default; filter: none; transform: none; }
-.rec-btn.on svg { width: 42px; height: 42px; }
 .rec-btn.live::after {
   content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 3px solid var(--rec);
   animation: rec-ring 1.6s ease-out infinite; pointer-events: none;
 }
 @keyframes rec-ring { 0% { opacity: .9; transform: scale(.94); } 100% { opacity: 0; transform: scale(1.18); } }
+/* What the round button does, in words under it. */
+.rec-word { font-size: 12.5px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .rec-now { min-width: 0; }
 .rec-clock { font: 650 52px/1 var(--mono); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--text); }
 .rec-status { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-top: 12px; min-height: 24px; font-size: 13.5px; }
 .rec-net { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); flex-basis: 100%; }
 .rec-net svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.rec-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.rec-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .rec-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-height: 36px; }
 
 .rec-meters { display: flex; flex-direction: column; gap: 7px; transition: opacity .2s; }
@@ -59,62 +68,102 @@
 .meter-hold.clip { background: var(--rec); opacity: 1; width: 3px; }
 
 .rec-setup {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 22px; padding: 18px 26px 20px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 20px; padding: 16px 28px 18px;
   border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg-sunken) 55%, transparent);
 }
 .rec-setup .field { font-size: 13px; color: var(--text-2); }
 .rec-setup .input, .rec-setup .select { width: 100%; font-size: 15px; font-weight: 400; color: var(--text); }
-.rec-setup .input:disabled, .rec-setup .select:disabled { color: var(--text-2); background-color: var(--bg-sunken); }
 .rec-granted { grid-column: 1 / -1; line-height: 1.5; color: var(--text-2); }
 .rec-kept { color: var(--warn); font-weight: 560; }
 
+/* A recording is running: the strip. The round button is now a word, "Stop and save". */
+.record[data-rec="on"] .rec-top { grid-template-columns: auto minmax(0, 1fr) minmax(160px, 260px) auto; padding: 14px 20px; gap: 10px 22px; }
+.record[data-rec="on"] .rec-btn {
+  width: auto; height: 46px; border-radius: 999px; padding: 0 18px 0 13px; display: inline-flex; align-items: center; gap: 7px;
+  font-weight: 650; font-size: 14.5px; box-shadow: none; white-space: nowrap;
+}
+.record[data-rec="on"] .rec-btn svg { width: 24px; height: 24px; }
+.record[data-rec="on"] .rec-btn.live::after { inset: -6px; border-radius: 999px; }
+.record[data-rec="on"] .rec-word { display: none; }
+.record[data-rec="on"] .rec-clock { font-size: 34px; }
+.record[data-rec="on"] .rec-now { display: flex; align-items: center; gap: 4px 14px; flex-wrap: wrap; }
+.record[data-rec="on"] .rec-status { margin-top: 0; }
+.record[data-rec="on"] .rec-side { display: contents; }
+/* What was set up can't be changed now: it is one line of words, not fields. */
+.record[data-rec="on"] .rec-setup { display: block; padding: 8px 20px 9px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.record[data-rec="on"] .rec-setup .field { display: none; }
+.record[data-rec="on"] .rec-summary, .record[data-rec="on"] .rec-granted { display: inline; }
+.record[data-rec="on"] .rec-summary strong { color: var(--text); font-weight: 650; }
+.record[data-rec="on"] .rec-granted::before { content: " · "; }
+.record[data-rec="on"] .rec-recent { display: none; }
+/* The page's heading gives up its room and stays for whoever has the page read out to them. */
+.record[data-rec="on"] .page-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.record[data-rec="off"] .rec-panes, .record[data-rec="off"] .rec-summary { display: none; }
+
 /* ---- when the browser won't give the microphone ------------------------------------------- */
 
-.rec-alert { display: grid; grid-template-columns: auto 1fr; gap: 18px; padding: 24px 26px; margin-bottom: 16px; border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); }
+.rec-alert { display: grid; grid-template-columns: auto 1fr; gap: 18px; padding: 24px 26px; border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: var(--warn-soft); }
 .rec-alert-icon svg { width: 34px; height: 34px; fill: none; stroke: var(--warn); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .rec-alert h2 { font-size: 19px; margin-bottom: 8px; }
 .rec-alert ol { margin: 4px 0 12px; padding-left: 22px; }
 .rec-alert li { margin: 8px 0; }
 .rec-alert .mono { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-size: 13px; }
 
-/* ---- notes and the live transcript --------------------------------------------------------- */
+/* ---- the live transcript and the notes ----------------------------------------------------- */
 
-.rec-panes { align-items: stretch; }
-.rec-panes .pane { min-height: max(320px, calc(100vh - 520px)); }
-.rec-panes .pane-body.scroll { flex: 1; max-height: max(260px, calc(100vh - 470px)); min-height: 160px; }
-.line.said, .note-item.said { cursor: default; }
-.line.said { grid-template-columns: auto 1fr; }
-.line.said:hover, .note-item.said:hover { background: none; }
-.line.said .chip { cursor: default; }
-/* Which model writes the live text, and which the transcript that is kept: said quietly, under the words. */
-.rec-about { padding: 10px 16px 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+/* The words on the left, as on a session's page, and the notes in the panel beside them. Both
+   keep to the window's height, so the newest line and the note box stay in view. */
+.rec-panes { display: grid; grid-template-columns: minmax(0, 1fr) 392px; gap: 22px; align-items: stretch; height: max(320px, calc(100vh - var(--bar-h) - 208px)); }
+.pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.pane-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.pane-body { padding: 8px 6px; }
+.pane-body.scroll { flex: 1; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.rec-panes .line { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 16px; padding: 3px 22px 3px 8px; cursor: default; font-size: 16px; line-height: 1.6; border-radius: 0; }
+.rec-panes .line:hover { background: none; }
+.rec-panes .line .chip { line-height: 26px; }
 /* The phrase still being said: lighter, because it may yet change. */
 .line.tail .line-text { color: var(--muted); }
-.line.tail .chip { opacity: .65; }
+/* Which model writes the live text, and which the transcript that is kept: said quietly, under the words. */
+.rec-about { padding: 9px 16px 11px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .rec-compose { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .rec-compose textarea { height: auto; min-height: 62px; padding: 9px 12px; resize: vertical; line-height: 1.45; width: 100%; }
 .rec-compose .grow { flex: 1; text-align: right; font-family: var(--mono); }
 .rec-compose.off { opacity: .6; }
 .rec-compose .btn svg { fill: currentColor; stroke: none; }
+.rec-panes .note-item { cursor: default; margin: 0 2px; }
+
+/* ---- the sessions made last ---------------------------------------------------------------- */
+
+.rec-recent .panel-head { margin: 4px 4px 8px; }
 
 /* ---- narrow screens ----------------------------------------------------------------------- */
 
-@media (max-width: 1000px) {
-  /* Both panes one under the other, the words first: there is nothing to switch between. */
-  .rec-panes { display: flex; flex-direction: column-reverse; align-items: stretch; }
-  .rec-panes .pane-body.scroll { flex: none; max-height: 46vh; overflow-y: auto; min-height: 120px; }
-  .rec-panes .pane { min-height: 0; }
+@media (max-width: 1039px) {
+  /* One under the other, the words first. */
+  .rec-panes { display: flex; flex-direction: column; height: auto; gap: 14px; }
+  .rec-panes .pane-body.scroll { flex: none; max-height: 42vh; min-height: 120px; }
 }
 @media (max-width: 820px) {
-  .rec-top { grid-template-columns: auto minmax(0, 1fr); padding: 20px 18px 18px; gap: 18px; }
+  .rec-top { grid-template-columns: auto minmax(0, 1fr); padding: 20px 18px 18px; gap: 16px 18px; }
   .rec-side { grid-column: 1 / -1; }
   .rec-actions { justify-content: flex-start; }
-  .rec-setup { grid-template-columns: 1fr; padding: 16px 18px 18px; }
+  .rec-setup { grid-template-columns: 1fr; padding: 14px 18px 16px; }
   .rec-alert { grid-template-columns: 1fr; padding: 20px 18px; }
+  .record[data-rec="on"] .rec-top { grid-template-columns: auto minmax(0, 1fr) auto; padding: 12px 14px; gap: 10px 14px; }
+  .record[data-rec="on"] .rec-meters { grid-column: 1 / -1; grid-row: 2; }
+  .record[data-rec="on"] .rec-setup { padding: 8px 14px 9px; }
 }
-@media (max-width: 520px) {
-  .rec-btn { width: 74px; height: 74px; }
-  .rec-btn svg { width: 31px; height: 31px; }
+@media (max-width: 560px) {
+  .rec-btn { width: 76px; height: 76px; }
+  .rec-btn svg { width: 32px; height: 32px; }
   .rec-clock { font-size: 40px; }
-  .rec-actions .btn { flex: 1 1 auto; }
+  /* Three rows: the button and the time; the levels; what it is doing and Pause. */
+  .record[data-rec="on"] .rec-top { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; }
+  .record[data-rec="on"] .rec-main { justify-self: start; }
+  .record[data-rec="on"] .rec-now { display: contents; }
+  .record[data-rec="on"] .rec-clock { font-size: 32px; grid-column: 2; grid-row: 1; }
+  .record[data-rec="on"] .rec-meters { grid-column: 1 / -1; grid-row: 2; }
+  .record[data-rec="on"] .rec-status { grid-column: 1; grid-row: 3; }
+  .record[data-rec="on"] .rec-actions { grid-column: 2; grid-row: 3; }
+  .rec-panes .line { grid-template-columns: 46px minmax(0, 1fr); gap: 10px; padding-right: 12px; }
 }

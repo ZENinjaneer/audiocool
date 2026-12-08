@@ -9,7 +9,7 @@
 'use strict';
 
 (() => {
-  const { $, html, raw, out, icon, toast, fmtTime, routes, loadInfo, info } = window.AudioCool;
+  const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo } = window.AudioCool;
 
   const ICON = {
     stop: '<svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" stroke="none"/></svg>',
@@ -24,6 +24,8 @@
   /** Audio this tab will hold for a server that doesn't answer before it stops recording. */
   const HOLD_BYTES = 600 * 1024 * 1024;
   const KEEP_ALIVE_MS = 15000;
+  /** How many of the sessions made last the page lists under the recorder. */
+  const RECENT = 3;
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   /** A signal that gives a request up after `ms`. */
   function within(ms) {
@@ -47,6 +49,7 @@
     capturing: false,
     // the stream on the server
     stream: null, // {id, url, sessionId, recordingId}
+    title: '', // what the session being recorded is called
     chunks: [], // captured audio the server hasn't called durable yet: [{offset, bytes}]
     captured: 0, // bytes captured since the recording started
     acked: 0, // bytes the server has
@@ -307,6 +310,7 @@
   async function start(title) {
     if (rec.state !== 'idle' && rec.state !== 'ready') return;
     const wasOpen = rec.state === 'ready';
+    rec.title = title || defaultTitle();
     rec.state = wasOpen ? 'starting' : 'opening'; rec.problem = null; changed();
     try {
       if (!wasOpen) await openMic();
@@ -319,7 +323,7 @@
     try {
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: `Browser microphone: ${rec.label}`.slice(0, 200), title: title || defaultTitle() }),
+        body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: `Browser microphone: ${rec.label}`.slice(0, 200), title: rec.title }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
@@ -492,14 +496,17 @@
     let drawn = -1; // how many settled lines are on the page (-1: the empty state is)
     let frame = 0;
     let shown = { peaks: [0, 0], hold: [0, 0], held: [0, 0] };
+    let wasOn = false; // whether a recording was running when the page was last drawn
 
-    el.innerHTML = out(html`
+    // Before a recording the page is the recorder and the sessions made last; while one runs
+    // (data-rec="on") it is a strip with the words and the notes under it. record.css has both.
+    el.innerHTML = out(html`<div class="record" id="record" data-rec="off">
       <div class="page-head"><div><h1>Record</h1>
         <div class="sub">From this computer's microphone straight into the library${INFO.name ? html` on <strong>${INFO.name}</strong>` : ''}, with the words as they are said.</div></div></div>
       <div id="rec-problem"></div>
       ${barrier ? barrierCard(barrier) : html`<section class="card recorder" id="recorder">
         <div class="rec-top">
-          <button class="rec-btn" id="rec-main" type="button"></button>
+          <div class="rec-main"><button class="rec-btn" id="rec-main" type="button"></button><span class="rec-word" aria-hidden="true">Record</span></div>
           <div class="rec-now">
             <div class="rec-clock" id="rec-clock">00:00</div>
             <div class="rec-status" id="rec-status"></div>
@@ -512,10 +519,16 @@
         <div class="rec-setup">
           <label class="field">Title<input class="input" id="rec-title" maxlength="200" placeholder="${defaultTitle()}" autocomplete="off"></label>
           <label class="field">Microphone<select class="select" id="rec-mic"></select></label>
+          <div class="rec-summary" id="rec-summary"></div>
           <div class="rec-granted small" id="rec-granted"></div>
         </div>
       </section>`}
       <div class="panes rec-panes">
+        <section class="card pane pane-transcript">
+          <div class="pane-head"><h3>Live transcript</h3><span class="model-label" id="rec-live"></span></div>
+          <div class="pane-body scroll" id="rec-text"></div>
+          <div class="rec-about" id="rec-about"></div>
+        </section>
         <section class="card pane pane-notes">
           <div class="pane-head"><h3>Notes</h3><span class="muted small" id="rec-note-count"></span></div>
           <form class="rec-compose" id="rec-compose">
@@ -528,13 +541,11 @@
           </form>
           <div class="pane-body scroll" id="rec-notes"></div>
         </section>
-        <section class="card pane pane-transcript">
-          <div class="pane-head"><h3>Live transcript</h3><span class="model-label" id="rec-live"></span></div>
-          <div class="pane-body scroll" id="rec-text"></div>
-          <div class="rec-about" id="rec-about"></div>
-        </section>
-      </div>`);
+      </div>
+      <section class="rec-recent" id="rec-recent" aria-label="Recent sessions"></section>
+    </div>`);
 
+    const page = $('#record', el);
     const mainBtn = $('#rec-main', el), status = $('#rec-status', el), actions = $('#rec-actions', el);
     const clock = $('#rec-clock', el), meters = $('#rec-meters', el), granted = $('#rec-granted', el);
     const titleBox = $('#rec-title', el), micBox = $('#rec-mic', el);
@@ -550,13 +561,17 @@
       const dismiss = $('#rec-dismiss', problem);
       if (dismiss) dismiss.addEventListener('click', () => { rec.problem = null; changed(); });
       const on = active();
+      page.dataset.rec = on ? 'on' : 'off';
+      if (wasOn && !on) loadRecent(); // the list comes back into view: with what was just recorded, if it stayed here
+      wasOn = on;
       $('#rec-compose', el).classList.toggle('off', !rec.stream);
       noteBox.disabled = $('#rec-mark', el).disabled = $('#rec-add', el).disabled = !rec.stream;
       if (barrier) return;
       const busy = rec.state === 'opening' || rec.state === 'starting' || rec.state === 'stopping';
       mainBtn.className = `rec-btn ${on ? 'on' : ''} ${rec.state === 'recording' ? 'live' : ''}`;
       mainBtn.disabled = busy;
-      mainBtn.innerHTML = on ? ICON.stop : ICON.mic;
+      // The one button: round, with "Record" under it; a recording made, it says what it does then.
+      mainBtn.innerHTML = on ? `${ICON.stop}<span>Stop and save</span>` : ICON.mic;
       mainBtn.title = on ? 'Stop and save' : 'Start recording';
       mainBtn.setAttribute('aria-label', mainBtn.title);
       const badge = {
@@ -570,15 +585,17 @@
       }[rec.state];
       status.innerHTML = out(html`${badge}${rec.net ? html`<span class="rec-net">${icon('alert')}${rec.net}</span>` : ''}`);
       actions.innerHTML = out(
-        rec.state === 'recording' ? html`<button class="btn" id="rec-pause" type="button">${icon('pause')}Pause</button><button class="btn" id="rec-stop" type="button">${svg('stop')}Stop and save</button>`
-          : rec.state === 'paused' ? html`<button class="btn primary" id="rec-resume" type="button">${svg('mic')}Resume</button><button class="btn" id="rec-stop" type="button">${svg('stop')}Stop and save</button>`
+        rec.state === 'recording' ? html`<button class="btn" id="rec-pause" type="button">${icon('pause')}Pause</button>`
+          : rec.state === 'paused' ? html`<button class="btn primary" id="rec-resume" type="button">${svg('mic')}Resume</button>`
             : rec.state === 'idle' ? html`<button class="btn" id="rec-test" type="button">${svg('mic')}Test the microphone</button>`
-              : rec.state === 'ready' ? html`<button class="btn primary" id="rec-start" type="button">${svg('mic')}Start recording</button><button class="btn ghost" id="rec-close" type="button">Close it</button>` : '');
+              : rec.state === 'ready' ? html`<button class="btn" id="rec-close" type="button">Close the microphone</button>` : '');
       const bind = (id, fn) => { const b = $(id, actions); if (b) b.addEventListener('click', fn); };
-      bind('#rec-pause', pause); bind('#rec-resume', resume); bind('#rec-stop', finish); bind('#rec-test', test); bind('#rec-start', begin);
+      bind('#rec-pause', pause); bind('#rec-resume', resume); bind('#rec-test', test);
       bind('#rec-close', async () => { await closeMic(); rec.state = 'idle'; changed(); });
       titleBox.disabled = on || busy;
       micBox.disabled = on || busy;
+      // What was set up, in words: the fields can't be changed while it records, and aren't shown.
+      $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>`) : '';
       renderGranted();
       renderMeters();
     }
@@ -659,6 +676,23 @@
       if (atEnd) textBox.scrollTop = textBox.scrollHeight;
     }
 
+    // -- the sessions made last --------------------------------------------------------
+    let recent = '';
+    async function loadRecent() {
+      if (active()) return; // (out of view while a recording runs)
+      let data;
+      try { data = await api('/sessions'); } catch (e) { return; }
+      const box = $('#rec-recent', el);
+      const list = data.sessions.slice(0, RECENT);
+      const sig = JSON.stringify([list, data.sessions.length]);
+      if (!box || sig === recent) return;
+      recent = sig;
+      // (They have no days over them as the library's rows have, so yesterday's says so.)
+      box.innerHTML = list.length ? out(html`<div class="panel-head"><h3>Recent</h3><span class="grow"></span>
+        <a class="small" href="#/library">${data.sessions.length > list.length ? `All ${data.sessions.length} sessions` : 'Library'}</a></div>
+        <div class="card sessions">${list.map((s) => sessionCard(s, daysAgo(s.createdAt) === 1 ? 'Yesterday' : undefined))}</div>`) : '';
+    }
+
     // -- notes -------------------------------------------------------------------------
     function renderNotes() {
       $('#rec-note-count', el).textContent = rec.notes.length ? String(rec.notes.length) : '';
@@ -730,11 +764,14 @@
     renderState(); renderText(); renderNotes();
     if (!barrier) { renderDevices(); listDevices(); }
     tick();
+    loadRecent(); // (not waited for: the button is there at once)
+    const stopRecent = poll(loadRecent, 5000);
 
     return {
       cleanup: () => {
         listeners.delete(onChange);
         cancelAnimationFrame(frame);
+        stopRecent();
         // A microphone that was only being tested is let go; a recording goes on.
         if (rec.state === 'ready') closeMic().then(() => { rec.state = 'idle'; changed(); });
       },

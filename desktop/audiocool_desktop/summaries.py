@@ -1,9 +1,11 @@
-"""Summaries for the phone: Google's Gemma 4 26B, run by llama.cpp on this computer.
+"""The summary model: Google's Gemma 4 26B, run by llama.cpp on this computer.
 
-The phone decides what to summarize, writes the prompts and reads the replies. When it's paired with
-this computer and can reach it, it sends those prompts here instead of running its own much smaller
-model, and gets the replies back. llama.cpp's server runs them as a child process on a local port:
-started by the first request and stopped after a while without one, to give the GPU memory back.
+For the phone, which decides what to summarize, writes the prompts and reads the replies. When it's
+paired with this computer and can reach it, it sends those prompts here instead of running its own
+much smaller model, and gets the replies back. And for the desktop's own recap of a session
+(recap.py), whose replies are held to a JSON schema. llama.cpp's server runs them as a child process
+on a local port: started by the first request and stopped after a while without one, to give the GPU
+memory back.
 
 Turned on from Settings, which downloads llama.cpp (its CUDA 12.8 build, 171 MB) and the model
 (Google's quantization-aware 4-bit build, 14.4 GB) into desktop/.cache/summaries. The CUDA libraries
@@ -20,6 +22,7 @@ import logging
 import os
 import platform
 import queue
+import secrets
 import shutil
 import signal
 import socket
@@ -61,8 +64,17 @@ MODEL = Download(
 MODEL_ID = "gemma-4-26b-a4b"
 MODEL_NAME = "Gemma 4 26B"
 
-#: Long enough for the phone's longest prompt (a session's chapter summaries) and its reply.
-CONTEXT = 8192
+#: Long enough for a meeting of an hour and a half to be read at once (recap.py; the phone's
+#: longest prompt, a session's chapter summaries, is a quarter of this). The model's own limit
+#: is far higher, and its memory grows little with this: 14,610 MiB on the GPU at 8,192 tokens,
+#: 15,114 MiB at 32,768 and 15,786 MiB at 65,536 (measured on an RTX A5000).
+CONTEXT = 32768
+#: About what the model takes of the GPU's memory with that context, in MiB (from those figures).
+NEEDS_MIB = round(14_450 + 0.0205 * CONTEXT)
+#: With all of it on the GPU the model writes about a hundred tokens a second. Where a part of
+#: it doesn't fit there, llama.cpp keeps the rest on the CPU without a word and it writes half
+#: a token a second (and reads four): slower than this, a recap is refused, not waited for.
+MIN_SPEED = 5.0
 #: Stop the server after this long without a request.
 IDLE_S = 300.0
 #: Loading 14 GB from disk onto the GPU; the first time can be slow.
@@ -76,6 +88,26 @@ Launcher = Callable[[Path, int, Path], subprocess.Popen]
 
 class Cancelled(Exception):
     pass
+
+
+class CutShort(RuntimeError):
+    """A reply that was to be JSON ran out of tokens before it was whole."""
+
+
+class TooSlow(RuntimeError):
+    """The model writes too slowly to be of use: it isn't all on the GPU."""
+
+
+def gpu_free_mib() -> int | None:
+    """The memory free on the GPU this runs on (on all of them, if there are several it may
+    use), as nvidia-smi has it; None if it can't say."""
+    cmd = ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"]
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    try:
+        out = subprocess.run(cmd + (["-i", visible] if visible else []), capture_output=True, text=True, timeout=15)
+        return sum(int(line) for line in out.stdout.split()) if out.returncode == 0 and out.stdout.strip() else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 def fetch(
@@ -214,6 +246,9 @@ class Summaries:
         self.root = Path(root)
         self.idle_s = idle_s
         self._launcher = launcher or self._launch_llama
+        # The server listens on this computer only, but so can anybody else who is logged in to it:
+        # it answers nobody who doesn't have this key, made for each run.
+        self._key = secrets.token_hex(16)
         self._lock = threading.Lock()  # one reply at a time, and the server's start and stop
         self._state_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -227,6 +262,8 @@ class Summaries:
         self._stopper: threading.Thread | None = None
         self._closed = threading.Event()
         self.last_seconds: float | None = None
+        #: How many tokens a second the model wrote when it was last measured (as it starts, and with each reply).
+        self.speed: float | None = None
         # Servers are started from one long-lived thread: a child set to end with its parent ends with
         # the thread that started it, and request threads come and go.
         self._launches: queue.Queue = queue.Queue()
@@ -289,6 +326,7 @@ class Summaries:
                 "downloadBytes": total,
                 "running": self._proc is not None and self._proc.poll() is None,
                 "lastSeconds": self.last_seconds,
+                "tokensPerSecond": self.speed,
             }
 
     def download(self) -> None:
@@ -351,6 +389,7 @@ class Summaries:
     def _launch_llama(self, model: Path, port: int, logfile: Path) -> subprocess.Popen:
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = os.pathsep.join([str(self.server_path.parent), *cuda_libraries(), env.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
+        env["LLAMA_API_KEY"] = self._key  # in its environment, not on its command line, which others can read
         cmd = [
             str(self.server_path), "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
             "-c", str(CONTEXT), "-np", "1", "--jinja", "--reasoning", "off", "--no-webui",
@@ -423,6 +462,9 @@ class Summaries:
                 raise RuntimeError(f"{MODEL_NAME} took too long to start")
             time.sleep(0.25)
         log.info("%s is up (%.1f s)", MODEL_NAME, time.monotonic() - started)
+        self.speed = self._measure()
+        if self.speed is not None and self.speed < MIN_SPEED:
+            log.warning("%s writes %.1f tokens a second: it isn't all on the GPU", MODEL_NAME, self.speed)
         if self._stopper is None or not self._stopper.is_alive():
             self._stopper = threading.Thread(target=self._stop_when_idle, name="summaries-idle", daemon=True)
             self._stopper.start()
@@ -451,6 +493,46 @@ class Summaries:
                     self._lock.release()
                 return
 
+    def _measure(self) -> float | None:
+        """How many tokens a second the model writes, from a few words asked of it as it starts;
+        None if the server doesn't say."""
+        body = json.dumps({"prompt": "One, two, three,", "n_predict": 6, "temperature": 0, "cache_prompt": False}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self._port}/completion", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"})
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return _speed(json.loads(r.read()))
+        except (OSError, ValueError):
+            return None
+
+    def _refuse_if_slow(self) -> None:
+        """Stops a server that writes too slowly to be of use, giving back what it took of the
+        GPU, and says why: called with the lock held."""
+        if self.speed is None or self.speed >= MIN_SPEED:
+            return
+        speed = self.speed
+        self._stop()
+        free = gpu_free_mib()
+        room = (f" The GPU has {free / 1024:.1f} GB free and the model needs {NEEDS_MIB / 1024:.1f} GB: free the GPU, or start AudioCool on one that is free, and ask again."
+                if free is not None and free < NEEDS_MIB else " It doesn't seem to be running on the GPU.")
+        raise TooSlow(f"{MODEL_NAME} is writing {speed:.1f} tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred.{room}")
+
+    def start(self, fast: bool = False) -> None:
+        """Starts the model's server if it isn't running, which takes a while. With [fast], a
+        model that then writes too slowly to be of use (it isn't all on the GPU) is stopped
+        again, and TooSlow says so."""
+        if not self.ready:
+            raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
+        with self._lock:
+            self._busy = True
+            try:
+                self._ensure_running()
+                if fast:
+                    self._refuse_if_slow()
+            finally:
+                self._busy = False
+                self._last_used = time.monotonic()
+
     def release(self) -> None:
         """Gives the GPU memory back now, unless a reply is being written."""
         if self._lock.acquire(blocking=False):
@@ -477,34 +559,71 @@ class Summaries:
     def reply(self, prompt: str, max_tokens: int) -> str:
         """What the model says to [prompt] (as the phone's model would be asked it), in at most
         [max_tokens] tokens. Starts the server if it isn't running."""
+        return self._complete(prompt, max_tokens)[0]
+
+    def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3):
+        """The model's reply to [prompt] as JSON of the shape [schema] (a JSON schema) describes.
+        llama.cpp holds the model to that shape token by token, so what comes back always parses,
+        unless [max_tokens] ended it first, or the prompt left it no room: that raises CutShort.
+        A model too slow to be of use is not waited for: TooSlow (see start)."""
+        text, why = self._complete(prompt, max_tokens, schema, temperature, fast=True)
+        if why == "length":
+            raise CutShort(f"{MODEL_NAME}'s reply was longer than {max_tokens} tokens")
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise CutShort(f"{MODEL_NAME}'s reply wasn't the JSON asked for") from None
+
+    def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False) -> tuple[str, str | None]:
+        """The model's reply and why it ended ("stop", or "length" when it ran out of tokens)."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         with self._lock:
             self._busy = True
             try:
                 self._ensure_running()
+                if fast:
+                    self._refuse_if_slow()
                 started = time.monotonic()
-                body = json.dumps({
+                asked = {
                     "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": max_tokens,
-                    "temperature": 0.3, "top_k": 40, "top_p": 0.95, "seed": 1,
+                    "temperature": temperature, "top_k": 40, "top_p": 0.95, "seed": 1,
                     "stream": False,
-                }).encode()  # fmt: skip
+                }  # fmt: skip
+                if schema is not None:
+                    asked["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}
+                body = json.dumps(asked).encode()
                 req = urllib.request.Request(
-                    f"http://127.0.0.1:{self._port}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}, method="POST"
+                    f"http://127.0.0.1:{self._port}/v1/chat/completions", data=body, method="POST",
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"},
                 )
                 try:
                     with urllib.request.urlopen(req, timeout=900) as r:
                         answer = json.loads(r.read())
                 except urllib.error.HTTPError as e:
                     detail = e.read().decode(errors="replace")[:300]
+                    if e.code == 400 and "context" in detail:
+                        raise CutShort(f"the prompt is too long for {MODEL_NAME}: {detail}") from None
                     raise RuntimeError(f"{MODEL_NAME} couldn't answer (HTTP {e.code}): {detail}") from None
                 except OSError:
                     # The server may have died (out of memory, say): the next request starts it again.
                     self._stop()
                     raise
                 self.last_seconds = round(time.monotonic() - started, 2)
-                return answer["choices"][0]["message"].get("content") or ""
+                self.speed = _speed(answer) or self.speed
+                choice = answer["choices"][0]
+                return choice["message"].get("content") or "", choice.get("finish_reason")
             finally:
                 self._busy = False
                 self._last_used = time.monotonic()
+
+
+def _speed(answer: dict) -> float | None:
+    """How many tokens a second the model wrote of a reply, as llama.cpp's server says with it;
+    None if it doesn't, or the reply is too short to tell."""
+    timings = answer.get("timings") if isinstance(answer, dict) else None
+    speed, count = (timings.get("predicted_per_second"), timings.get("predicted_n")) if isinstance(timings, dict) else (None, None)
+    if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0 and isinstance(count, int) and count >= 4:
+        return float(speed)
+    return None

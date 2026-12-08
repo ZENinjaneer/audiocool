@@ -27,14 +27,17 @@
         <a href="#/library" data-nav="library">Library</a>
         <a href="#/jobs" data-nav="jobs">Jobs <span class="nav-badge" id="jobs-badge" hidden></span></a>
         <a href="#/import" data-nav="import">Import</a>
-        <a href="#/pair" data-nav="pair">Pair</a>
-        <a href="#/settings" data-nav="settings">Settings</a>
       </nav>
       <form class="search" id="search-form" role="search" autocomplete="off">
         <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search-input" type="search" placeholder="Search notes and transcripts" aria-label="Search notes and transcripts" spellcheck="false">
         <kbd class="search-kbd" aria-hidden="true">/</kbd>
       </form>
+      <!-- The two pages set up once and then left alone: icons at the end of the bar. -->
+      <nav class="nav nav-tools" aria-label="Set up">
+        <a href="#/pair" data-nav="pair" aria-label="Pair a phone" title="Pair a phone"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></svg></a>
+        <a href="#/settings" data-nav="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16.5 7H20M4 12h2.5M11 12h9M4 17h10M18.5 17H20"/><circle cx="14.2" cy="7" r="2.2"/><circle cx="8.8" cy="12" r="2.2"/><circle cx="16.2" cy="17" r="2.2"/></svg></a>
+      </nav>
       <button class="icon-btn theme-btn" id="theme-btn" type="button" aria-label="Theme" title="Theme"></button>
     </div>
   </header>

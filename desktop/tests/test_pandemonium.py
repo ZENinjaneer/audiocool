@@ -41,6 +41,10 @@ def env(tmp_path, monkeypatch):
     e = Env(tmp_path, cuda=True)
     fakes = [ModelSpec(x.id, x.name, f"{x.name} for tests", "cuda", (lambda dev, x=x: x)) for x in e.engines]
     e.app.registry = e.registry = Registry(fakes + [pandemonium_spec(sys.executable, FAKE)], cuda=True)
+    # With Pandemonium set up, a recording another model transcribed has it run for its speaker
+    # turns by itself. That is switched off here, so that these tests see each model's transcript
+    # as that model leaves it; the test of it switches it on.
+    e.config.update(autoTellVoices=False)
     yield e
     e.close()
 
@@ -52,6 +56,25 @@ def transcribe(env, model="pandemonium", sid=SID, seconds=8.0):
     assert r.status_code == 202, r.text
     env.wait_jobs()
     return env.app.jobs.for_session(sid)[-1]
+
+
+def test_another_models_words_get_the_voices_pandemonium_hears_by_themselves(env):
+    env.config.update(autoTellVoices=True)
+    transcribe(env, "fake-fast")
+    assert [(j["kind"], j["model"], j["status"]) for j in env.app.jobs.for_session(SID)] == [("transcribe", "fake-fast", "done"), ("speakers", "pandemonium", "done")]
+    detail = env.ui("GET", f"/sessions/{SID}").json()
+    rec, info = detail["session"]["recordings"][0], detail["summary"]["recordings"][0]
+    # The words are still fake-fast's. Each line goes to the voice that spoke for most of it: the
+    # stand-in's first speaker has 2.2 s of the first four seconds, its second 0.6 s of the rest.
+    assert [seg["t"] for seg in rec["transcript"]] == ["First half by fake-fast.", "Second half by fake-fast."]
+    assert detail["speakers"] == {"r1": [1000, 1001]} and rec["speakersFrom"] == "pandemonium" and detail["voiceNames"] == {"1000": "Speaker 1", "1001": "Speaker 2"}
+    assert (info["model"], info["speakersFrom"], info["speakersName"]) == ("fake-fast", "pandemonium", MODEL_NAME)
+    assert detail["who"]["tellVoices"] == {"possible": True, "done": True, "automatic": True, "recordings": {"r1": {"possible": True, "done": True, "why": None}}}
+    # Its turns are kept beside the transcript (word by word, joined where a voice goes on), not its words.
+    kept = sidecar(env)["turns"]["r1"]
+    assert (kept["model"], kept["voices"]) == ("pandemonium", 2) and "segments" not in kept and all(len(turn) == 3 for turn in kept["turns"])
+    # The phone is told of the transcription alone.
+    assert [j["model"] for j in phone_view(env)["jobs"]] == ["fake-fast"]
 
 
 def phone_view(env, sid=SID):

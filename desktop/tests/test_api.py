@@ -174,6 +174,16 @@ def test_unknown_api_paths_are_404_json(env):
 # --- web UI access -------------------------------------------------------------------------
 
 
+def test_the_pages_files_are_checked_with_the_server_each_time(env):
+    # After an upgrade a browser mustn't put the old script under the new page: it asks, and is
+    # told when nothing has changed.
+    for path in ("/", "/static/app.js", "/static/app.css", "/static/record.js"):
+        r = env.client.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and r.headers["etag"], path
+        if path != "/":  # (the page itself is small, and sent whole)
+            assert env.client.get(path, headers={"If-None-Match": r.headers["etag"]}).status_code == 304, path
+
+
 def test_web_ui_is_local_only(env):
     for path in ("/", "/static/app.js", "/static/app.css", "/ui/api/sessions", "/ui/api/pair"):
         assert env.client.get(path).status_code == 200, path
