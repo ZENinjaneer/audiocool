@@ -4,6 +4,7 @@
 - [Tests](#tests)
 - [README screenshots](#readme-screenshots)
 - [Transcription accuracy](#transcription-accuracy)
+- [Who said what: accuracy](#who-said-what-accuracy)
 - [Releases and signing](#releases-and-signing)
 
 ## Build
@@ -46,6 +47,9 @@ sleep with its slides, notes, transcript and summaries, and a few other sessions
 ```
 
 ## Transcription accuracy
+
+[EVALUATION.md](EVALUATION.md) is the record of everything that was tested, here and on the
+desktop: the open data used, the method, the results, and who or what checked each of them.
 
 Word error rate (lower is better) of Parakeet on long recordings, through the app's whole pipeline:
 

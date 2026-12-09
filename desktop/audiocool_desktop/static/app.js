@@ -685,7 +685,8 @@
       if (!tabsThere.includes(sideTab)) {
         sideTab = rc && (rc.text || rc.job) ? 'summary' : !order.length && !scr && s().notes.length ? 'notes' : tabsThere.find((k) => k !== 'summary');
       }
-      const counts = { actions: rc && rc.text ? (rc.actions || []).length : 0, speakers: order.length, notes: s().notes.length };
+      // Of the action items, the tab counts those still to do: one marked as done is off the count.
+      const counts = { actions: rc && rc.text ? (rc.actions || []).filter((a) => !a.done).length : 0, speakers: order.length, notes: s().notes.length };
       const asks = toConfirm().length;
       const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
       $('#side-tabs', el).innerHTML = out(tabsThere.map((key) => tab(key, key === sideTab)));
@@ -995,14 +996,17 @@
         ].filter(Boolean);
         const quote = !a.quote ? '' : a.ms == null ? html`<div class="quote"><q>${a.quote}</q></div>`
           : html`<button class="quote" type="button" data-seek="${a.ms}" data-rec="${a.recordingId}" title="Hear it, from ${a.time}">${icon('play')}<q>${a.quote}</q><span class="chip">${a.time}</span></button>`;
-        return html`<li class="action ${a.status === 'checked' ? '' : 'possible'}">
-          <div class="action-task">${a.task}</div>
+        // The tick at its left marks it as done, and takes that back: a person's word, kept with the item.
+        return html`<li class="action ${a.status === 'checked' ? '' : 'possible'} ${a.done ? 'done' : ''}">
+          <button class="tick" type="button" role="checkbox" aria-checked="${a.done ? 'true' : 'false'}" data-done="${a.id}" aria-label="Done: ${a.task}" title="${a.done ? `Marked as done ${ago(a.done)}. Click to take that back.` : 'Mark as done'}">${icon('check')}</button>
+          <div class="action-body"><div class="action-task">${a.task}</div>
           ${meta.length ? html`<div class="action-meta">${meta}</div>` : ''}${quote}
-          ${a.status !== 'checked' && a.note ? html`<div class="action-note">${a.note}</div>` : ''}</li>`;
+          ${a.status !== 'checked' && a.note ? html`<div class="action-note">${a.note}</div>` : ''}</div></li>`;
       };
       // Those somebody is to do, then those only said to be needed, then, set apart, those the
-      // transcript doesn't bear out.
-      const acts = rc.actions;
+      // transcript doesn't bear out; and last, out of the way, those marked as done.
+      const acts = rc.actions.filter((a) => !a.done);
+      const done = rc.actions.filter((a) => a.done);
       const owned = acts.filter((a) => a.status === 'checked' && a.owners.length);
       const nobody = acts.filter((a) => a.status === 'checked' && !a.owners.length);
       const possible = acts.filter((a) => a.status !== 'checked');
@@ -1011,7 +1015,25 @@
         ${group(owned, 'With an owner')}
         ${group(nobody, 'Needed, nobody took it on')}
         ${group(possible, 'Possibly', 'The transcript doesn’t bear these out as the model read them: check them against what was said.')}
+        ${acts.length ? '' : html`<p class="recap-why">Nothing left to do here: every item is marked as done.</p>`}
+        ${group(done, 'Done')}
         ${recapFoot(rc)}`);
+    }
+
+    /** Marks an action item as done, or takes that back, and draws the tab again where it stands. */
+    async function markDone(b) {
+      const item = ((recapOf() || {}).actions || []).find((a) => a.id === b.dataset.done);
+      if (!item) return;
+      b.disabled = true;
+      try {
+        data = await api(`/sessions/${encodeURIComponent(sid)}/recap/actions/${encodeURIComponent(item.id)}`, { method: 'PUT', json: { done: !item.done } });
+      } catch (e) { toast(e.message, 'err'); b.disabled = false; return; }
+      lastSig = signature(data);
+      const panels = $('#tab-panels', el);
+      const y = panels ? panels.scrollTop : 0;
+      renderActions();
+      renderTabs();
+      if (panels) panels.scrollTop = y;
     }
 
     /** Has the summary model write the session's summary (again): a job after the session's others. */
@@ -1478,6 +1500,7 @@
         }
         if ('tellVoices' in b.dataset) { queue(b, '/speakers', 'Telling the voices apart'); return; }
         if ('recap' in b.dataset) { writeRecap(b); return; }
+        if (b.dataset.done) { markDone(b); return; }
         if (b.dataset.sample) { playSample(Number(b.dataset.sample)); return; }
         if (b.id === 'read-screen') { queue(b, '/who', 'Reading the screen again'); return; }
         if (b.id === 'drop-screen') {

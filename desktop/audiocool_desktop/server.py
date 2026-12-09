@@ -1039,6 +1039,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise BadInput(why)
         return {"jobs": app.queue_recap(sid, again=True)}
 
+    @api.put("/ui/api/sessions/{sid}/recap/actions/{action}")
+    async def ui_mark_action(sid: str, action: str, request: Request):
+        """Marks an action item of the session's recap as done, or as not done after all:
+        {"done": true}. 404 where the recap has no item of that id."""
+        entry_or_404(sid)
+        body = await read_json(request)
+        done = body.get("done") if isinstance(body, dict) else None
+        if not isinstance(done, bool):
+            raise BadInput('expected {"done": true} or {"done": false}')
+        await run_in_threadpool(lib.mark_action, sid, action, done)
+        return ui_detail(entry_or_404(sid))
+
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):
         entry = entry_or_404(sid)

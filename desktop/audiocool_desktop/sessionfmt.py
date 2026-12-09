@@ -31,6 +31,9 @@ class BadInput(ValueError):
 
 #: Largest time accepted (ms): the end of year 9999, which dates can still be formatted.
 MAX_MS = 253_402_300_799_999
+#: What the line of an action item that is marked as done starts with where the phone lists it
+#: (recap.shown). An export ticks the item's box and leaves the word out.
+DONE = "Done: "
 
 
 def _int(value: Any, what: str, default: int | None = None, minimum: int | None = 0, maximum: int | None = MAX_MS) -> int:
@@ -575,7 +578,8 @@ def summary_lines(session: dict) -> list[str]:
     """A session's summary for the top of an export: its text, then what it lists, as the
     app's notes.md lists them. A recap made on the desktop (recap.py) lists the topics, the
     decisions, the action items and the open questions, each with its time, and under an
-    action item the words of the transcript it rests on. The phone's own summary lists its key
+    action item the words of the transcript it rests on; an action item marked as done has
+    its box ticked. The phone's own summary lists its key
     points and its action items. Nothing for a session without a summary."""
     summary = session.get("summary")
     if not isinstance(summary, dict) or not isinstance(summary.get("text"), str) or not summary["text"].strip():
@@ -598,7 +602,9 @@ def summary_lines(session: dict) -> list[str]:
     if actions:
         out += ["", "Action items:"]
         for item in actions:
-            out.append(f"- [ ] {item['text']}")
+            # One that is marked as done has its box ticked, and doesn't say so in words as well.
+            done = bool(item.get("done"))
+            out.append(f"- [{'x' if done else ' '}] {item['text'][len(DONE):] if done and item['text'].startswith(DONE) else item['text']}")
             if isinstance(item.get("quote"), str) and item["quote"].strip() and isinstance(item.get("time"), str):
                 out.append(f"  [{item['time']}] \u201c{item['quote'].strip()}\u201d")
     elif listed("actionItems", str):
@@ -667,7 +673,8 @@ def session_text(session: dict, model_names: dict[str, str] | None = None, limit
         n = len(recs)
         out[-1] += f" · {n} recording{'s' if n > 1 else ''} · {format_time(total_duration_ms(session))}"
     if summary_lines(session):
-        out += ["", "SUMMARY", ""] + [f"- {line[6:]}" if line.startswith("- [ ] ") else line for line in summary_lines(session)]
+        out += ["", "SUMMARY", ""] + [f"- {line[6:]}" if line.startswith("- [ ] ") else f"- {line[6:]} (done)" if line.startswith("- [x] ") else line
+                                      for line in summary_lines(session)]
     if statistics_text(statistics):
         out += ["", "SPEAKERS", ""] + statistics_text(statistics)
     notes = ordered_notes(session)

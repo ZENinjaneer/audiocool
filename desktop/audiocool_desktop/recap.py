@@ -41,14 +41,16 @@ The sidecar's ``recap``::
      "actions":   [{"id": "a3f9c2d1", "task": "Send the draft", "owners": [{"voice": 1000}, {"name": "Edsger"}],
                     "due": {"said": "by Friday", "date": "2026-12-11"}, "rec": "…", "ms": 2664200,
                     "quote": "I'll send the draft by Friday", "how": "committed", "confidence": "high",
-                    "status": "checked", "note": null}]}
+                    "status": "checked", "note": null, "done": 1790000300000}]}
 
 An owner is kept by voice, so a voice that is given a name later is called it here too, without
 the model; a voice that has no name when the model writes of it ("Speaker 2") is kept in its
 texts as ``{{voice:1001}}`` for the same reason. ``rec`` and ``ms`` are null where the model's
 time doesn't exist. ``status`` is "checked" or "possible"; ``note`` says why an item is only
 possible. ``how`` is "committed" (the owner said so), "assigned" (somebody else did) or
-"implied".
+"implied". ``done`` is when somebody marked the item as done (``marked``), and isn't there
+until then: that is a person's word, not the model's, so it stays with the item when the recap
+is written again (``carried``).
 
 The recap is merged into session.json's ``summary`` in the phone's shape (``summary_for``): the
 text, the topics as ``keyPoints`` and the action items as strings, with these lists beside them
@@ -58,6 +60,7 @@ for whoever can read them.
 from __future__ import annotations
 
 import calendar
+import copy
 import hashlib
 import json
 import math
@@ -1004,9 +1007,7 @@ def clean(raw: Any) -> dict | None:
                 if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip()]
 
     actions = []
-    for item in raw.get("actions") if isinstance(raw.get("actions"), list) else []:
-        if not isinstance(item, dict) or not isinstance(item.get("task"), str) or not item["task"].strip():
-            continue
+    for item in _tasks(raw):
         owners = []
         for owner in item.get("owners") if isinstance(item.get("owners"), list) else []:
             if isinstance(owner, dict) and _whole(owner.get("voice"), fmt.VOICE_ID_MAX):
@@ -1020,7 +1021,8 @@ def clean(raw: Any) -> dict | None:
                         **at(item), "quote": item["quote"] if isinstance(item.get("quote"), str) else "",
                         "how": item.get("how") if item.get("how") in HOWS else "implied",
                         "confidence": item.get("confidence") if item.get("confidence") in CONFIDENCES else "low",
-                        "status": CHECKED if item.get("status") == CHECKED else POSSIBLE, "note": item["note"] if isinstance(item.get("note"), str) else None})
+                        "status": CHECKED if item.get("status") == CHECKED else POSSIBLE, "note": item["note"] if isinstance(item.get("note"), str) else None,
+                        "done": item["done"] if _whole(item.get("done"), fmt.MAX_MS) and item["done"] > 0 else None})
     number = raw.get("seconds")
     return {"version": VERSION, "model": raw["model"] if isinstance(raw.get("model"), str) else MODEL_ID,
             "at": raw["at"] if _whole(raw.get("at"), fmt.MAX_MS) else 0,
@@ -1034,6 +1036,50 @@ def clean(raw: Any) -> dict | None:
 
 def _whole(value: Any, most: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= most
+
+
+def _tasks(raw: dict) -> list[dict]:
+    """The action items of a recap as it is kept that are items at all: those ``clean`` keeps,
+    in its order (one without an id of its own goes by its place among them)."""
+    return [item for item in (raw.get("actions") if isinstance(raw.get("actions"), list) else [])
+            if isinstance(item, dict) and isinstance(item.get("task"), str) and item["task"].strip()]
+
+
+def marked(raw: Any, action: str, at: int | None) -> dict | None:
+    """A sidecar's recap with one of its action items marked as done at ``at`` (ms), or, with
+    None, as not done; None if it has no such item. One that is done already keeps the time it
+    was first marked, and everything else is left as it is, to the letter."""
+    kept = clean(raw)
+    if kept is None:
+        return None
+    out = copy.deepcopy(raw)
+    for item, seen in zip(_tasks(out), kept["actions"]):
+        if seen["id"] == action:
+            if at is None:
+                item.pop("done", None)
+            elif not seen["done"]:
+                item["done"] = at
+            return out
+    return None
+
+
+def carried(found: dict, before: Any) -> dict:
+    """A recap that is to take another's place, with that one's marks: an action item that was
+    marked as done is still done where the new recap has it again. It is the same item where it
+    has the same id (the same words quoted), or is what two stretches' findings are taken for
+    one by (``_same_action``). An item the new recap doesn't have takes its mark with it."""
+    old, new = clean(before), clean(found)
+    done = [item for item in old["actions"] if item["done"]] if old else []
+    if not done or new is None:
+        return found
+    out = copy.deepcopy(found)
+    for item, seen in zip(_tasks(out), new["actions"]):
+        if seen["done"]:
+            continue  # it says so itself
+        was = next((o for o in done if o["id"] == seen["id"]), None) or next((o for o in done if _same_action(seen, o)), None)
+        if was is not None:
+            item["done"] = was["done"]
+    return out
 
 
 def _iso(text: str) -> date | None:
@@ -1050,7 +1096,8 @@ def _iso(text: str) -> date | None:
 def shown(session: dict, kept: dict) -> dict:
     """A recap (``clean``) for a page or an export: each moment with its recording and its time
     as it is written ("03:12"), each owner with the name the voice goes by now, and each action
-    item as one line, as the phone lists them ("Ada Lovelace: send the draft (by Friday)").
+    item as one line, as the phone lists them ("Ada Lovelace: send the draft (by Friday)"; one
+    marked as done says so before it, as one that is only possible does).
 
     A voice is the person it was only while its recording has the speaker turns the recap was
     made from: after that the owner is left out, until the recap is made again."""
@@ -1081,9 +1128,10 @@ def shown(session: dict, kept: dict) -> dict:
         owners = [o for i, o in enumerate(owners) if not any(_one(o["name"]) == _one(other["name"]) for other in owners[:i])]
         due = dict(item["due"]) if item["due"] else None
         line = _as_line(said(item["task"]), [o["name"] for o in owners] if item["status"] == CHECKED else [], due, recs.get(item["rec"]))
+        text = line if item["status"] == CHECKED else f"Possibly: {line[0].lower() + line[1:] if _plain_word(line) else line}"
         actions.append({"id": item["id"], "task": said(item["task"]), "owners": owners if item["status"] == CHECKED else [], "due": due, **at(item),
                         "quote": item["quote"], "how": item["how"], "confidence": item["confidence"], "status": item["status"], "note": said(item["note"]),
-                        "text": line if item["status"] == CHECKED else f"Possibly: {line[0].lower() + line[1:] if _plain_word(line) else line}"})
+                        "done": item["done"], "text": f"{fmt.DONE}{line}" if item["done"] else text})
     return {"title": said(kept["title"]), "text": said(kept["text"]), "model": kept["model"], "at": kept["at"], "seconds": kept["seconds"],
             "parts": kept["parts"], "stretches": kept["stretches"],
             "topics": [{"text": said(t["text"]), **at(t)} for t in kept["topics"]], "decisions": [{"text": said(d["text"]), **at(d)} for d in kept["decisions"]],
@@ -1113,14 +1161,15 @@ def _as_line(task: str, owners: list[str], due: dict | None, rec: dict | None) -
 def summary_for(session: dict, raw: Any) -> dict | None:
     """The sidecar's recap as session.json's ``summary``, in the phone's shape (SessionJson.kt):
     its text, the topics as ``keyPoints`` and the action items as strings: first those somebody
-    has, then those that are nobody's, and last, saying so, those that are only possible. The
-    lists themselves are beside them (``topics``, ``decisions``, ``actions`` in the order of
-    the strings, ``questions``), which the app skips. None if there is no recap."""
+    has, then those that are nobody's, then, saying so, those that are only possible, and last,
+    saying so too, those marked as done. The lists themselves are beside them (``topics``,
+    ``decisions``, ``actions`` in the order of the strings, ``questions``), which the app skips.
+    None if there is no recap."""
     kept = clean(raw)
     if kept is None:
         return None
     seen = shown(session, kept)
-    actions = sorted(seen["actions"], key=lambda item: (item["status"] != CHECKED, not item["owners"]))
+    actions = sorted(seen["actions"], key=lambda item: (bool(item["done"]), item["status"] != CHECKED, not item["owners"]))
     out = {"text": seen["text"], "keyPoints": [t["text"] for t in seen["topics"]], "actionItems": [item["text"] for item in actions]}
     if seen["title"]:
         out["title"] = seen["title"]

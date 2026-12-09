@@ -229,8 +229,7 @@ def transcribe(audio_path: str, out_path: str) -> None:
         per_speaker = pipe.transcribe(samples, diar, soft=True)
         meta["transcriptionSeconds"] = round(time.monotonic() - t, 2)
     except torch.OutOfMemoryError as e:
-        # Measured for 54 minutes with five speakers: 12.3 GB in use on the card at the peak, of which
-        # PyTorch counted 10.8 GB allocated and 12.0 GB reserved. The model's card: 12 GB for an hour with eight.
+        # The model's card: 12 GB for an hour with eight speakers.
         raise Problem(f"The GPU ran out of memory ({free:.1f} of its {total:.1f} GB were free). Pandemonium takes a whole "
                       "recording at once: an hour needs about 12 GB, a longer one more.") from e
     meta["peakGpuGb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)

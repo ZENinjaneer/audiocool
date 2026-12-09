@@ -134,6 +134,8 @@ export JAVA_HOME=/path/to/jdk-17-or-later ANDROID_HOME=~/Android/Sdk
 
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the optional engine tests, model benchmarks,
 transcription accuracy, redrawing these screenshots, and signing.
+[docs/EVALUATION.md](docs/EVALUATION.md) is the record of how the models were tested: the open
+data, the method, the results, and who or what checked each of them.
 
 ## Credits
 

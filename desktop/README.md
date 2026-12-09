@@ -351,6 +351,8 @@ is useful context, but its datasets and scores change. Benchmark rankings do not
 best model for a particular recording: distant microphones, muffled speech and technical names
 need direct comparison and listening. Qwen3-ASR is the default; Parakeet offers faster recognition
 with native word timing. A completed job does not guarantee complete or accurate recognition.
+What was tried, on which open data, how it was scored and who or what checked each figure is in
+[docs/EVALUATION.md](../docs/EVALUATION.md).
 
 | Id | Model | Use | Runs on |
 |---|---|---|---|
@@ -495,18 +497,18 @@ where every word of every speaker counts, those said while someone else was talk
 | the same, when a word given to the wrong speaker counts as an error | 17.3 % |
 
 The difference is in overlapped speech. Of the words said while someone else was talking,
-Pandemonium got 26.4 % wrong and Qwen3-ASR 44.6 %; of the words said alone, 10.8 % and 10.5 %. On
-a 54-minute meeting with five speakers, on an RTX A5000 in a shared machine, finding the speakers
-took 8 to 15 s and transcribing them 12 s. Starting the worker and loading the models, which
-happens for every recording, took another 24 to 36 s, so the job was done in one to one and a
-half minutes. GPU memory in use peaked at 12.3 GB (PyTorch counted 10.8 GB allocated).
+Pandemonium got 26.4 % wrong and Qwen3-ASR 44.6 %; of the words said alone, 10.8 % and 10.5 %.
+The method, the other systems tried and who checked the figures are in
+[docs/EVALUATION.md](../docs/EVALUATION.md#meetings-on-the-desktop). The worker is started and
+the models are loaded for every recording, so a job takes longer than the transcribing itself;
+how long, and how much GPU memory, has not been measured on open data.
 
 **Limitations.** This list is shown where the model is chosen, above every transcript it made and
 at the top of that transcript's Markdown and plain-text exports, and it is kept with the transcript:
 
 - The text is lowercase, with no punctuation.
-- Names and uncommon terms are less reliable than Qwen3-ASR's, and it takes no glossary. On one
-  test recording it wrote the glossary's terms 37 times, Qwen3-ASR 68 times (85 with the glossary).
+- It takes no glossary: names and uncommon terms can't be spelled out for it, as they can for
+  Qwen3-ASR.
 - At most eight speakers. One person can be split into two or two merged into one, and anyone it
   misses is left out of the transcript.
 - Speaker labels are machine guesses, least reliable where people talk at once. Words spoken over
@@ -651,9 +653,8 @@ video file, what the phone sent, a recording made on the Record page. No picture
 - **The phone** is told of transcriptions only, and takes its transcript when that job ends,
   which is before the lines are cut by voice.
 
-Measured on a 54-minute recording of five people in one room on one microphone (an RTX A5000 in
-a shared machine): the transcription took 115 s and the engine's turns 56 s after it. Of the
-890 lines, 888 went to five voices; the other two, 3 of the 8,987 words, were nobody's.
+How long the two jobs take, and how much of a transcript is left without a voice, has not
+been measured on open data ([docs/EVALUATION.md](../docs/EVALUATION.md#what-is-not-measured)).
 
 ### The microphone
 
@@ -705,8 +706,7 @@ together, and again whenever the transcript changes.
 
 - **What is kept.** `screen-N.mp4` beside `recording-N.m4a`: two frames a second at the size
   recorded (no wider than 1920), H.264, no sound. The names on the tiles are small, so the size
-  is kept and the frame rate given up. A 33-minute 1280×720 capture of 1.5 GB became 70 MB (a
-  twentieth; about 2 MB a minute), and importing it took 50 s where the audio alone takes 3 s.
+  is kept and the frame rate given up, which leaves a small part of the capture's size.
   It shows the participants' faces: Settings switches the keeping off, and the session page
   deletes a copy once it has been read (what was read stays).
 - **Reading it** (`screenread.py`) takes a detector and a reader. The detector knows one app's
@@ -785,10 +785,9 @@ and at least half of what they said alone) is a room, not a mistake to warn abou
 - Without the speaker engine nothing tells the people of a room apart: speakers made from the
   screen are the tiles, and a room is one speaker under the tile's name.
 
-Tried on real audio with a stand-in for the screen, there being no capture of a meeting with
-several people in one room: a 54-minute recording of five people in one room, given a timeline
-on which a single tile is marked throughout. It came out as one room of five voices (from 23
-minutes of speech down to one), none of them named by the screen and all five asked about.
+This has been tried with drawn meetings only (the tests draw two people at one tile). It
+has not been measured on open data; AMI's meetings, three or four people in one room on one
+microphone, are where it could be ([docs/EVALUATION.md](../docs/EVALUATION.md#what-is-not-measured)).
 
 ### Not in the recording
 
@@ -832,20 +831,12 @@ the voice speaking alone.
   Settings, where a switch turns the whole voice library off: nothing is remembered or matched
   then, and what is in it stays until deleted.
 
-Measured on two recordings, each cut in two, with two people remembered from the first half
-and the second half matched against them. The meeting capture: both were known again (0.98
-alike, the other of the two 0.42 and 0.39), a third voice that wasn't remembered scored 0.37
-at best and was left alone, and one with 7 s of speech wasn't judged. Five people in one room
-on one microphone, 54 minutes: both were known again (0.92 and 0.97, the other of the two 0.34
-and 0.30), and two voices that weren't remembered scored 0.35 at most. A third that wasn't,
-with 65 s of speech, was 0.61 like one of the remembered people and far ahead of the other: by
-the rule as it first was (0.60 and the lead) it got that person's name, wrongly. Set print
-against print across the halves, the people of that room were 0.84 to 0.97 like themselves
-and 0.17 to 0.37 like each other, except that voice, 0.61 and 0.50 like two of the others.
-What told it apart was the pieces: none of its seven reached 0.60 (0.50 to 0.58), and every
-piece of every right match did (0.63 at the least). Hence 0.70 and the pieces, by which that
-match is a suggestion and the right ones on both recordings still apply. Two recordings are
-thin evidence for these numbers.
+On AMI's 16 test meetings, by one distant microphone, a print of 60 s made in one meeting
+named 95.8 % of another meeting's single-speaker stretches; and given 30 s of a voice's speech,
+nobody outside the library was named at 0.60 and nobody in it was refused
+([docs/EVALUATION.md](../docs/EVALUATION.md#known-voices) has the method, the other models
+tried and the caveats). The rule above is stricter than that one, and as it stands it has not
+been measured on open data.
 
 sherpa-onnx 2.0.3 here and 1.13.8, which the app is built with, gave the same print to the
 last bit for the same audio (on a PC; not compared on a phone).
@@ -960,7 +951,8 @@ relied on for who said what, or when:
 **Where it is kept.** In the sidecar (`recap`), and from there in `session.json` as the
 session's `summary`, in the shape the app writes: `text`, the topics as `keyPoints`, the action
 items as `actionItems` strings such as `"Ada Lovelace: send the draft (by Friday, Dec 11)"`
-(those somebody has first, then nobody's, then the possible ones, which say so), `title`,
+(those somebody has first, then nobody's, then the possible ones, which say so, and last
+those marked as done, which say so too: `"Done: Ada Lovelace: send the draft"`), `title`,
 `basis`, `model` and `createdAt`. Beside them, which the app skips: `origin: "desktop"` and the
 lists themselves (`topics`, `decisions`, `actions`, `questions`). The phone's own summary of
 such a session gives way to it. The recap's title becomes the session's while the session is
@@ -968,14 +960,24 @@ still called after the file it was imported from or after its date; a title you 
 gave stays. `GET /ui/api/sessions/{id}` has it as `recap`, with whether one can be written and
 the job that is writing one, and the Markdown and text exports (and `notes.md`) start with it.
 
+**Done.** An action item can be marked as done: on the page, by an agent, or with
+`PUT /ui/api/sessions/{id}/recap/actions/{action}` and `{"done": true}` (`false` takes it
+back). That is somebody's word, not the model's, so it is kept with the item in the sidecar,
+as the time it was marked (`done`), and stays with the item when the recap is written again,
+as long as the new one has it: the same words quoted, or much the same task at the same
+moment. The meeting itself doesn't say whether a thing got done. An export ticks the box of an
+item that is done (`- [x]`).
+
 **On the page.** The session's page has a Summary tab, first in the panel beside the
 transcript, and the page opens on it once there is a summary. It holds the summary, the topics
 (a click plays from where one starts and takes the transcript there), the decisions and the open
-questions. The action items have a tab of their own beside it, Actions, with how many there
-are. An action item shows its owners as the speakers are shown, in their colour, its due date
+questions. The action items have a tab of their own beside it, Actions, with how many are
+still to do. An action item shows its owners as the speakers are shown, in their colour, its due date
 as it was said with the day it is, and the words it rests on, which a click plays. Those
 somebody is to do come first, then those nobody took on, then, set apart and with the reason,
-the possible ones. Owners are the voices' names, so naming a voice
+the possible ones. The tick at an item's left marks it as done, and a second click takes that
+back: what is done goes under Done at the foot of the tab, struck through, and off the tab's
+count. Owners are the voices' names, so naming a voice
 renames them in place. Both tabs say when the summary waits for the session's other jobs or is
 being written, when it failed and why, and when the transcript or its speakers have changed
 since it was written, with a button to write it again; its foot says which model wrote it and
@@ -983,18 +985,10 @@ when. A session has no Summary tab while the summary model isn't set up, unless 
 a summary. The switch for writing summaries by themselves is in Settings › Summaries for the
 phone.
 
-Measured on two real meetings on an RTX A5000, with the model loaded (loading it takes 6 s
-more): a 54-minute meeting of five people in one room (10,750 words, 17,800 tokens) took 50 s
-in nine replies, a 33-minute video call (4,970 words, 8,000 tokens) 30 s in five. The model's
-server held 14.8 GB of GPU memory (15,138 MiB). Every quote kept was in the transcript, and every owner was
-the speaker of their quote. On the first meeting, set against a list of its action items made
-by hand, the recap had two of the five clear ones, both with the right owner, and neither of
-the two whose owner that list calls unsure got one; the three it missed were said in passing.
-Of the seventeen other things it listed there, thirteen were needs nobody took on (eight of
-them are in the hand-made list too, as decisions or open questions), and two were remarks it
-took for somebody's task. The transcript sets the limit: that one was lowercase, unpunctuated
-and full of misheard words. On the video call, with a punctuated transcript and named
-speakers, eight of the nine items with an owner were commitments that person made.
+The model's server holds about 14.8 GB of GPU memory. How often the recap's items and their
+owners are right has not been measured on open data
+([docs/EVALUATION.md](../docs/EVALUATION.md#summaries-and-names-read-from-a-screen)): the checks
+above are what stands between the model and the page.
 
 ## Agents (MCP)
 
@@ -1017,18 +1011,20 @@ takes it from `NODE_EXTRA_CA_CERTS`.
 - `list_meetings`: newest first, each with its id, title, date, length, people, the start of its
   summary and how many action items; by words, by a person, by dates.
 - `get_meeting`: the speakers (the name each voice goes by, where it came from, its share of the
-  speaking), the summary with its topics, decisions, open questions and action items (owners, due
-  date, moment, quote, whether the transcript bears it out), the notes, the page's address.
+  speaking), the summary with its topics, decisions, open questions and action items (id, owners,
+  due date, moment, quote, whether the transcript bears it out, whether it is marked as done),
+  the notes, the page's address.
 - `get_transcript`: a line for each speaker's turn, `[12:34] Name: words`, in pages (the answer
   says where the next starts); a stretch of time, one speaker, one recording.
 - `search`: the library's search, each hit with its meeting, moment and speaker.
 - `list_action_items`: the action items of many meetings at once; by owner (or `nobody`), by dates,
-  with or without the ones the transcript doesn't bear out.
+  those marked as done or those still to do, with or without the ones the transcript doesn't
+  bear out.
 - `list_people`, `list_jobs`: the voice library and the names in the meetings; what the server
   is doing.
 
 Doing, as the session page would: `name_speaker` (and `remember` the voice), `rename_meeting`,
-`summarize`, `transcribe`, `tell_voices_apart`. Nothing deletes, and the tools say so to the
+`mark_action_item` (done, or not done after all), `summarize`, `transcribe`, `tell_voices_apart`. Nothing deletes, and the tools say so to the
 agent (`readOnlyHint`, `destructiveHint` false).
 
 **The protocol.** Streamable HTTP in its simplest form: a POST of one JSON-RPC 2.0 message, or a
@@ -1284,6 +1280,8 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: a session with a recap made on the desktop ([The recap](#the-recap)) carries it as
   its `summary`, with `origin: "desktop"` and the lists `topics`, `decisions`, `actions` and
   `questions` beside the fields the app reads; the phone's own summary is not kept beside it.
+  An action item marked as done on the desktop is last among the `actionItems` strings, and
+  starts with `Done: `.
 - Addition: the streams routes, and `streams` in `ping`. A recording that is streaming in, or
   whose transcription hasn't run yet, shows its live text as `transcript` (with a
   `transcriptModel` such as `live-qwen3-asr-1.7b`) in `GET /api/v1/sessions/{id}`, but it
@@ -1399,7 +1397,8 @@ speakers told apart by the marks alone, an imported video ending up named; the v
 with tones for voices and a stand-in for the voiceprint model), the recap (an invented meeting
 and a stand-in for the summary model: what is asked, a quote that isn't in the transcript, an
 owner who didn't say it, a time that doesn't exist, due dates, a long meeting read in parts,
-the phone's shape, the exports, the job waiting for every other job, a model that writes far
+the phone's shape, the exports, an action item marked as done and still done when the recap is
+written again, the job waiting for every other job, a model that writes far
 too slowly refused with the reason), streams (the life of one, a piece sent at a stale offset, a
 server killed in mid-stream and picked up again, one stopped in good order, a stream nobody
 sends to, notes and marks, live text from the fake engine, jobs waiting meanwhile, the web UI's
@@ -1435,7 +1434,8 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   playing, the panel's tabs against the server's figures, naming speakers and answering a room's
   question, correcting a line, the notices, the keyboard and a narrow window, telling voices
   apart, the summary (written by a stand-in for the summary model's server: waiting, failing,
-  written, its moments and owners, a rename, a change after it), and the Jobs page's group for
+  written, its moments and owners, a rename, an action item ticked off and back, a change after
+  it), and the Jobs page's group for
   each meeting. `--shots DIR` saves screenshots. Needs Chrome or Chromium; Chrome is started
   muted.
 - `tools/meeting_check.py`: records a meeting through the Record page in headless Chrome, sharing

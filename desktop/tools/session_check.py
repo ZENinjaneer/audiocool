@@ -21,8 +21,8 @@ recording didn't hear), and goes through the session's page in headless Chrome a
 10. an audio-only meeting of five voices;
 11. the summary (tests/test_recap.py's meeting, a stand-in for the summary model's server): the
     tab that offers it, its wait behind other jobs, a failure and trying again, the summary with
-    its topics, action items and owners, a moment and a quote played, an owner renamed, a summary
-    left behind by a change, the tab at phone width, its switch in Settings, its job on Jobs;
+    its topics, action items and owners, a moment and a quote played, an owner renamed, an action
+    item marked as done and the mark taken back, a summary left behind by a change, the tab at phone width, its switch in Settings, its job on Jobs;
 12. the Jobs page, a group for each meeting: the one at work first and open on its steps, the one
     waiting and its Cancel, a finished one as one row with its steps named in order, opened and
     closed with a click, and one that finishes while watched staying open;
@@ -563,6 +563,24 @@ def main() -> int:
         tab.wait(f"[...document.querySelectorAll('#tab-actions .owner')].some(o => o.textContent === {GRACE!r})", what="the owner to be called by the new name")
         check(tab.js("![...document.querySelectorAll('#tab-actions .owner')].some(o => o.textContent === 'Speaker 2')") and tab.js(selected) == "actions",
               "naming a speaker in the transcript names them in the action items, with the Actions tab still open")
+        # Ticked, an item is done: it goes to the foot of the list and off the tab's count, and the server keeps the mark.
+        tick = "[...document.querySelectorAll('#tab-actions .action')].find(a => a.textContent.includes('Send Alan the budget')).querySelector('.tick')"
+        count = "(document.querySelector('#side-tabs .tab[data-side=\"actions\"] .count') || {textContent: ''}).textContent"
+        tab.js(f"{tick}.click()")
+        tab.wait("document.querySelectorAll('#tab-actions .action.done').length === 1", what="the action item to be done")
+        subs = tab.js("[...document.querySelectorAll('#tab-actions .recap-sub')].map(e => e.textContent)")
+        last = tab.js("[...document.querySelectorAll('#tab-actions .action .action-task')].pop().textContent")
+        check(subs == ["With an owner · 2", "Needed, nobody took it on · 1", "Possibly · 1", "Done · 1"] and last == "Send Alan the budget"
+              and tab.js(count) == str(len(made["actions"]) - 1) and tab.js(f"{tick}.getAttribute('aria-checked')") == "true" and tab.js(selected) == "actions",
+              f"a tick marks an action item as done: it goes under Done at the foot, and the tab counts what is left ({subs}, {tab.js(count)} left)")
+        check(tab.js(PAST_THE_EDGE) == [], f"with nothing past the tab's edge ({tab.js(PAST_THE_EDGE)})")
+        shot("11-actions-done")
+        kept = [a for a in ui("GET", f"/sessions/{mid}")["recap"]["actions"] if a["done"]]
+        check([a["task"] for a in kept] == ["Send Alan the budget"], "the server keeps the mark with the item")
+        tab.js(f"{tick}.click()")
+        tab.wait("document.querySelectorAll('#tab-actions .action.done').length === 0", what="the mark to be taken back")
+        check(tab.js("[...document.querySelectorAll('#tab-actions .recap-sub')].map(e => e.textContent)") == ["With an owner · 3", "Needed, nobody took it on · 1", "Possibly · 1"]
+              and tab.js(count) == str(len(made["actions"])), "and a second click takes it back")
         # A line corrected afterwards leaves the summary standing, said to be from before the change.
         fix = heard_said["transcript"][6]
         ui("PATCH", f"/sessions/{mid}/recordings/r1/transcript/6", json={"text": "We need a much bigger room for the launch.", "s": fix["s"]})
@@ -749,7 +767,7 @@ def main() -> int:
         command = tab.text("#agent-command")
         check(command == f'claude mcp add --transport http audiocool {base}/mcp --header "Authorization: Bearer {token}"', f"the command for Claude Code has this server's address and the token ({command[:58]}…)")
         listed = client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        check(listed.status_code == 200 and len(listed.json()["result"]["tools"]) == 12, "and the token lets an agent in")
+        check(listed.status_code == 200 and len(listed.json()["result"]["tools"]) == 13, "and the token lets an agent in")
         tab.js("window.confirm = () => true")
         tab.click("#agent-off")
         tab.wait("!!document.querySelector('#agent-on')", what="agents to be shut out")

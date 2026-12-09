@@ -86,9 +86,10 @@ def test_the_protocol(meeting):
     assert both.json() == [{"jsonrpc": "2.0", "id": "a", "result": {}}]
     tools = rpc(env, "tools/list").json()["result"]["tools"]
     assert [t["name"] for t in tools] == ["list_meetings", "get_meeting", "get_transcript", "search", "list_action_items", "list_people", "list_jobs",
-                                          "name_speaker", "rename_meeting", "summarize", "transcribe", "tell_voices_apart"]
+                                          "name_speaker", "rename_meeting", "mark_action_item", "summarize", "transcribe", "tell_voices_apart"]
     assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools)
-    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]} == {"name_speaker", "rename_meeting", "summarize", "transcribe", "tell_voices_apart"}
+    assert {t["name"] for t in tools if not t["annotations"]["readOnlyHint"]} == {
+        "name_speaker", "rename_meeting", "mark_action_item", "summarize", "transcribe", "tell_voices_apart"}
     assert not any(t["annotations"]["destructiveHint"] for t in tools)  # nothing deletes
     # Errors: a method that isn't, a tool that isn't, arguments that aren't, and what isn't JSON.
     assert rpc(env, "resources/list").json()["error"]["code"] == -32601
@@ -117,6 +118,7 @@ def test_reading_a_meeting(meeting):
     send = summary["actionItems"][0]
     assert (send["task"], send["owners"], send["time"], send["quote"]) == ("Send Alan the budget", ["Speaker 2"], "00:24", "I'll send the budget tomorrow morning.")
     assert send["due"].startswith("tomorrow morning (") and send["status"] == "checked against the transcript"
+    assert isinstance(send["id"], str) and send["done"] is False and "markedDone" not in send
 
     text = tool(env, "get_transcript", meeting=SID)
     assert "[00:24] Speaker 2: Sure, I'll send the budget tomorrow morning." in text and text.startswith(f"{OUTLINE['title']} (")
@@ -136,6 +138,27 @@ def test_reading_a_meeting(meeting):
     assert [i["task"] for i in tool(env, "list_action_items", owner="speaker 2")["actionItems"]] == ["Send Alan the budget"]
     assert [i["task"] for i in tool(env, "list_action_items", owner="nobody")["actionItems"]] == ["Find a bigger room"]
     assert tool(env, "list_people")["namesInMeetings"] == [] and tool(env, "list_jobs")["jobs"][0]["step"] == "Writing the summary"
+
+
+def test_agents_mark_action_items_as_done(meeting):
+    env = meeting
+    items = tool(env, "list_action_items")["actionItems"]
+    assert all(isinstance(i["id"], str) and i["done"] is False and "markedDone" not in i for i in items) and len(items) == 4
+    send = items[0]
+    marked = tool(env, "mark_action_item", meeting=SID, item=send["id"])
+    assert marked["meeting"] == SID and marked["task"] == send["task"] and marked["done"] is True and marked["markedDone"].startswith("20")
+    # What is done and what is still to do, across meetings and in the meeting itself; the page has the same.
+    assert [i["id"] for i in tool(env, "list_action_items", done=True)["actionItems"]] == [send["id"]]
+    assert [i["id"] for i in tool(env, "list_action_items", done=False)["actionItems"]] == [i["id"] for i in items[1:]]
+    assert len(tool(env, "list_action_items")["actionItems"]) == len(items)
+    assert [a["done"] for a in tool(env, "get_meeting", meeting=SID)["summary"]["actionItems"]][:2] == [True, False]
+    assert env.ui("GET", f"/sessions/{SID}").json()["recap"]["actions"][0]["done"]
+    # Taken back; and what can't be marked says why.
+    assert tool(env, "mark_action_item", meeting=SID, item=send["id"], done=False)["done"] is False
+    assert not tool(env, "list_action_items", done=True)["actionItems"]
+    assert "no action item 'nope'" in refused(env, "mark_action_item", meeting=SID, item="nope")
+    assert refused(env, "mark_action_item", meeting=SID, item=send["id"], done="yes") == "done is true or false"
+    assert refused(env, "list_action_items", done="yes") == "done is true or false"
 
 
 def test_what_agents_can_do(meeting):

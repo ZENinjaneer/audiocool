@@ -40,8 +40,8 @@ RESULT_VERSION = 1
 #: Shorter than this isn't sent to the models (the worker's MIN_SECONDS).
 MIN_SECONDS = 0.5
 #: No word is taken to last longer than this. Pandemonium's decoding now and then joins two
-#: fragments said far apart into one "word": in a 54-minute meeting, one of 10,752 words ran for
-#: 65 s (99 in 100 last under 0.6 s), and its line with it.
+#: fragments said far apart into one "word", which then seems to last a minute, and its line
+#: with it; an ordinary word lasts well under a second.
 MAX_WORD_S = 2.0
 
 #: What to know before relying on a transcript made by this engine. Shown where the model is
@@ -50,8 +50,7 @@ MAX_WORD_S = 2.0
 #: "Speaker by speaker"); the README repeats them, and a test keeps the two the same.
 LIMITATIONS = (
     "The text is lowercase, with no punctuation.",
-    "Names and uncommon terms are less reliable than Qwen3-ASR's, and it takes no glossary. On one test recording it wrote "
-    "the glossary's terms 37 times, Qwen3-ASR 68 times (85 with the glossary).",
+    "It takes no glossary: names and uncommon terms can't be spelled out for it, as they can for Qwen3-ASR.",
     "At most eight speakers. One person can be split into two or two merged into one, and anyone it misses is left out "
     "of the transcript.",
     "Speaker labels are machine guesses, least reliable where people talk at once. Words spoken over someone else, and "

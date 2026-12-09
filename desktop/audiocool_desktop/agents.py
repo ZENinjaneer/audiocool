@@ -41,7 +41,8 @@ INSTRUCTIONS = (
     "Start with list_meetings or search; get_meeting gives a meeting's speakers and summary, and "
     "get_transcript its words, in pages. Names come from people, a meeting's screen or the voice "
     "library and can be wrong; a summary is a model's reading, so check an action item against its "
-    "quote before relying on it."
+    "quote before relying on it. Whether an action item is done is a person's word: it is done "
+    "where somebody marked it so (mark_action_item), and the meetings themselves don't say."
 )
 
 #: What each kind of job does, as the Jobs page says it.
@@ -166,12 +167,15 @@ def bool_arg(args: dict, key: str) -> bool:
 
 
 def plain_action(a: dict) -> dict:
-    """An action item of a recap as an agent gets it."""
+    """An action item of a recap as an agent gets it: with the id it is marked as done by, and
+    whether (and when) somebody has."""
     due = a.get("due")
-    return {"task": a["task"], "owners": [o["name"] for o in a["owners"]], "due": (due["said"] + (f" ({due['date']})" if due.get("date") else "")) if due else None,
+    return {"id": a["id"], "task": a["task"], "owners": [o["name"] for o in a["owners"]],
+            "due": (due["said"] + (f" ({due['date']})" if due.get("date") else "")) if due else None,
             "time": a.get("time"), "quote": a.get("quote") or None,
             "status": "checked against the transcript" if a["status"] == recap.CHECKED else "possible: the transcript doesn't bear it out",
             "how": {"committed": "the owner said they would", "assigned": "somebody else asked the owner", "implied": "implied"}.get(a.get("how"), a.get("how")),
+            "done": bool(a.get("done")), **({"markedDone": when(a["done"])} if a.get("done") else {}),
             **({"note": a["note"]} if a.get("note") else {})}
 
 
@@ -217,10 +221,12 @@ class Agents:
                  {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}},
                  self.search, required=["query"]),
             Tool("list_action_items", "List action items",
-                 "The action items of many meetings at once, newest meeting first: each with its meeting, task, owners, due date, "
-                 "moment and quote. For one person's items give owner; \"nobody\" lists what was needed and nobody took on. "
-                 "Items the transcript doesn't bear out are left out unless include_possible is true.",
+                 "The action items of many meetings at once, newest meeting first: each with its meeting, id, task, owners, due "
+                 "date, moment and quote, and whether somebody marked it as done. For one person's items give owner; \"nobody\" "
+                 "lists what was needed and nobody took on; done false lists what is still to do. Items the transcript doesn't "
+                 "bear out are left out unless include_possible is true.",
                  {"owner": {"type": "string", "description": "A person's name (part of it will do), or \"nobody\"."},
+                  "done": {"type": "boolean", "description": "true: only those marked as done; false: only those that aren't. Left out: both."},
                   **since_until, "include_possible": {"type": "boolean", "default": False},
                   "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}},
                  self.list_action_items),
@@ -242,6 +248,12 @@ class Agents:
                  self.name_speaker, required=["meeting", "speaker", "name"], read_only=False),
             Tool("rename_meeting", "Rename a meeting", "Give a meeting another title.",
                  {**meeting, "title": {"type": "string"}}, self.rename_meeting, required=["meeting", "title"], read_only=False),
+            Tool("mark_action_item", "Mark an action item as done",
+                 "Mark an action item of a meeting as done, or (done false) as not done after all, as ticking it on the meeting's "
+                 "Actions tab does. It is kept with the item, and stays when the summary is written again.",
+                 {**meeting, "item": {"type": "string", "description": "The action item's id, as get_meeting and list_action_items give it."},
+                  "done": {"type": "boolean", "default": True}},
+                 self.mark_action_item, required=["meeting", "item"], read_only=False),
             Tool("summarize", "Write the summary",
                  "Have the summary model write a meeting's summary, topics, decisions, action items and open questions (again, "
                  "if it has them). It is a job: it waits for the meeting's other jobs and takes a minute or so; get_meeting has "
@@ -463,13 +475,16 @@ class Agents:
 
     def list_action_items(self, args: dict, base_url: str) -> dict:
         owner = text_arg(args, "owner").casefold()
+        done = args.get("done")
+        if done is not None and not isinstance(done, bool):
+            raise BadCall("done is true or false")
         possible = bool_arg(args, "include_possible")
         limit = number_arg(args, "limit", 100, 1, 500)
         items, more = [], False
         for entry in self.entries(day(args.get("since"), "since"), day(args.get("until"), "until", end=True)):
             shown = self.recap_of(entry)
             for a in (shown or {}).get("actions", []):
-                if a["status"] != recap.CHECKED and not possible:
+                if a["status"] != recap.CHECKED and not possible or done is not None and done != bool(a.get("done")):
                     continue
                 names = [o["name"] for o in a["owners"]]
                 if owner == "nobody" and names or owner and owner != "nobody" and not any(owner in n.casefold() for n in names):
@@ -535,6 +550,16 @@ class Agents:
         entry = self.entry(args)
         self.lib.rename(entry.id, text_arg(args, "title", required=True, longest=200))
         return {"meeting": entry.id, "title": self.lib.get(entry.id).session.get("title", "")}
+
+    def mark_action_item(self, args: dict, base_url: str) -> dict:
+        entry = self.entry(args)
+        item = text_arg(args, "item", required=True, longest=64)
+        done = args.get("done", True)
+        if not isinstance(done, bool):
+            raise BadCall("done is true or false")
+        self.lib.mark_action(entry.id, item, done)
+        shown = self.recap_of(self.lib.get(entry.id))
+        return {"meeting": entry.id, **plain_action(next(a for a in shown["actions"] if a["id"] == item))}
 
     def queued(self, entry: Any, jobs: list[dict]) -> dict:
         return {"meeting": entry.id, "queued": [{"job": j["id"], "step": JOB_STEPS.get(j.get("kind"), j.get("kind")), "status": j["status"]} for j in jobs]}

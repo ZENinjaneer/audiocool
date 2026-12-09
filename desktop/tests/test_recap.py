@@ -1,7 +1,7 @@
 """A session's recap: what the summary model is asked, the checks on what it answers (a quote
 that isn't in the transcript, an owner who didn't say it, a time that doesn't exist), a long
-meeting read in parts, the recap as the phone's summary and in the exports, the web UI's API,
-and the job's place after transcription. The meetings are invented and a stand-in answers for
+meeting read in parts, the recap as the phone's summary and in the exports, an action item
+marked as done, the web UI's API, and the job's place after transcription. The meetings are invented and a stand-in answers for
 the model."""
 
 from __future__ import annotations
@@ -443,7 +443,7 @@ def test_the_recap_is_written_by_itself_after_the_transcript_and_again_when_that
     assert send == {"id": send["id"], "task": "Send Alan the budget", "owners": [{"voice": 1001, "name": "Speaker 2"}],
                     "due": {"said": "tomorrow morning", "date": str(DAY + timedelta(days=1))}, "recordingId": "r1", "ms": 24_500, "time": "00:24",
                     "quote": "I'll send the budget tomorrow morning.", "how": "committed", "confidence": "high", "status": "checked", "note": None,
-                    "text": f"Speaker 2: send Alan the budget (tomorrow morning, {DAY + timedelta(days=1):%b} {(DAY + timedelta(days=1)).day})"}
+                    "done": None, "text": f"Speaker 2: send Alan the budget (tomorrow morning, {DAY + timedelta(days=1):%b} {(DAY + timedelta(days=1)).day})"}
     # The model's server was asked with a key, for JSON of a shape: about the whole, then the stretch.
     asked = requests(env.tmp)
     assert len(asked) == 2 and all(r["authorization"].startswith("Bearer ") and r["response_format"]["type"] == "json_schema" for r in asked)
@@ -634,7 +634,8 @@ def test_the_recap_is_the_sessions_summary_in_the_phones_shape(office):
             env.app.library.set_recap(SID, damaged)
     assert recap.clean({**kept, "actions": [{"task": "Send it", "owners": [{"voice": "x"}, 7], "ms": "soon", "rec": "r1", "due": {"said": "", "date": "x"}}, "junk"],
                         "topics": [{"text": ""}, {"text": "Kept", "rec": "r1", "ms": -5}]})["actions"] == [
-        {"id": "a0", "task": "Send it", "owners": [], "due": None, "rec": None, "ms": None, "quote": "", "how": "implied", "confidence": "low", "status": "possible", "note": None}]
+        {"id": "a0", "task": "Send it", "owners": [], "due": None, "rec": None, "ms": None, "quote": "", "how": "implied", "confidence": "low", "status": "possible", "note": None,
+         "done": None}]
 
 
 def test_whose_title_a_session_has(office):
@@ -690,6 +691,75 @@ def test_the_exports_start_with_the_summary(office):
     assert env.put_session(phone_session("d4d4d4d4d4d4")).status_code == 200
     plain = env.ui("GET", "/sessions/d4d4d4d4d4d4/export.md").text
     assert "Summary" not in plain and "## Notes" not in plain and "SUMMARY" not in env.ui("GET", "/sessions/d4d4d4d4d4d4/export.txt").text
+
+
+def test_an_action_item_is_marked_as_done_and_stays_done_when_the_recap_is_written_again(office):
+    env = office
+    script(env, OUTLINE, DETAIL)
+    transcribed(env)
+    for voice, name in ((1000, ADA), (1001, GRACE), (1002, ALAN)):
+        env.app.library.name_voice(SID, voice, name)
+    tomorrow, friday = DAY + timedelta(days=1), DAY - timedelta(days=DAY.weekday()) + timedelta(days=11)
+    send = f"{GRACE}: send Alan the budget (tomorrow morning, {tomorrow:%b} {tomorrow.day})"
+    draft = f"{ALAN}: draft the announcement (by the end of next week, {friday:%b} {friday.day})"
+    first = recap_of(env)["actions"][0]
+    assert first["text"] == send and first["done"] is None
+    # Ticked on the page: the item says when, in the answer and in the sidecar, where the mark is kept.
+    before = recap.fmt.now_ms()
+    marked = env.ui("PUT", f"/sessions/{SID}/recap/actions/{first['id']}", json={"done": True})
+    assert marked.status_code == 200
+    done = marked.json()["recap"]["actions"][0]
+    assert done["id"] == first["id"] and before <= done["done"] <= recap.fmt.now_ms() and done["text"] == f"Done: {send}"
+    assert [a.get("done") for a in env.app.library.require(SID).sidecar["recap"]["actions"]] == [done["done"], None, None, None]
+    # The phone lists it last, saying so, in strings as before; an export ticks its box.
+    summary = env.client.get(f"/api/v1/sessions/{SID}", headers=env.auth).json()["session"]["summary"]
+    assert summary["actionItems"] == [draft, f"{ALAN} and Edsger: test the installer", "Find a bigger room", f"Done: {send}"]
+    assert [a["done"] for a in summary["actions"]] == [None, None, None, done["done"]]
+    assert summary == json.loads((env.app.library.require(SID).folder / "session.json").read_text())["summary"]
+    md = env.ui("GET", f"/sessions/{SID}/export.md").text
+    assert f"- [x] {send}\n  [00:24]" in md and f"- [ ] {draft}\n" in md and "Done:" not in md
+    assert f"- {send} (done)" in env.ui("GET", f"/sessions/{SID}/export.txt").text.splitlines()
+    # Ticked again, it keeps the time it was first done at.
+    assert env.ui("PUT", f"/sessions/{SID}/recap/actions/{first['id']}", json={"done": True}).json()["recap"]["actions"][0]["done"] == done["done"]
+    # What isn't an item of this recap, or isn't a yes or a no, is refused.
+    assert env.ui("PUT", f"/sessions/{SID}/recap/actions/nope", json={"done": True}).status_code == 404
+    for body in ({"done": "yes"}, {}, [True]):
+        assert env.ui("PUT", f"/sessions/{SID}/recap/actions/{first['id']}", json=body).status_code == 400
+    # The summary is written again, and in other words: the item it finds again at that moment is still done.
+    reworded = {**DETAIL, "actions": [action("00:24", "Sure, I'll send the budget tomorrow", "Send the budget to Alan", GRACE, due="tomorrow morning")] + DETAIL["actions"][2:]}
+    script(env, OUTLINE, reworded, named=(ADA, GRACE, ALAN))
+    assert env.ui("POST", f"/sessions/{SID}/recap").status_code == 200
+    env.wait_jobs()
+    written = recap_of(env)["actions"]
+    assert written[0]["id"] != first["id"] and written[0]["task"] == "Send the budget to Alan" and written[0]["done"] == done["done"]
+    assert [a["done"] for a in written[1:]] == [None] * (len(written) - 1) and len(written) == 4
+    # Taken back, it is to do again, and listed where it was.
+    undone = env.ui("PUT", f"/sessions/{SID}/recap/actions/{written[0]['id']}", json={"done": False}).json()
+    assert undone["recap"]["actions"][0]["done"] is None and "done" not in env.app.library.require(SID).sidecar["recap"]["actions"][0]
+    assert undone["session"]["summary"]["actionItems"][0].startswith(f"{GRACE}: send the budget to Alan")
+    # A session without a recap has no item to mark.
+    assert env.put_session(phone_session("c3c3c3c3c3c3")).status_code == 200
+    assert env.ui("PUT", "/sessions/c3c3c3c3c3c3/recap/actions/a0", json={"done": True}).status_code == 404
+
+
+def test_a_mark_is_a_time_and_goes_with_its_item():
+    base = {"version": 1, "basis": "x", "text": "A meeting.", "actions": [
+        {"id": "a1", "task": "Send the draft", "rec": "r1", "ms": 5_000, "quote": "I will send the draft", "status": "checked"},
+        {"id": "a2", "task": "Book the room", "rec": "r1", "ms": 90_000, "quote": "I will book the room", "status": "checked"}]}
+    assert recap.marked(base, "a9", 7) is None and recap.marked("junk", "a1", 7) is None
+    one = recap.marked(base, "a1", 1_790_000_000_000)
+    assert [a.get("done") for a in one["actions"]] == [1_790_000_000_000, None] and "done" not in base["actions"][0]
+    assert recap.marked(one, "a1", 5)["actions"][0]["done"] == 1_790_000_000_000 and "done" not in recap.marked(one, "a1", None)["actions"][0]
+    # Only a time is a mark: anything else in its place is none.
+    for junk in (True, "yes", -5, 0, 1.5):
+        assert recap.clean({**base, "actions": [{**base["actions"][0], "done": junk}]})["actions"][0]["done"] is None
+    # A new recap takes the mark where it has the item again (by its id, or as the same thing said at the same moment), and not otherwise.
+    new = {**base, "actions": [{"id": "b7", "task": "Send the draft out", "rec": "r1", "ms": 6_000, "quote": "I will send the draft out", "status": "checked"},
+                               {"id": "a2", "task": "Book the room", "rec": "r1", "ms": 90_000, "quote": "I will book the room", "status": "checked"}]}
+    both = recap.marked(recap.marked(base, "a1", 11), "a2", 22)
+    assert [a.get("done") for a in recap.carried(new, both)["actions"]] == [11, 22] and "done" not in new["actions"][0]
+    gone = {**base, "actions": [{"id": "c3", "task": "Order the cake", "rec": "r1", "ms": 300_000, "quote": "I will order the cake", "status": "checked"}]}
+    assert "done" not in recap.carried(gone, both)["actions"][0] and recap.carried(new, base) is new
 
 
 # ---------------------------------------------------------------------------------------------

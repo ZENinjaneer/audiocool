@@ -1,0 +1,327 @@
+# How AudioCool was tested
+
+This page is the record of what was tried, on what data, how it was scored, what came of it,
+and who or what checked it. It covers the phone app and AudioCool Desktop.
+
+Every figure here was measured on data anyone can download. Nothing on this page, or anywhere
+else in this repository, is a measurement of a private recording. Where a choice in the apps
+has no measurement on open data behind it, the page says so
+([What is not measured](#what-is-not-measured)) and gives no number.
+
+- [Who did the testing, and who checked it](#who-did-the-testing-and-who-checked-it)
+- [The data](#the-data)
+- [Speech recognition](#speech-recognition)
+- [Who said what](#who-said-what)
+- [Known voices](#known-voices)
+- [Summaries, and names read from a screen](#summaries-and-names-read-from-a-screen)
+- [Automated tests](#automated-tests)
+- [What is not measured](#what-is-not-measured)
+
+## Who did the testing, and who checked it
+
+Nearly all of the code, the tests and the experiments in this repository were written and run
+by AI coding agents (Anthropic's Claude, in Claude Code) at the maintainer's direction: 64 of
+the 65 commits up to December 2026 name one as co-author. A person decided what to build and
+what to measure, chose among the options the agents laid out, used the apps on a phone and in
+a browser, and said what was wrong. So that a reader knows what stands behind a figure, each
+result below carries one or more of these marks:
+
+| Mark | What it means |
+|---|---|
+| **Automated** | A test in a suite. It runs on every change and passes or fails by itself. |
+| **Agent-run** | An experiment whose scripts an AI agent wrote and ran. The figures are the scripts' output, as the agent reported them. |
+| **Agent-checked** | A second AI session, or a second method inside the same run, reproduced or cross-checked the figure. The result says which. |
+| **Person-checked** | A person re-derived the figure, looked through its inputs and outputs, or listened. The result says what was checked. |
+| **People's reference** | The answers the result is scored against were written by people: the corpus's own transcripts and annotations. |
+
+No figure on this page is person-checked. The references are people's work (the corpora's
+annotators); the scoring, the runs and the reading of the results are the agents'. No check
+by hand of any figure is on record, and neither is a line-by-line review of the code by a
+person: the maintainer's review was of behaviour, in the running apps. A figure that a person
+checks later gets the mark, with what was checked.
+
+The code was reviewed once as a whole, in December 2026, by a team of AI agents: one read each
+part, and a second had to confirm a finding before it was kept.
+
+## The data
+
+| Data | What it is | Licence | Used for |
+|---|---|---|---|
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2. | CC BY 4.0 | Speech recognition in meetings, who said what, known voices |
+| [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
+| [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them. | CC BY 4.0 | Word timing |
+| `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, and the one test that runs a real model |
+| Made by the tests | Tones for voices, meetings drawn frame by frame, invented meetings and their transcripts. | Part of this repository | The automated tests |
+
+None of the corpora is in this repository. AMI's audio and annotations come from the corpus's
+own site, and `desktop/tools/benchmark.py` fetches the TED talks it needs.
+
+## Speech recognition
+
+### Meetings, on the desktop
+
+**Question.** Which way of transcribing has the lowest word error on a meeting recorded by one
+distant microphone, whatever it costs in time.
+
+**Data.** AMI. Settings were chosen on four meetings (ES2004a, IS1009a, TS3003a, EN2002a;
+14,722 reference words) and the figures reported on the other twelve (72,857 words), which no
+setting was tuned on. For six of the twelve (ES2004b-d, IS1009b-d; 34,201 words) the headset
+mix was scored as well, to show what a microphone near each speaker gives.
+
+**Scoring**, the same for every system:
+
+- The reference is AMI's manual transcript, a stream of words for each speaker, without
+  punctuation or truncated words.
+- Both sides go through Whisper's English normalizer (case, punctuation, contractions, numbers,
+  British and American spellings). Hesitations, non-lexical backchannels and written-out
+  laughter are then dropped on both sides.
+- Every word of every speaker counts, those said while somebody else was talking included. A
+  word of the transcript may match a word of any speaker within 5 s of it, keeping each
+  speaker's own word order; the alignment is the exact minimum over all the ways the speakers
+  can be interleaved (MeetEval's time-constrained MIMO word error rate, with a single output
+  stream).
+- A set's figure is pooled: all errors over all reference words.
+
+Because every overlapped word counts, these figures are far above the AMI numbers of
+leaderboards, which score one utterance at a time. They compare with each other and with
+nothing else.
+
+**Results**, word error on the twelve held-out meetings (lower is better):
+
+| System | Distant microphone | Headset mix (six meetings) | In the app |
+|---|---|---|---|
+| Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % | the optional speaker-by-speaker engine |
+| the same, when a word given to the wrong speaker is an error too | 17.31 % | 10.41 % | |
+| A vote among three runs (Qwen3-ASR, Qwen3-ASR in 30 s chunks, Parakeet) | 18.69 % | not run | not adopted: 0.66 points for three times the work |
+| Qwen3-ASR 1.7B, with a glossary made from each meeting's reference | 19.10 % | not run | the glossary setting |
+| Qwen3-ASR 1.7B, with the speech detection and chunking the app has now | 19.35 % | 11.05 % | the default |
+| Qwen3-ASR 1.7B, as the app was before that change | 20.03 % | 11.41 % | replaced |
+| Parakeet TDT 0.6B v3, now / before | 20.54 % / 21.40 % | 13.45 % / 14.41 % | offered: faster, with its own word timing |
+| faster-whisper large-v3 (beam 5, no conditioning on earlier text, no speech filter) | 25.71 % | 17.20 % | not adopted |
+
+**Statistics.** The change to speech detection and chunking lowered Qwen3-ASR's error by 0.68
+points on the distant microphone, with a 95 % bootstrap interval over the meetings of 0.25 to
+1.25; it was lower on 10 of the 12. No interval was computed for the other differences, and
+every system was run once.
+
+**Where the errors are**, for the default and for the speaker-by-speaker engine:
+
+| | Qwen3-ASR, distant | Pandemonium, distant | Qwen3-ASR, headset | Pandemonium, headset |
+|---|---|---|---|---|
+| Words said alone (75 % of the words on the distant microphone, 81 % on the headsets) | 10.5 % | 10.8 % | 4.8 % | 7.5 % |
+| Words said while somebody else was talking | 44.6 % | 26.4 % | 37.2 % | 18.6 % |
+
+More than half of the default's error is words said under another voice, which a recognizer
+that writes one stream of words can't write down. On the same six meetings Qwen3-ASR scored
+14.4 % from the distant microphone and 11.05 % from the headsets. Short turns such as "yeah"
+and "okay" are 2 % of the words and cost about 1.3 points.
+
+**Tried on the four development meetings only** (word error; the app before the change scored
+27.76 % there and after it 26.19 %): Pandemonium 19.87 %, NVIDIA's multitalker Parakeet
+21.78 %, Musci-ASR-qwen-1019 (a fine-tune of Qwen3-ASR) 30.46 %, faster-whisper large-v3
+30.86 % (35.26 % when conditioned on its earlier text), Granite Speech 5.0 2B 32.01 %.
+
+**What didn't help**, on the development meetings unless said otherwise: a stricter speech
+detector (32.0 % against 27.8 %); a beam of four (27.56 % against 27.76 %); a repetition
+penalty, and letting the model detect the language (slightly worse); overlap between chunks
+(no gain); summing two of the array's microphones (28.4 to 28.7 % against 27.8 to 28.2 % for
+one); and the detector's exit threshold fixed alone (20.01 % against 20.03 % on the twelve).
+
+**The glossary.** With a glossary made from each meeting's reference, the share of its terms
+that Qwen3-ASR wrote rose from 73 % to 85 %, and the terms written where nobody said them from
+9 to 24 in 7.5 hours of audio.
+
+**Caveats.** One corpus, in one kind of room. AMI's training meetings are among the training
+data of Pandemonium, of the multitalker Parakeet and of Granite Speech, so AMI flatters them.
+The glossaries were made from the references, which is the most a glossary can know.
+
+**Marks.** Agent-run, 6 December 2026, on one RTX A5000. People's reference. Agent-checked in
+two ways: every figure has a second score by a method that uses no word times (a plain edit
+distance against all speakers' words merged in time order), and the app's code with the change
+applied passed its tests and reproduced its figures before the change was committed. Not
+person-checked. The scripts and each run's output are kept outside this repository, so the run
+can't yet be repeated from the repository alone.
+
+### One speaker, on the desktop
+
+Three TED talks of TED-LIUM's long-form test set, re-encoded the way the phone records. Over
+all three, Qwen3-ASR 1.7B made 4.50 % word errors (2.35 % with Whisper's normalizer on both
+sides) at 94 times real time on a laptop's RTX 5090, and Parakeet TDT 0.6B v3 5.51 % (2.77 %)
+at 424 times. The table for each talk, the hardware and the CPU figures are in
+[desktop/README.md](../desktop/README.md#measured-speed-and-accuracy).
+
+These figures are from before the fix to the speech detector of October 2026 and have not
+been taken again since.
+
+**Marks.** Agent-run, by October 2026. People's reference. Not agent-checked, not
+person-checked. Repeatable: `./run.sh benchmark --rows 0 1 2` in `desktop/`.
+
+### Word timing
+
+Against 21 LibriSpeech utterances joined with pauses, the first word of an utterance starts
+within a median of 20 ms of where the speech starts, and the last ends within 42 ms (Qwen3's
+aligner) or 21 ms (Parakeet) of where it stops; nine in ten are within 0.4 s. With chunks of
+60 s the share of AMI words more than a second off rose from 2.8 % to 3.5 %.
+
+**Marks.** Agent-run. Not agent-checked, not person-checked. Which utterances were used was
+not kept, and the script is not in the repository.
+
+### On the phone
+
+The phone's recognizer (Parakeet, through sherpa-onnx) was scored through the app's whole
+pipeline: a TED talk as it is and played into simulated rooms, a synthetic lecture, and 63
+minutes of AMI by table microphone (28.3 % word error) and by headset (10.5 %). The table is in
+[DEVELOPMENT.md](DEVELOPMENT.md#transcription-accuracy).
+
+**Marks.** Agent-run, by October 2026, with `ModelBenchmarkHostTest`, which is in the
+repository and runs when it is given the models and a test set. People's reference. Not
+agent-checked, not person-checked. Which talk and which AMI meetings were used, and how the
+rooms were simulated, were not kept.
+
+### Live text
+
+How far the live text runs behind was measured on a CPU only, with the JFK clip sent at the
+speed it was recorded: a median of 1.0 s and 1.8 s at worst. It has not been measured with
+Qwen3-ASR on a GPU. The figures are in
+[desktop/README.md](../desktop/README.md#models).
+
+**Marks.** Agent-run. Repeatable: `desktop/tools/live_lag.py`. Not person-checked.
+
+## Who said what
+
+### On the phone
+
+`DiarizationBenchHostTest` ran the phone's speaker models over three AMI meetings of about seven
+minutes each, built from the test set's utterances of EN2002a-c laid end to end, once from the
+headsets and once from the distant microphone. Four voiceprint models were compared, and the
+app's way of joining clusters gave 22 % diarization error from the headsets and 42 % from the
+distant microphone. The details are in
+[DEVELOPMENT.md](DEVELOPMENT.md#who-said-what-accuracy).
+
+**Marks.** Agent-run, October 2026; the test is in the repository. People's reference. Not
+agent-checked, not person-checked.
+
+### Three ways of telling voices apart, on the desktop
+
+| Pipeline | Diarization error |
+|---|---|
+| The phone's pipeline, ported to Python | 33.1 % |
+| Speech cut at pauses and at pyannote's changes of speaker, TitaNet-large voiceprints, the number of voices found by itself | 32.5 % |
+| Nemotron 3 Diarization, offline | 31.8 % |
+
+**Data.** Three AMI meetings by the distant microphone (IS1009a, ES2004a, TS3003a; 57 minutes).
+No collar, overlapped speech counted.
+
+The totals hide the difference. Nemotron confused speakers in 1.2 % of the speech where the
+other two did in about 11 %, but it missed 28.5 % of the speech; neither matching the level of
+the audio nor lower thresholds changed that. It needs no count of speakers and no thresholds
+set by hand, which is why it is the desktop's speaker engine. In the speech-recognition run
+above, the same diarizer with Pandemonium gave a speaker-attributed word error of 17.31 %.
+
+**Marks.** Agent-run, 5 December 2026. People's reference. Not agent-checked, not
+person-checked. The error was computed by the agent's own code, checked on made-up cases only,
+and not by a standard scorer; three meetings are thin evidence; the scripts are not in the
+repository.
+
+## Known voices
+
+**Question.** Whether a voice remembered from one meeting is known again in another, and by
+which model.
+
+**Data.** The 16 AMI meetings, in their four groups of four meetings with the same people, by
+the distant microphone, cut at the reference's turns. A print is made from 60 s of a person's
+speech in one meeting unless said otherwise, and each stretch of a single speaker in another
+meeting is given to whoever of the group's people it is most like: 9,983 trials. For the last
+two columns a voice is 30 s of one person's speech (1,107 voices), and somebody who is not in
+the library should stay unnamed.
+
+| Model, and where the print is from | Stretches given to the right person | Turns under 1.5 s | 1.5 to 3 s | 3 to 6 s | Equal error rate with unknown voices | At 0.60, voices of 30 s: wrongly named / wrongly refused |
+|---|---|---|---|---|---|---|
+| ERes2Net (3D-Speaker, English), another meeting | 95.8 % | 88.6 % | 97.7 % | 99.7 % | 13.0 % | 0 % / 0 % |
+| the same, earlier in the same meeting | 95.6 % | 88.1 % | 97.9 % | 99.6 % | 14.1 % | 0 % / 0 % |
+| the same, a print of 10 s | 94.1 % | 85.3 % | 96.2 % | 98.8 % | 15.7 % | 0 % / 9.5 % |
+| the same, a print of 30 s | 95.8 % | 88.6 % | 97.8 % | 99.7 % | 13.3 % | 0 % / 0.1 % |
+| the same, prints from three other meetings | 96.9 % | 90.8 % | 98.9 % | 99.8 % | 9.2 % | 0 % / 0 % |
+| WeSpeaker ResNet34 (see below), another meeting | 95.7 % | 87.9 % | 98.0 % | 99.8 % | 12.3 % | 0 % / 0 % |
+| TitaNet-large, another meeting | 93.8 % | 84.5 % | 95.7 % | 99.1 % | 19.0 % | 5.2 % / 0.6 % |
+
+Turns of six seconds or more went to the right person 99.6 to 100 % of the time in every row.
+A print made from the headsets named 95.6 % of the distant microphone's stretches (ERes2Net).
+With ERes2Net and 30 s of speech, a person's own print was at least 0.77 alike in 95 of 100
+cases and an unknown voice's best match at most 0.47 in 95 of 100, 0.55 at the most.
+
+**What follows from it.** ERes2Net, which the phone already used, is kept on both. A voice is
+named only on 30 s or more of its speech taken together, never turn by turn: single turns under
+1.5 s go wrong more than one time in ten.
+
+**Two things found on the way.** sherpa-onnx 2.0.3 mean-normalizes a model's features only
+when the model's metadata asks for it, and the WeSpeaker files don't ask, which made them look
+useless; with that one field corrected ResNet34 is level with ERes2Net, and that corrected file
+is what the table scores. The English CAM++ models stayed at chance, for a reason that was not
+found.
+
+**Caveats.** Each AMI group shares one room and its microphones, so this is the same setting
+twice, not a new one. The turns were the reference's; the app's own diarized voices are less
+pure. The rule the app applies today is stricter than the one in the table (0.70 and a lead of
+0.10, and more than half of a voice's ten-second pieces at 0.60 or more), and that rule has not
+been measured on open data.
+
+**Marks.** Agent-run, 5 December 2026. People's reference. Not agent-checked, not
+person-checked. The scripts are not in the repository.
+
+An earlier comparison of four models on the phone is in
+[DEVELOPMENT.md](DEVELOPMENT.md#who-said-what-accuracy).
+
+## Summaries, and names read from a screen
+
+Neither has been measured on open data.
+
+- **Summaries.** The phone writes them with Gemma 4 E2B and the desktop with Gemma 4 26B. How
+  often a summary's action items, decisions and owners are right has not been measured for
+  either on data that can be published. What the automated tests cover is the code around the
+  model: with an invented meeting and a stand-in for the model they check that a quote which
+  isn't in the transcript, an owner who didn't say the words and a time that doesn't exist are
+  caught. AMI's annotations of the same 16 meetings include the decisions and the actions each
+  meeting came to, which is the open data this could be scored against.
+- **Names read from a recorded meeting's screen.** The tests draw a meeting frame by frame,
+  with its tiles, name labels and speaking marks, and check that they are found and read. No
+  real capture has been scored in public, and there is no open corpus of such captures that
+  this project knows of.
+
+## Automated tests
+
+These show that the code does what it is meant to, with stand-ins for the models. They say
+nothing about how accurate a model is.
+
+| Suite | What runs | Data |
+|---|---|---|
+| Phone: `./gradlew testDebugUnitTest` | 186 tests on the JVM under Robolectric, the screens included | made by the tests |
+| Phone, when given the engines and files (see [DEVELOPMENT.md](DEVELOPMENT.md#tests)) | five more classes that run the real recognizer and speaker models, the model comparisons above among them | AMI, a TED talk |
+| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 460 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
+| Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
+| Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome | drawn meetings, made by the tools |
+
+**Marks.** Automated, and written by agents. The browser checks are not part of the suite:
+they need Chrome and are run before a change to those pages is committed.
+
+## What is not measured
+
+Stated plainly, so that nothing above is taken for more than it is.
+
+- **No figure has been checked by a person.** Each is an agent's run against people's
+  reference.
+- **Three of the runs can't be repeated from this repository**: speech recognition on AMI,
+  the three ways of telling voices apart, and known voices. Their scripts are kept outside it.
+- **Runs were made once.** There are no repeats, and one interval (the change to speech
+  detection).
+- **The TED-LIUM figures are older than the current speech detector.**
+- **The summaries' accuracy**, on the phone and on the desktop.
+- **The rule by which the desktop names a known voice** as it stands today.
+- **Speed and memory of the speaker-by-speaker engine and of the summary model**, on open data.
+- **Rooms**: several people at one tile of a recorded meeting, told apart by voice.
+- **Words by one model and voices by another**: how long the two jobs take, and how much of a
+  transcript is left without a voice.
+- **Names read from a real screen recording.**
+- **Live text with the default model on a GPU.**
+- **One sentence in the desktop's README has no run behind it that could be found**: that the
+  diarizer got the number of speakers right in 14 of the 16 AMI test meetings.

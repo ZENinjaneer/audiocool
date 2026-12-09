@@ -611,7 +611,8 @@ span.who:hover { background: none; }
 /* What the meeting was about and what is to happen after it: a paragraph, then lists whose
    items each have their moment (a click plays from it). An action item shows its owner as a
    speaker is shown, and the words it rests on; one the transcript doesn't bear out is set
-   apart, paler and dashed, with the reason. */
+   apart, paler and dashed, with the reason. The tick at an item's left marks it as done: it
+   then goes to the foot of the list, paler, its task struck through. */
 .recap-text { margin: 0 0 6px; font-size: 14.5px; line-height: 1.55; color: var(--text); }
 .recap-list { list-style: none; margin: 0 -8px; padding: 0; }
 .recap-item {
@@ -624,7 +625,13 @@ span.who:hover { background: none; }
 .recap-sub { font-weight: 620; font-size: 13px; color: var(--text-2); margin: 14px 0 6px; }
 .recap-why { margin: 0 0 8px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .actions-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.action { border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px 8px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.action { border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px 8px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; min-width: 0; }
+.action-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.tick { width: 20px; height: 20px; margin: 1px 0 0; padding: 0; border: 1.5px solid var(--border-strong); border-radius: 6px; background: var(--bg-elev); color: transparent; cursor: pointer; display: grid; place-items: center; }
+.tick svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.tick:hover { border-color: var(--accent); color: var(--muted); }
+.tick[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tick:disabled { opacity: .6; cursor: default; }
 .action-task { font-weight: 620; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 .action-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--text-2); }
 .owners { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
@@ -644,6 +651,9 @@ button.quote:hover q { color: var(--text); text-decoration: underline; text-deco
 button.quote:hover .chip { color: var(--accent-text); }
 .action.possible { border-style: dashed; }
 .action.possible .action-task { font-weight: 560; color: var(--text-2); }
+.action.done { border-color: transparent; background: var(--bg-sunken); }
+.action.done .action-task { font-weight: 560; color: var(--muted); text-decoration: line-through; text-decoration-color: var(--border-strong); }
+.action.done .action-meta, .action.done .quote { opacity: .75; }
 .action-note { font-size: 12.5px; color: var(--warn); line-height: 1.4; }
 /* The state of the summary, over it: being written, failed, or written before a change. */
 .recap-state { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--bg-sunken); border: 1px solid var(--border); font-size: 13px; line-height: 1.45; color: var(--text-2); }

@@ -1025,7 +1025,8 @@ class Library:
             self._write(entry.folder, base, sidecar)
 
     def set_recap(self, session_id: str, found: dict | None) -> None:
-        """Keeps a session's recap (recap.py; ``None``: forgets it).
+        """Keeps a session's recap (recap.py; ``None``: forgets it). The action items somebody
+        marked as done in the recap it replaces are still done in it (``recap.carried``).
 
         The recap's title becomes the session's while the session has none of its own: while
         it is called after the file it was imported from, or after its date, and nobody has
@@ -1040,12 +1041,25 @@ class Library:
                 made = recap.summary_for(entry.session, found)
                 if made is None:
                     raise BadInput("that is not a recap")
-                sidecar["recap"] = copy.deepcopy(found)
+                # What somebody marked as done in the recap before this one is still done in it.
+                sidecar["recap"] = recap.carried(copy.deepcopy(found), entry.sidecar.get("recap"))
                 title = sidecar.get("title")
                 if made.get("title") and isinstance(title, dict) and title.get("from") == "recap":
                     title["value"] = made["title"]
                 elif made.get("title") and not isinstance(title, dict) and recap.stand_in_title(entry.session.get("title", ""), sidecar):
                     sidecar["title"] = {"value": made["title"], "phoneTitle": entry.session.get("title", ""), "from": "recap"}
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def mark_action(self, session_id: str, action: str, done: bool) -> None:
+        """Marks an action item of a session's recap as done, as of now, or as not done after
+        all. The mark is somebody's word and is kept with the item, in the sidecar."""
+        with self._lock:
+            entry = self.require(session_id)
+            kept = recap.marked(entry.sidecar.get("recap"), action, fmt.now_ms() if done else None)
+            if kept is None:
+                raise NotFound(f"no action item {action!r} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            sidecar["recap"] = kept
             self._write(entry.folder, self._base(entry), sidecar)
 
     # -- who is who (naming.py) --------------------------------------------------------------

@@ -65,6 +65,12 @@ export JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk       # wherever 
   under the differences from the original contract.
 - **No new dependencies without asking.** The desktop takes uploads as raw request bodies because
   FastAPI's form-upload package is deliberately not installed.
+- **Figures in the docs come from open data only.** `docs/EVALUATION.md` is the record of what
+  was tested, on what, how, and who or what checked it. When you measure something, add it
+  there: the data's source and licence, the method, the result, and its marks (an agent's run,
+  an agent's check, a person's check). Nothing measured on a private recording goes into this
+  repository, totals and timings included; where a choice rests on one, say that it has not
+  been measured on open data.
 - **Models are pinned.** The phone downloads each model from a fixed revision and checks its
   SHA-256 (`speakers/VoiceModel.kt` is the pattern); keep that when adding one.
 - Comments and docs are plain prose saying what the code does and why. Match the style around
