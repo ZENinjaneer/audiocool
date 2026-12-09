@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import struct
 import subprocess
 import tempfile
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import gpus
 from .base import SR, Cancelled, Engine, IsCancelled, Progress, Result, _never, _noop, coverage_quality
 from .segmenter import Word, build_segments, drop_fillers
 
@@ -61,6 +63,8 @@ LIMITATIONS = (
     "It is made for several people talking. One person speaking, as in a lecture, is transcribed better by Qwen3-ASR or Parakeet.",
     "It needs an NVIDIA GPU with about 12 GB free for an hour-long recording, more for a longer one, and its own Python environment.",
 )
+#: What it takes of a GPU's memory for an hour-long recording, in MiB (as above, from its card).
+GPU_MIB = 12 * 1024
 
 
 def write_wav(path: Path, samples: np.ndarray) -> None:
@@ -132,8 +136,10 @@ def build_lines(words: list[tuple[str, float, float, int]]) -> tuple[list[dict],
 
 
 class PandemoniumEngine(Engine):
-    def __init__(self, python: str | Path, worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME):
-        super().__init__(model_id, name, "cuda")
+    def __init__(self, python: str | Path, worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME,
+                 device: str = "cuda"):
+        """``device`` "cuda:N" has the worker run on this process's GPU numbered N and see no other."""
+        super().__init__(model_id, name, device)
         self.python = str(python)
         self.worker = Path(worker)
 
@@ -191,10 +197,12 @@ class PandemoniumEngine(Engine):
         """Runs the worker to its end, passing on its progress; stops it if the job is cancelled."""
         # -I: the worker's environment is its own. No PYTHONPATH from this one, no script folder.
         cmd = [self.python, "-I", str(self.worker), "--audio", str(wav), "--out", str(out)]
+        # It runs on the GPU chosen for it (gpus.py), and sees no other.
+        env = {**os.environ, **gpus.environment(self.gpu)}
         with open(logfile, "wb") as errors:
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
-                                        text=True, encoding="utf-8", errors="replace")
+                                        text=True, encoding="utf-8", errors="replace", env=env)
             except OSError as e:
                 raise RuntimeError(f"{self.name} couldn't start ({self.python}: {e.strerror or e})") from e
 

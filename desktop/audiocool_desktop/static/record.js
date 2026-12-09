@@ -64,6 +64,11 @@
     // what to record: 'mic' (the microphone) or 'meeting' (a meeting on screen, and the microphone)
     mode: 'mic',
     headphones: false, // a meeting: the person hears it through headphones, so the microphone is taken as it is
+    // a meeting: what of it to record beside its picture, 'both' (the microphone and the meeting's
+    // sound, a channel each), 'meeting' (the meeting's sound alone, one channel; the microphone
+    // isn't opened) or 'mic' (the microphone as it is, the room and the loudspeakers with it)
+    sources: 'both',
+    alone: false, // the meeting being recorded is its sound alone
     // the microphone
     ctx: null, media: null, node: null, format: null, granted: null, label: '', devices: [], deviceId: null,
     levels: [0, 0],
@@ -87,6 +92,7 @@
     rec.deviceId = localStorage.getItem('ac-mic') || null;
     rec.mode = localStorage.getItem('ac-record') === 'meeting' ? 'meeting' : 'mic';
     rec.headphones = localStorage.getItem('ac-headphones') === '1';
+    rec.sources = ['meeting', 'mic'].includes(localStorage.getItem('ac-sources')) ? localStorage.getItem('ac-sources') : 'both';
   } catch (e) { /* private mode */ }
 
   const listeners = new Set();
@@ -176,16 +182,7 @@
       } else {
         source.connect(node).connect(silent).connect(ctx.destination);
       }
-      const format = new Promise((resolve, reject) => {
-        const giveUp = setTimeout(() => reject(new Error('The microphone opened, but no audio came from it.')), 8000);
-        node.port.onmessage = (e) => {
-          const m = e.data;
-          if (m.type === 'format') { clearTimeout(giveUp); resolve({ channels: m.channels, sampleRate: m.sampleRate }); }
-          else if (m.type === 'audio') onAudio(m.pcm);
-          else if (m.type === 'level') rec.levels = m.peaks;
-          else if (m.type === 'flushed' && rec.flushed) { rec.flushed(); rec.flushed = null; }
-        };
-      });
+      const format = heardFrom(node, 'The microphone opened, but no audio came from it.');
       if (ctx.state !== 'running') await ctx.resume();
       Object.assign(rec, { ctx, media, node });
       rec.format = await format;
@@ -202,6 +199,50 @@
     listDevices(); // now that it is allowed, the list has names
   }
 
+  /** What the capture says from the browser's audio thread: the format once audio arrives (the
+   * promise this returns; it fails with `nothing` if none does within eight seconds), then the
+   * audio, its levels, and that all it had has been handed over. */
+  function heardFrom(node, nothing) {
+    return new Promise((resolve, reject) => {
+      const giveUp = setTimeout(() => reject(new Error(nothing)), 8000);
+      node.port.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'format') { clearTimeout(giveUp); resolve({ channels: m.channels, sampleRate: m.sampleRate }); }
+        else if (m.type === 'audio') onAudio(m.pcm);
+        else if (m.type === 'level') rec.levels = m.peaks;
+        else if (m.type === 'flushed' && rec.flushed) { rec.flushed(); rec.flushed = null; }
+      };
+    });
+  }
+
+  /** A meeting's sound alone, as what is shared of the screen brings it: one channel, and no
+   * microphone. The person recording isn't in it, as a meeting app doesn't send anybody their own
+   * voice; nor is the room, nor any echo of the loudspeakers. */
+  async function openMeetingSound(shared) {
+    await closeMic();
+    const media = new MediaStream(shared.getAudioTracks());
+    const track = media.getAudioTracks()[0];
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    try {
+      await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
+      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { channels: 1 } });
+      const silent = ctx.createGain();
+      silent.gain.value = 0; // as for the microphone: the graph ends somewhere, and nothing is played
+      ctx.createMediaStreamSource(media).connect(new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' }))
+        .connect(node).connect(silent).connect(ctx.destination);
+      const format = heardFrom(node, 'The meeting\'s sound was shared, but none of it arrived.');
+      if (ctx.state !== 'running') await ctx.resume();
+      Object.assign(rec, { ctx, media, node });
+      rec.format = await format;
+    } catch (e) {
+      ctx.close().catch(() => {});
+      Object.assign(rec, { ctx: null, media: null, node: null, format: null });
+      throw e;
+    }
+    rec.granted = track.getSettings ? track.getSettings() : {};
+    rec.label = 'the meeting\'s sound';
+  }
+
   async function closeMic() {
     const { ctx, media } = rec;
     Object.assign(rec, { ctx: null, media: null, node: null, format: active() ? rec.format : null, capturing: false, levels: [0, 0] });
@@ -212,16 +253,17 @@
   // -- the screen -------------------------------------------------------------------------
 
   /** Asks the browser what to share: a tab, a window or the screen, with its sound where the
-   * browser has it to give. The browser shows its own dialog; this has to be called while the
-   * click that asked for it is still being handled. */
+   * browser has it to give and it is to be recorded. The browser shows its own dialog; this has
+   * to be called while the click that asked for it is still being handled. */
   function askForScreen() {
+    const sound = rec.sources !== 'mic';
     return navigator.mediaDevices.getDisplayMedia({
       // A few frames a second are plenty: two of them a second are kept.
       video: { frameRate: { ideal: 5, max: 10 } },
       // The meeting's sound as it is. Left to itself the browser treats it as a voice of its
       // own to clean up, and takes steady sounds out of it.
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
-      systemAudio: 'include', // offer the system's sound with a whole screen, where there is any to offer
+      audio: sound ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } : false,
+      systemAudio: sound ? 'include' : 'exclude', // offer the system's sound with a whole screen, where there is any to offer
       selfBrowserSurface: 'exclude', // not this tab
       monitorTypeSurfaces: 'include',
     });
@@ -634,8 +676,8 @@
     }
     rec.screen = screenOf(media);
     if (!rec.screen.video || rec.screen.video.readyState === 'ended') { closeScreen(); rec.state = 'idle'; changed(); return; }
-    if (!rec.screen.sound) { rec.state = 'asking'; changed(); return; }
-    await meet(true);
+    if (!rec.screen.sound && rec.sources !== 'mic') { rec.state = 'asking'; changed(); return; }
+    await meet(rec.screen.sound);
   }
 
   /** What was shared has no sound, and the person chose again. */
@@ -649,16 +691,21 @@
   }
 
   /** Records what is shared. With its sound, the recording has the microphone on one channel
-   * and the meeting on the other; without, it is the microphone as it is, and the picture. */
+   * and the meeting on the other, or the meeting's sound alone, as was chosen; without it, or
+   * where only the microphone was chosen, it is the microphone as it is, and the picture. */
   async function meet(withSound) {
     if (!rec.screen || (rec.state !== 'choosing' && rec.state !== 'asking')) return;
     const screen = rec.screen;
+    const sources = withSound ? rec.sources : 'mic';
+    const alone = sources === 'meeting';
+    rec.alone = alone;
     rec.state = 'opening'; changed();
     try {
-      await openMic(withSound ? screen.media : null);
+      await (alone ? openMeetingSound(screen.media) : openMic(sources === 'both' ? screen.media : null));
     } catch (e) {
       await closeAll();
-      rec.state = 'idle'; rec.problem = micProblem(e); changed();
+      rec.alone = false;
+      rec.state = 'idle'; rec.problem = alone ? { title: 'The meeting\'s sound can\'t be recorded', text: (e && e.message) || String(e) } : micProblem(e); changed();
       return;
     }
     if (rec.screen !== screen || screen.video.readyState === 'ended') { // the sharing was ended meanwhile
@@ -666,8 +713,9 @@
       rec.state = 'idle'; changed();
       return;
     }
-    const what = withSound ? `${surfaceWords(screen)} with its sound` : `${surfaceWords(screen)}, without its sound`;
-    await beginStream(`Browser: a meeting on screen (${what}) and the microphone: ${rec.label}`, withSound ? ['recorder', 'meeting'] : null);
+    const what = !screen.sound ? `${surfaceWords(screen)}, without its sound` : sources === 'mic' ? `${surfaceWords(screen)}, its sound not recorded` : `${surfaceWords(screen)} with its sound`;
+    await beginStream(alone ? `Browser: a meeting on screen (${what}), without the microphone` : `Browser: a meeting on screen (${what}) and the microphone: ${rec.label}`,
+      sources === 'both' ? ['recorder', 'meeting'] : null);
   }
 
   async function cancelAsk() {
@@ -718,7 +766,7 @@
         await sleep(1000);
       }
     }
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null });
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null, alone: false });
     clearInterval(rec.keepAlive);
     changed();
     if (done && done.discarded) {
@@ -734,7 +782,7 @@
   function fail(problem) {
     const stream = rec.stream;
     clearInterval(rec.keepAlive);
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null });
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null, alone: false });
     rec.problem = { ...problem, session: stream ? stream.sessionId : null };
     dropShots();
     closeAll();
@@ -765,6 +813,13 @@
     if (rec.state !== 'idle' && rec.state !== 'ready') return;
     rec.mode = mode === 'meeting' ? 'meeting' : 'mic';
     try { localStorage.setItem('ac-record', rec.mode); } catch (e) { /* private mode */ }
+    changed();
+  }
+
+  function pickSources(sources) {
+    if (rec.state !== 'idle' && rec.state !== 'ready') return;
+    rec.sources = ['meeting', 'mic'].includes(sources) ? sources : 'both';
+    try { localStorage.setItem('ac-sources', rec.sources); } catch (e) { /* private mode */ }
     changed();
   }
 
@@ -990,14 +1045,25 @@
         <button class="rec-mode" type="button" data-mode="mic" aria-pressed="${meeting ? 'false' : 'true'}" ${fixed ? 'disabled' : ''}>${svg('mic')}The microphone</button>
         <button class="rec-mode" type="button" data-mode="meeting" aria-pressed="${meeting ? 'true' : 'false'}" ${fixed ? 'disabled' : ''}>${svg('screen')}A meeting on screen</button></div>`) : '';
       $('#rec-what', el).querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => pickMode(b.dataset.mode)));
-      $('#rec-how', el).innerHTML = meeting && !active() ? out(html`<div class="rec-choose"><strong>The browser will ask what to share.</strong> For the others' sound to come with it, choose one of these:
+      const mic = rec.sources !== 'meeting', sound = rec.sources !== 'mic';
+      // Two switches, one for each source; the one left on can't be switched off: something is recorded.
+      const last = 'title="Something has to be recorded: switch the other on first"';
+      $('#rec-how', el).innerHTML = meeting && !active() ? out(html`<div class="rec-sources" role="group" aria-label="What to record beside the picture">
+          <label class="toggle rec-source" ${mic && !sound ? raw(last) : ''}><input type="checkbox" id="rec-src-mic" ${mic ? 'checked' : ''} ${fixed || (mic && !sound) ? 'disabled' : ''}>Your microphone</label>
+          <label class="toggle rec-source" ${sound && !mic ? raw(last) : ''}><input type="checkbox" id="rec-src-meeting" ${sound ? 'checked' : ''} ${fixed || (sound && !mic) ? 'disabled' : ''}>The meeting's sound</label></div>
+        <div class="rec-choose">${sound ? html`<strong>The browser will ask what to share.</strong> For the others' sound to come with it, choose one of these:
           <ul><li><strong>A browser tab</strong> (a meeting in Google Meet, or Teams in the browser), with <em>Also share tab audio</em> left switched on.</li>
             <li>On Windows, <strong>the entire screen</strong> with <em>Also share system audio</em> switched on (the Teams app, or any other program).</li></ul>
-          A single window comes without sound. Your own voice is recorded from the microphone, beside the meeting's and apart from it,
-          and the transcript calls it ${INFO.yourName ? html`<strong class="rec-you">${INFO.yourName}</strong>.` : html`<strong class="rec-you">${INFO.recorderLabel || 'You'}</strong> until your name is set in <a href="#/settings">Settings</a>.`}</div>
-        <label class="toggle rec-phones"><input type="checkbox" id="rec-phones" ${rec.headphones ? 'checked' : ''} ${fixed ? 'disabled' : ''}>I'm wearing headphones</label>
+          A single window comes without sound. ` : html`<strong>The browser will ask what to share,</strong> for the picture: a tab, a window or the screen. `}${!mic ? html`<span class="rec-alone">Your microphone isn't opened: the recording is the meeting's sound alone. Your own voice isn't in it, as a meeting app doesn't send you your own voice, and nothing of the room is.</span>`
+            : !sound ? html`<span class="rec-mic-only">The meeting's sound isn't recorded: the recording is your microphone as it is, with the room, and the others as far as the loudspeakers reach it.</span>`
+            : html`Your own voice is recorded from the microphone, beside the meeting's and apart from it,
+          and the transcript calls it ${INFO.yourName ? html`<strong class="rec-you">${INFO.yourName}</strong>.` : html`<strong class="rec-you">${INFO.recorderLabel || 'You'}</strong> until your name is set in <a href="#/settings">Settings</a>.`}`}</div>
+        ${!mic || !sound ? '' : html`<label class="toggle rec-phones"><input type="checkbox" id="rec-phones" ${rec.headphones ? 'checked' : ''} ${fixed ? 'disabled' : ''}>I'm wearing headphones</label>
         <div class="muted small">${rec.headphones ? 'The microphone is recorded as it is. On loudspeakers the meeting would be in it too.'
-          : 'On loudspeakers the meeting\'s sound reaches your microphone too: the browser\'s echo cancellation takes it out again. With headphones, tick this and the microphone is recorded as it is.'}</div>`) : '';
+          : 'On loudspeakers the meeting\'s sound reaches your microphone too. The browser\'s echo cancellation takes out what it can (of a meeting in another program, often nothing); what it leaves is put in step with the meeting and kept out of what the models hear. With headphones, tick this and the microphone is recorded as it is.'}</div>`}`) : '';
+      const micBoxOn = $('#rec-src-mic', el), soundBoxOn = $('#rec-src-meeting', el);
+      const chosen = () => pickSources(micBoxOn.checked && soundBoxOn.checked ? 'both' : soundBoxOn.checked ? 'meeting' : 'mic');
+      if (micBoxOn) { micBoxOn.addEventListener('change', chosen); soundBoxOn.addEventListener('change', chosen); }
       const phones = $('#rec-phones', el);
       if (phones) phones.addEventListener('change', () => setHeadphones(phones.checked));
     }
@@ -1028,7 +1094,8 @@
       const channels = rec.format ? rec.format.channels : 2;
       // A meeting's channels are who they are; a microphone's are left and right.
       const names = rec.ctx && rec.roles ? rec.roles.map((role) => (role === 'recorder' ? 'You' : 'Meeting'))
-        : !rec.ctx && meetingMode() ? ['You', 'Meeting'] : channels === 2 ? ['L', 'R'] : [''];
+        : rec.ctx ? (rec.alone ? ['Meeting'] : channels === 2 ? ['L', 'R'] : [''])
+          : meetingMode() ? ({ meeting: ['Meeting'], mic: ['L', 'R'] }[rec.sources] || ['You', 'Meeting']) : channels === 2 ? ['L', 'R'] : [''];
       if (meters.dataset.channels !== names.join()) {
         meters.dataset.channels = names.join();
         meters.classList.toggle('named', names[0].length > 1);
@@ -1048,8 +1115,8 @@
           : echo ? ' The microphone has the browser\'s echo cancellation, so that the meeting isn\'t recorded twice on loudspeakers.'
             : html`<span class="rec-kept"> The browser gave the microphone without echo cancellation: on loudspeakers the meeting's sound is in it too.</span>`)
         : '';
-      return html`<span class="rec-got"><strong>The browser gave:</strong> ${surfaceWords(screen)}${screen.sound ? ' with its sound' : html` <span class="rec-kept">without sound</span>`}${size}, and the microphone ${rec.label}, at ${number(rec.format.sampleRate)} Hz.</span>
-        ${rec.roles ? ' You are on the first channel, the meeting on the second.' : ' The recording is the microphone alone.'}${mic}
+      return html`<span class="rec-got"><strong>The browser gave:</strong> ${surfaceWords(screen)}${!screen.sound ? html` <span class="rec-kept">without sound</span>` : rec.roles || rec.alone ? ' with its sound' : ''}${size}${screen.sound && !rec.roles && !rec.alone ? ', its sound not recorded' : ''}${rec.alone ? '' : `, and the microphone ${rec.label}`}, at ${number(rec.format.sampleRate)} Hz.</span>
+        ${rec.roles ? ' You are on the first channel, the meeting on the second.' : rec.alone ? ' The recording is the meeting\'s sound alone: your microphone isn\'t recorded.' : ' The recording is the microphone alone.'}${mic}
         ${rec.picture ? '' : html`<span class="muted"> This server keeps no picture of a recording (Settings).</span>`}`;
     }
 

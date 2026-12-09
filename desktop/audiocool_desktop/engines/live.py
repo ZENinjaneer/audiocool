@@ -471,7 +471,7 @@ class SharedLive(RerunLive):
         while self._busy():  # a job has the engine: it is let finish, then live text begins
             time.sleep(0.25)
         model = self._model or self.choice()
-        self.registry.engine(model)
+        self.registry.engine(model, starting=True)
         self._model = model
 
     def unload(self) -> None:

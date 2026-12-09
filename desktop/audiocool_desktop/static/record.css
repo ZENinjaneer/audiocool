@@ -94,6 +94,10 @@
 .rec-mode:hover { color: var(--text); }
 .rec-mode[aria-pressed="true"] { background: var(--bg-elev); color: var(--text); box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 16%, transparent); }
 .rec-mode:disabled { cursor: default; opacity: .6; }
+/* A meeting: what to record beside its picture, a switch for each source. */
+.rec-sources { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.rec-source { font-size: 14px; color: var(--text); }
+.rec-source:has(input:disabled) { cursor: default; }
 /* A meeting: what to choose in the browser's dialog, said before it opens. */
 .rec-how { display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; line-height: 1.5; color: var(--text-2); }
 .rec-choose { padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); }

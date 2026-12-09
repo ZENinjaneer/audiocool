@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ from audiocool_desktop import sessionfmt as fmt
 from audiocool_desktop.config import Config
 from audiocool_desktop.engines import ModelSpec, Registry, default_specs, pandemonium_spec
 from audiocool_desktop.engines import pandemonium
+from audiocool_desktop.gpus import Gpu
 from audiocool_desktop.engines.pandemonium import LIMITATIONS, MODEL_NAME, PandemoniumEngine, build_lines, write_wav
 from audiocool_desktop.library import Library
 from conftest import ROOT, Env, aac_bytes, phone_session, wait_for
@@ -86,7 +88,8 @@ def sidecar(env, sid=SID):
 
 
 def runs(env):
-    """One line for each time the stand-in worker ran: its process id and the seconds of audio it got."""
+    """One line for each time the stand-in worker ran: its process id, the seconds of audio it got, and
+    the GPU it was given (CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER, "-" where one isn't set)."""
     log = env.tmp / "worker-runs.txt"
     return [line.split() for line in log.read_text().splitlines()] if log.exists() else []
 
@@ -98,7 +101,7 @@ def runs(env):
 def test_a_meeting_is_transcribed_speaker_by_speaker(env):
     job = transcribe(env)
     assert (job["status"], job["error"], job["device"], job["info"]) == ("done", None, "cuda", None)
-    assert [float(seconds) for _, seconds in runs(env)] == [pytest.approx(8.0, abs=0.2)]  # it got the whole recording, once
+    assert [float(run[1]) for run in runs(env)] == [pytest.approx(8.0, abs=0.2)]  # it got the whole recording, once
     body = phone_view(env)
     assert body["transcriptModels"] == {"r1": "pandemonium"}
     rec = body["session"]["recordings"][0]
@@ -141,6 +144,18 @@ def test_a_recording_where_nobody_speaks(env, monkeypatch):
     assert kept["segments"] == [] and "speakers" not in kept and "voices" not in kept
     session = phone_view(env)["session"]
     assert "voices" not in session and "speakers" not in session["recordings"][0]
+
+
+def test_the_worker_runs_on_the_gpu_with_the_most_free_memory_and_sees_no_other(env, monkeypatch):
+    # This process may use GPUs 4 and 6 (its "cuda:0" and "cuda:1"), and only 6 has the room.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,6")
+    now = [[Gpu(4, 0, "GPU-a4", 9_000, 24_564), Gpu(6, 1, "GPU-a6", 20_000, 24_564)]]
+    env.app.registry = env.registry = Registry([pandemonium_spec(sys.executable, FAKE)], cuda=True, nvidia_smi=lambda: now[0])
+    assert transcribe(env)["status"] == "done"
+    # The GPU is chosen each time the worker starts: for the next recording, GPU 4 has the room.
+    now[0] = [replace(now[0][0], free_mib=22_000), replace(now[0][1], free_mib=1_000)]
+    assert transcribe(env)["status"] == "done"
+    assert [run[2:] for run in runs(env)] == [["6", "PCI_BUS_ID"], ["4", "PCI_BUS_ID"]]
 
 
 def test_too_short_a_recording_is_not_sent_to_the_worker(env):

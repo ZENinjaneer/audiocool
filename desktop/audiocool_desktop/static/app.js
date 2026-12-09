@@ -446,6 +446,77 @@
   /** Within a speaker's turn a new paragraph begins after a pause this long, or this many lines, or this much time. */
   const PARA_PAUSE_MS = 2000, PARA_LINES = 5, PARA_MS = 40000;
   const audio = $('#audio');
+  /** What the models can be given of a meeting recorded with the microphone beside it, as said on the page. */
+  const MADE_OF = { both: 'both channels, in step', meeting: 'the meeting\'s sound only', mic: 'the microphone only' };
+
+  /** What is heard of a recording made on two channels, the microphone of whoever recorded it and
+   * the meeting's sound (channels.py): both together, in step where how far apart they are has
+   * been measured (channelLag); one of them alone, in both ears; or the two as they were recorded,
+   * one in each ear. For all but the last, the audio element is put through the page's own audio
+   * graph the first time it plays such a recording, and it stays there: a browser lets that be
+   * done once. Where the graph can't be made the recording plays as it was recorded. */
+  const hearing = {
+    ctx: null, source: null, splitter: null, gains: null, delays: null, info: null, routed: undefined,
+    choice: (() => { try { return localStorage.getItem('ac-hear') || 'both'; } catch (e) { return 'both'; } })(),
+    /** The choices for a recording, [value, label]: none for one that isn't on two channels. */
+    choices(info) {
+      if (!info || !Array.isArray(info.channelRoles)) return [];
+      return [...(info.channelLag ? [['both', 'Both, in step']] : []), ['meeting', 'The meeting'], ['mic', 'The microphone'], ['recorded', 'As recorded']];
+    },
+    /** What is heard of it: the choice last made, where it can be had. */
+    current(info) {
+      const values = this.choices(info).map(([v]) => v);
+      return values.includes(this.choice) ? this.choice : values.includes('both') ? 'both' : 'recorded';
+    },
+    choose(value) {
+      this.choice = value;
+      try { localStorage.setItem('ac-hear', value); } catch (e) { /* kept for this visit only */ }
+      this.route();
+    },
+    /** The recording now in the player. */
+    show(info) { this.info = info; if (this.ctx) this.route(); },
+    route() {
+      const info = this.info, choice = this.current(info), plain = !this.choices(info).length || choice === 'recorded';
+      if (!this.ctx && (plain || !this.build())) return; // the element plays it as it is
+      // Put through again only when something has changed: that is heard, as a click.
+      const key = JSON.stringify(plain ? null : [info.channelRoles, info.channelLag, choice]);
+      if (key === this.routed) return;
+      this.routed = key;
+      this.source.disconnect();
+      if (plain) { this.source.connect(this.ctx.destination); return; }
+      this.source.connect(this.splitter);
+      const mic = info.channelRoles.indexOf('recorder'), meeting = info.channelRoles.indexOf('meeting');
+      const lag = (info.channelLag && info.channelLag.ms) || 0;
+      // The channel that has the meeting's sound first waits for the other. The transcript keeps
+      // the meeting channel's time, so that channel is held back only to play both together.
+      this.delays[mic].delayTime.value = Math.max(lag, 0) / 1000;
+      this.delays[meeting].delayTime.value = choice === 'both' ? Math.max(-lag, 0) / 1000 : 0;
+      this.gains[mic].gain.value = choice === 'meeting' ? 0 : choice === 'both' ? 0.7 : 1;
+      this.gains[meeting].gain.value = choice === 'mic' ? 0 : choice === 'both' ? 0.7 : 1;
+    },
+    build() {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return false;
+      try {
+        const ctx = new Ctx();
+        const source = ctx.createMediaElementSource(audio);
+        const splitter = ctx.createChannelSplitter(2);
+        const gains = [ctx.createGain(), ctx.createGain()], delays = [ctx.createDelay(2), ctx.createDelay(2)];
+        // Each channel on its own is one track, which the browser sends to both ears.
+        for (const i of [0, 1]) { splitter.connect(gains[i], i); gains[i].connect(delays[i]); delays[i].connect(ctx.destination); }
+        Object.assign(this, { ctx, source, splitter, gains, delays });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    },
+  };
+  // A recording is routed as it starts to play, which somebody has asked for: a browser starts
+  // the page's own sound only then.
+  audio.addEventListener('play', () => {
+    hearing.route();
+    if (hearing.ctx && hearing.ctx.state === 'suspended') hearing.ctx.resume().catch(() => {});
+  });
 
   /** The notices somebody has put away, kept in this browser. What to know about a model is put
    * away for every session; a notice about one recording, for that recording. */
@@ -522,8 +593,14 @@
         ${models.map((m) => html`<option value="${m.id}" ${m.id === defaultModel ? 'selected' : ''}>${m.name}${m.device === 'cpu' && !m.id.endsWith('-cpu') ? ' (CPU)' : ''}</option>`)}</select>`;
       const button = html`<button class="btn primary" id="transcribe" type="button">${icon('wave')}${again ? 'Transcribe again' : 'Transcribe'}</button>`;
       if (!again) return html`<div class="split-btn" title="Transcribe every recording in this session">${picker}${button}</div><div id="model-note"></div>`;
+      // A meeting recorded with the microphone beside it: what the models hear of its two channels.
+      const two = data.summary.recordings.find((x) => Array.isArray(x.channelRoles));
+      const hearPick = two ? html`<label class="field small">What the models hear
+        <select class="select" id="models-hear" aria-label="What the models hear">
+          ${Object.entries(MADE_OF).map(([v, label]) => html`<option value="${v}" ${(two.hear || 'both') === v ? 'selected' : ''}>${label[0].toUpperCase()}${label.slice(1)}</option>`)}
+        </select><span class="hint">Where voices are told apart by themselves (Settings), that is done again in the same sound.</span></label>` : '';
       return html`<div class="menu-form">
-        <h3>Transcribe again</h3>${picker}<div id="model-note"></div>
+        <h3>Transcribe again</h3>${picker}${hearPick}<div id="model-note"></div>
         <span class="small muted">Replaces the transcript of every recording in this session. The names you gave stay with their voices.</span>${button}</div>`;
     };
 
@@ -655,8 +732,8 @@
         if (data.summary.recordings.some((x) => x.edited) && !confirm('Transcribing again replaces the transcript, including the lines you corrected. Continue?')) return;
         tb.disabled = true;
         try {
-          const model = $('#model', el).value;
-          const res = await api(`/sessions/${encodeURIComponent(sid)}/transcribe`, { method: 'POST', json: { model, recordingIds: null } });
+          const model = $('#model', el).value, hearBox = $('#models-hear', el);
+          const res = await api(`/sessions/${encodeURIComponent(sid)}/transcribe`, { method: 'POST', json: { model, recordingIds: null, ...(hearBox ? { hear: hearBox.value } : {}) } });
           res.jobs.forEach((j) => wasActive.add(j.id));
           toast(`Queued ${plural(res.jobs.length, 'recording')} for ${INFO.models.find((m) => m.id === model)?.name || model}`);
           closeMenus();
@@ -760,6 +837,7 @@
       }
       const total = durationMs() || 1;
       const at = (ms) => Math.min(100, (ms / total) * 100);
+      const hear = hearing.choices(info);
       const markers = linkedNotes().map((n) => html`<div class="seek-marker" data-note="${n.id}" style="left:${at(n.offsetMs)}%"></div>`);
       const flags = flagged().map((g) => html`<div class="seek-flag" data-review-ms="${g.s}" data-what="${g.what}" style="left:${at(g.s)}%;width:${Math.max(0, at(g.e) - at(g.s))}%"></div>`);
       box.innerHTML = out(html`
@@ -776,12 +854,17 @@
           <select class="select speed" id="speed" aria-label="Playback speed">
             ${[0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => html`<option value="${v}" ${audio.playbackRate === v ? 'selected' : ''}>${v}×</option>`)}
           </select>
+          ${hear.length ? html`<select class="select hear" id="hear" aria-label="What to hear" title="This meeting was recorded on two channels: the microphone, and the meeting's sound">
+            ${hear.map(([v, label]) => html`<option value="${v}" ${hearing.current(info) === v ? 'selected' : ''}>${label}</option>`)}
+          </select>` : ''}
           <label class="toggle follow" title="Follow the playback: keep the line being played in view"><input type="checkbox" id="follow" aria-label="Follow the playback" ${follow ? 'checked' : ''}>${icon('target')}<span>Follow</span></label>
         </div>`);
       $('#play', box).addEventListener('click', togglePlay);
       $('#back', box).addEventListener('click', () => seekBy(-10000));
       $('#fwd', box).addEventListener('click', () => seekBy(10000));
       $('#speed', box).addEventListener('change', (e) => { audio.playbackRate = Number(e.target.value); });
+      if (hear.length) $('#hear', box).addEventListener('change', (e) => hearing.choose(e.target.value));
+      hearing.show(info);
       $('#follow', box).addEventListener('change', (e) => setFollow(e.target.checked));
       bindSeek($('#seek', box));
       updateTime();
@@ -1590,7 +1673,7 @@
       activeLine = -1; activeEl = null;
       // Which model made the transcript, said beside the session's date; the rest is under Details.
       label.textContent = !info ? '' : info.transcriptSource === 'live' ? `${info.modelName}, a preview until it is transcribed`
-        : info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited' ? `${info.modelName}${info.transcribedAt ? ` · ${ago(info.transcribedAt)}` : ''}${info.edited ? ' · edited' : ''}`
+        : info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited' ? `${info.modelName}${MADE_OF[info.heard] ? ` · ${MADE_OF[info.heard]}` : ''}${info.transcribedAt ? ` · ${ago(info.transcribedAt)}` : ''}${info.edited ? ' · edited' : ''}`
           : info.transcriptSource === 'phone' ? 'Phone transcript' : '';
       $('#model-by', el).hidden = !label.textContent;
       renderNotices();
@@ -2314,7 +2397,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         <div><h2>Who is who</h2>
           <p class="muted small">Voices get names from you, from the names on a recorded meeting's screen, and from voices you asked to have remembered. A name a machine gave is marked as such on the session's page, and can be changed there.</p></div>
         <label class="toggle"><input type="checkbox" id="keep-screen" ${now.keepScreen ? 'checked' : ''}>Keep a reduced copy of an imported video's picture, to read who is speaking from a meeting's screen</label>
-        <span class="muted small">Two frames a second at the size recorded, about 2 MB for each minute of a 720p capture (a twentieth of the video). It shows the participants; it can be deleted from a session's page once read.</span>
+        <span class="muted small">Two frames a second at the size recorded, far smaller than a video. It shows the participants; it can be deleted from a session's page once read.</span>
         <label class="toggle"><input type="checkbox" id="voice-library" ${now.voiceLibrary ? 'checked' : ''}>Voice library: remember voices when asked, and recognize them in other recordings</label>
         <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
         ${teller && typeof now.autoTellVoices === 'boolean' ? html`<label class="toggle"><input type="checkbox" id="auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>

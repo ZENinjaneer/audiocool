@@ -167,7 +167,10 @@ class Engine:
     def __init__(self, model_id: str, name: str, device: str):
         self.id = model_id
         self.name = name
-        self.device = device
+        #: What it runs on, "cuda" or "cpu", as a job and a transcript say. Made with "cuda:N", the
+        #: GPU numbered N in this process (the one chosen for it: gpus.py), it is "cuda", and ``gpu`` is N.
+        self.device, _, gpu = device.partition(":")
+        self.gpu: int | None = int(gpu) if gpu else None
         self._alignment_fallback_count = 0
         self._alignment_fallbacks: list[dict] = []
 
@@ -176,6 +179,11 @@ class Engine:
         if len(self._alignment_fallbacks) < QUALITY_INTERVAL_LIMIT:
             self._alignment_fallbacks.append({"s": round(start_s * 1000),
                 "e": round((start_s + duration_s) * 1000), "reason": reason})
+
+    @property
+    def torch_device(self) -> str:
+        """Where PyTorch puts the model and what it is given: "cuda:N" on the GPU chosen for it."""
+        return self.device if self.gpu is None else f"{self.device}:{self.gpu}"
 
     # -- to implement -----------------------------------------------------------------------
 

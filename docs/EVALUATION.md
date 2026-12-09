@@ -323,5 +323,10 @@ Stated plainly, so that nothing above is taken for more than it is.
   transcript is left without a voice.
 - **Names read from a real screen recording.**
 - **Live text with the default model on a GPU.**
+- **The two channels of a meeting recorded in a browser, put in step**: how often the lag
+  between them is found, and how much of the echo the one track the models hear leaves, or of
+  the person recording it takes away. The thresholds are reasoned and tested on generated sound
+  only (`desktop/tests/test_channels.py`). An open corpus made for echo cancellation, with the far
+  end's sound beside the microphone's, would be one way to measure them.
 - **One sentence in the desktop's README has no run behind it that could be found**: that the
   diarizer got the number of speakers right in 14 of the 16 AMI test meetings.

@@ -259,14 +259,14 @@ def test_a_stored_print_names_a_voice_only_on_enough_speech_a_clear_score_a_clea
     half = claim(45, ("Ada", 0.74, [0.71, 0.66, 0.59, 0.41]))
     assert half["strong"] is False and half["note"] == (
         "Piece by piece it is less sure: 2 of 4 ten-second pieces of this voice are 0.60 or more alike on their own, and most would have to be.")
-    # What was measured in a room of five on one microphone: a voice that wasn't remembered, 65 s
-    # of it, 0.61 like somebody who was and far ahead of the next, with no piece of it 0.60 alike.
-    # (Under the rule as it was first, 0.60 and a lead of 0.10, it got that person's name.)
-    wrong = claim(65.4, ("Grace", 0.6085, [0.50, 0.52, 0.55, 0.55, 0.56, 0.57, 0.58]), ("Ada", 0.1767, [0.08, 0.1, 0.15, 0.15, 0.2, 0.25, 0.27]))
+    # A voice that isn't remembered, a minute of it, 0.61 like somebody who is and far ahead of
+    # the next, with no piece of it 0.60 alike: a suggestion only. (Under a rule of 0.60 and a
+    # lead of 0.10 alone, it would get that person's name.)
+    wrong = claim(64.0, ("Grace", 0.612, [0.49, 0.52, 0.54, 0.55, 0.57, 0.58, 0.59]), ("Ada", 0.181, [0.07, 0.11, 0.14, 0.16, 0.21, 0.24, 0.26]))
     assert (wrong["name"], wrong["strong"]) == ("Grace", False) and "note" not in wrong  # a suggestion, like any at that score
-    assert claim(65.4, ("Grace", 0.72, [0.50, 0.52, 0.55, 0.55, 0.56, 0.57, 0.58]), ("Ada", 0.1767))["strong"] is False  # nor would it at 0.72
-    # The right matches there were 0.84 to 0.97, every piece from 0.63 up.
-    assert claim(87, ("Ada", 0.837, [0.63, 0.66, 0.68, 0.70, 0.71, 0.72, 0.74, 0.75, 0.77]), ("Grace", 0.349))["strong"]
+    assert claim(64.0, ("Grace", 0.72, [0.49, 0.52, 0.54, 0.55, 0.57, 0.58, 0.59]), ("Ada", 0.181))["strong"] is False  # nor would it at 0.72
+    # A right match, every piece of it 0.60 alike or more.
+    assert claim(90, ("Ada", 0.83, [0.62, 0.65, 0.67, 0.70, 0.71, 0.73, 0.74, 0.76, 0.78]), ("Grace", 0.35))["strong"]
     # Evidence kept before the pieces were compared can only suggest, and says how to mend that.
     old = claim(45, ("Ada", 0.83, None), ("Grace", 0.31, None))
     assert old["strong"] is False and old["note"] == "Matched before voices were compared piece by piece: have the voices matched again for the name to be applied."

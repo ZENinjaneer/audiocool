@@ -108,7 +108,7 @@ class ParakeetEngine(Engine):
         self.pieces = tok.convert_ids_to_tokens(list(range(len(tok))))
         self.skip = {self.processor.blank_token_id, tok.pad_token_id, *tok.all_special_ids}
         self.skip |= {i for i, p in enumerate(self.pieces) if p.startswith("<") and p.endswith(">")}
-        self.model = ParakeetForTDT.from_pretrained(self.repo, dtype=self.dtype).to(self.device).eval()
+        self.model = ParakeetForTDT.from_pretrained(self.repo, dtype=self.dtype).to(self.torch_device).eval()
         fe = self.processor.feature_extractor
         subsampling = getattr(getattr(self.model.config, "encoder_config", None), "subsampling_factor", 8)
         self.frame_s = fe.hop_length / fe.sampling_rate * subsampling  # 80 ms per encoder frame
@@ -141,7 +141,7 @@ class ParakeetEngine(Engine):
                 # (The transducer stops at the end of the audio; generate's max_length notice doesn't apply.)
                 warnings.filterwarnings("ignore", message=".*max_length.*")
                 # Spectrograms on the GPU too: on the CPU they cost more than the model run.
-                feats, mask = features(self.processor.feature_extractor, [chunks[i] for i in sub], self.device)
+                feats, mask = features(self.processor.feature_extractor, [chunks[i] for i in sub], self.torch_device)
                 out = self.model.generate(input_features=feats.to(self.dtype), attention_mask=mask, return_dict_in_generate=True)
             return decode_words(out.sequences, out.durations, self.pieces, self.skip, self.frame_s, [offsets_s[i] for i in sub])
 

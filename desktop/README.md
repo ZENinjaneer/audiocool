@@ -201,6 +201,31 @@ losing the network loses almost nothing: what arrived is in the library already.
 can't be reached, the page keeps recording, holds the audio and sends it when the server answers
 again, even when the server was restarted in between.
 
+**A server whose GPUs are shared.** Each time a model is loaded, it goes on the GPU with the most
+free memory that has room for it, as nvidia-smi says at that moment, not on one picked when the
+server started: a speech model in the server itself, Pandemonium and the summary model as
+programs of their own that see that GPU and no other. So on a server whose GPUs other people's
+jobs use too, don't tie the server to one GPU as it starts. Let it see them all, or set
+`CUDA_VISIBLE_DEVICES` to the ones it may use, by nvidia-smi's numbers or UUIDs
+(`CUDA_VISIBLE_DEVICES=4,5,6,7 ./run.sh`); given one GPU there, it has no choice. The server
+has CUDA number the GPUs as nvidia-smi does (`CUDA_DEVICE_ORDER=PCI_BUS_ID`), whatever that was
+set to. The room a model needs is about what it takes at its peak: 12 GB for Qwen3-ASR and 7 GB
+for Parakeet (their figures under [Measured speed and accuracy](#measured-speed-and-accuracy),
+and what CUDA takes for itself), 12 GB for Pandemonium (what an hour of meeting takes) and
+14.8 GB for the summary model.
+
+A speech model left loaded after a job stays on its GPU for the next job, or the next
+recording's live text, as long as that GPU has room for it still (counting what it holds
+there); once other programs have taken the room, it is loaded again before it is used, on
+another GPU that has room, if one has. Where no GPU has room, the server waits up to 20 seconds
+for one to have it (memory a program has just let go of can take a moment to come free), then
+loads the model on the GPU with the most free memory anyway. Should it run out of memory there,
+a speech model halves its batches and, if it must, goes to the CPU ([GPU and fallback](#models)),
+Pandemonium fails and says so, and the summary model doesn't start and says how much it needs
+([The recap](#the-recap)). CUDA keeps a few hundred MB for the server on each GPU a speech model
+has been loaded on, until the server stops. Jobs still run one at a time, however many GPUs
+there are.
+
 ## Recording a meeting
 
 The Record page records a meeting on screen as well as a microphone: a call in Google Meet,
@@ -212,8 +237,9 @@ channels tell your voice from the others'. The picture goes along as single fram
 and who was speaking is read from it as from an imported video ([The screen](#the-screen)).
 
 1. Join the meeting, in a browser tab or in its desktop app.
-2. On the Record page, choose *A meeting on screen*, tick *I'm wearing headphones* if you are,
-   and press the red button.
+2. On the Record page, choose *A meeting on screen*, leave *Your microphone* and *The meeting's
+   sound* switched on (or one of them off: below), tick *I'm wearing headphones* if you are, and
+   press the red button.
 3. In the browser's dialog choose the meeting: its tab, with **Also share tab audio** left on,
    or on Windows the entire screen with **Also share system audio** switched on (see below). The
    browser goes to what is shared, and the Record page records on in the background. It shows a
@@ -225,8 +251,19 @@ The recording is then transcribed and its screen read without asking: the partic
 by their tiles, and you by your microphone. If what was shared comes without sound, nothing is
 recorded yet: the page says so and offers to choose again, to record your microphone alone with
 the picture (nobody else is heard then), or to cancel. Pausing stops the sound and the picture
-together. The picture costs about 2 MB a minute for a 720p meeting; when Settings says not to keep
-a video's picture, none is kept and the recording is its two channels.
+together. The picture is kept as single frames, far smaller than a video; when Settings says not
+to keep a video's picture, none is kept and the recording is its two channels.
+
+**Your microphone, the meeting's sound, or both.** Each has a switch; one stays on. With both, the
+recording is the two channels above. With *The meeting's sound* alone your microphone isn't
+opened: one channel, which has everybody the meeting app plays (not you, as a meeting app doesn't
+send you your own voice, and nothing of your room) and no echo of the loudspeakers. That is for a
+meeting you only listen to. With *Your microphone* alone the meeting's sound isn't asked for: the
+recording is your microphone as it is, two channels and no echo cancellation, with the room and
+the others as far as the loudspeakers carry them, and the picture for who is who. That is for a
+meeting in a room, where the people beside you are heard best on your microphone. The choice is
+kept in the browser. What the models then hear of a recording with both can be chosen too
+([The microphone](#the-microphone), *The two channels in step*).
 
 **What a browser can share.** Only a tab or the whole screen comes with its sound, and only in
 some browsers:
@@ -252,9 +289,10 @@ tick *I'm wearing headphones*: the microphone is recorded as it is. On loudspeak
 unticked. The browser's echo cancellation then takes the meeting's sound, which the loudspeakers
 play into the room, out of your microphone again, as the meeting app itself does; the page says
 whether the browser did. What echo cancellation leaves is the meeting once more, fainter, on your
-channel; that is not taken for you ([The microphone](#the-microphone)). Headphones are better
-all the same: none of the others reaches your microphone, and nothing of your voice is cancelled
-when you talk over somebody.
+channel, and not always at the moment the meeting's own channel has it; that is not taken for
+you, the models don't hear it twice, and the session page plays the two channels in step
+([The microphone](#the-microphone)). Headphones are better all the same: none of the others
+reaches your microphone, and nothing of your voice is lost when you talk over somebody.
 
 **Your name.** Settings › *Your name* is what your voice is called in the meetings you record
 here; without one it is "You". The name goes with your voice wherever the session goes: the
@@ -299,8 +337,11 @@ length. `audiocool-desktop.json` keeps what sent it under `streams`:
 after ten minutes without one). The text made while it streams is kept as the recording's
 transcript, marked `"live": true`, until the transcription job's replaces it. A meeting recorded
 on the Record page also says what its channels are, `"channelRoles": ["recorder", "meeting"]`,
-and the pictures of its screen wait beside the audio in `screen-N.frames` as they arrive, until
-the job that reads the screen makes them into `screen-N.mp4`.
+and, once its jobs have measured it, how far apart they are in time, `"lag": {"ms": 480, "bytes":
+2883584}` (`ms` is `null` where the microphone holds no copy of the meeting's sound; `bytes` is
+the size of the audio it was measured on: see [The microphone](#the-microphone)). The pictures of
+its screen wait beside the audio in `screen-N.frames` as they arrive, until the job that reads
+the screen makes them into `screen-N.mp4`.
 
 An `audiocool-desktop.json` that can't be read is never replaced by an empty one. While reading
 it fails (a network folder that has dropped out, say), the session is left out of the library
@@ -399,10 +440,12 @@ that finds no speech at all leaves a transcript the recording already has (the p
 earlier one made here) in place, and the job list says so.
 
 **GPU and fallback.** Only one model is loaded at a time, and it's unloaded after 10 idle minutes;
-cached GPU memory is handed back after every job. If the GPU runs out of memory (say another
-program holds most of it), the batch is halved and retried, down to one chunk at a time; if CUDA
-still fails (or the driver errors), the job is retried on the CPU and the job list says so.
-Without CUDA, the CPU Parakeet is the default.
+cached GPU memory is handed back after every job. Where there are several GPUs, the model is
+loaded on the one with the most free memory that has room for it ([A server whose GPUs are
+shared](#hosting-it-on-a-server)). If the GPU runs out of memory (say another program holds most
+of it), the batch is halved and retried, down to one chunk at a time; if CUDA still fails (or the
+driver errors), the job is retried on the CPU and the job list says so. Without CUDA, the CPU
+Parakeet is the default.
 
 **Live text.** While a recording streams in, the words that show are written by the default
 model, the best one there is: Qwen3-ASR 1.7B where there is a GPU. It is the very model, loaded
@@ -692,10 +735,47 @@ machine sources, and its rule (`channels.py`) is this:
   measures. Your own tile, marked while you speak, doesn't name you either: Settings does.
 
 The two channels' levels are measured from the recording's audio when its speakers are first put
-together (about 5 s for an hour of meeting) and kept in memory while its jobs come in. What
+together, and kept in memory while its jobs come in. What
 comes of them is kept as evidence (`microphone` in `names.evidence`, with the name it was
 measured under, which changes with the setting) and found again when the speaker turns change.
 Somebody else alone at your microphone while you say nothing would be taken for you.
+
+**The two channels in step.** A browser can hand over a window's or a tab's sound at another
+moment than the microphone's, so the echo of the meeting on your channel comes before or after
+the meeting's own channel has the same sound. Mixed as they were recorded, every voice of the
+meeting is there twice, a little apart: strange to listen to, and the models make of it broken
+lines, too many changes of speaker and words lost. So the first job that needs a recording's sound
+measures how far apart its two channels are (`channels.lag_ms`: a stretch of 30 s every minute,
+the two channels slid against each other by up to 1.5 s with every pitch counting alike, and the
+lag where three fifths of the stretches that fit agree to within 0.1 s, if, in step by it, your
+channel is heard through at least half of what the meeting's is: two unrelated sounds can fit
+each other by their edges, an echo is there all along). It keeps the lag with the recording
+(`lag` under `streams`, above). Then:
+
+- **What the models hear** (the transcript, telling voices apart, the voice library) is one
+  track: the meeting's channel as it is, and your channel moved into step and only where it is you
+  (`channels.own_voice`), heard and at least 10 dB louder than the echo to be expected there. That
+  is the meeting's sound around the moment, fading by 6 dB a tenth of a second after it as in a
+  room, made as much louder or quieter as the meeting's sound is on your channel where both are
+  heard. Dips between your words and their rise and fall go with them. So an answer given at once
+  keeps its start, and talking over somebody is kept where you are that much louder than their
+  echo, and lost where you aren't.
+- **The microphone's rule above** is taken with your channel in step.
+- **The session page's player** offers *Both, in step*, *The meeting*, *The microphone* (each
+  in both ears), and *As recorded* (one channel in each ear); the choice is kept in the browser.
+- **What the models hear can be chosen**, in the session page's menu, *Transcribe again*: *both
+  channels, in step* (the default, as above), *the meeting's sound only*, or *the microphone only*
+  (moved into step). It is kept with the recording (`hear` under `streams`) and used by every job
+  on it: the transcript, telling voices apart and the voice library. The transcript and the speaker
+  turns keep what they were made of (`heard`; the page says it beside the model's name), and turns
+  found in other sound than the transcript's are found again. In a meeting where you are in the
+  room with others who are in it on a device of their own, their voices reach the meeting's sound
+  too, a little after your microphone has them; *both* then keeps the start of what they say from
+  your microphone and the rest from the meeting's sound, and one channel alone may serve better.
+
+With headphones there is no echo to tell the lag by, and none of this changes anything: the models
+hear the recording as it is. These thresholds rest on reasoning and on generated sound
+(`tests/test_channels.py`); they have not been measured on open data.
 
 ### The screen
 
@@ -753,14 +833,9 @@ together, and again whenever the transcript changes.
   - What somebody said whose sound isn't in the recording: see
     [Not in the recording](#not-in-the-recording).
 
-Measured on that capture (Google Meet, six tiles, one of them a room and one a notetaker that
-never spoke): all six names were read exactly; reading took 70 s on a busy 56-core machine. Each
-of the four voices Pandemonium heard had 94 to 100 % of its own speech at one tile, and all four
-were named. Over the speech where one named voice spoke and one tile was marked, the voice's name
-was the marked tile's 93 % of the time. Told apart by the screen alone, the Qwen3-ASR transcript
-got the same four speakers, and where both it and Pandemonium had one named speaker they agreed
-on who 96 % of the time. One tile was marked for 3 min 44 s, nearly all of it with no speech in
-the recording: whoever recorded was talking, and their microphone was not in the capture.
+How well names are read from a real capture, and how often the marked tile is the speaker,
+has not been measured on open data: the tests draw a meeting frame by frame, and no open corpus
+of such captures is known ([docs/EVALUATION.md](../docs/EVALUATION.md#what-is-not-measured)).
 
 ### Rooms
 
@@ -799,8 +874,8 @@ how long. A notice above the transcript says that this person appears to have sp
 that long, that the recording has no sound from them, and that if it is your own tile your
 microphone was probably not captured. Both show a few frames of the tile, marked, from inside
 such a stretch. A tile marked only briefly, or never (somebody who didn't speak), is not
-pointed out. The capture measured above had one such tile. A meeting recorded on the Record page
-has your microphone in it, so your own tile is not one of these.
+pointed out. A meeting recorded on the Record page has your microphone in it, so your own tile is
+not one of these.
 
 ### The voice library
 
@@ -911,13 +986,17 @@ voice needs no model: owners are kept by voice.
 
 The job unloads the speech model, loads the summary model ("Loading Gemma 4 26B") and then
 says which pass it is at ("Reading the meeting", "Looking for decisions and action items, 3 of
-8"). The model has to be all on the GPU: where a part of it doesn't fit, llama.cpp keeps the
-rest on the CPU without a word and it writes half a token a second where it should write a
-hundred. So how fast it writes is measured as it starts, and a model slower than five tokens a
-second is stopped and the job fails at once, saying why: "The GPU has 9.7 GB free and the
-model needs 14.8 GB". (The phone's replies are not refused; `GET /ui/api/summaries` has the
-speed as `tokensPerSecond`.) A recording that starts while the job runs has the machine: the
-job stops between two replies and is queued again.
+8"). The model has to be all on the GPU: where a part of it doesn't fit, llama.cpp left to
+itself keeps the rest on the CPU, which its log mentions only in passing, and the model writes
+half a token a second where it should write a hundred. So it is started on the GPU with the most
+free memory that has the 14.8 GB it needs, waiting up to 20 seconds for one to have it ([A server
+whose GPUs are shared](#hosting-it-on-a-server)), and told to load all of itself there or not
+start (`--fit off -ngl all`). If it can't, the job fails at once and says why: "It needs about
+14.8 GB of a GPU's memory, and GPU 3 had 9.7 GB free as it started"; so does a reply for the
+phone. How fast it writes is measured as it starts as well, and a model slower than five tokens a
+second is stopped and the job fails at once, saying so. (The phone's replies are not refused for
+being slow; `GET /ui/api/summaries` has the speed as `tokensPerSecond`.) A recording that starts
+while the job runs has the machine: the job stops between two replies and is queued again.
 
 **How the model reads a meeting.** Twice. Once as a whole, for what it was about: the title, the
 summary, the topics and the open questions. Then in stretches of eight to ten minutes, told
@@ -1333,7 +1412,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   (scrolling by hand stops following, and "Back to" returns to the playback). Double-click a line,
   or use its pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom
   of the window: note markers on the seek bar (hover for the note, click to play from just before
-  it), speed, Follow, and the keyboard (`Space`, `←`/`→`). Beside the transcript is a panel of
+  it), speed, Follow, the keyboard (`Space`, `←`/`→`), and for a meeting recorded on the Record
+  page what to hear of its two channels ([The microphone](#the-microphone)). Beside the transcript is a panel of
   tabs: **Summary** and **Actions** ([The recap](#the-recap)); **Speakers**, each voice with its
   name, where the name came from, its share of the speaking, the names waiting to be confirmed and
   the screen's evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words,
@@ -1356,7 +1436,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   its transcription and what followed it, such as reading the screen, telling voices apart and
   writing the summary, as steps in the order they ran, each with its progress, model and time; a
   meeting at work, waiting or failed is open on its steps, a finished one is one row that opens
-  with a click; cancel a step, or all of a meeting's waiting and running ones), **Settings**
+  with a click; cancel a step, or all of a meeting's waiting and running ones: a summary being
+  written stops at once, its model stopped with it), **Settings**
   (computer name shown to the phone, your name for the meetings you record, default model, the
   model for live text, library folder, model status and limitations, the summary model and whether
   it summarizes a session by itself, Who is who: keeping a video's picture, the voice library and
@@ -1441,9 +1522,10 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 - `tools/meeting_check.py`: records a meeting through the Record page in headless Chrome, sharing
   a tab that shows a drawn video call: the choice and what the page says, a share without sound,
   a meeting recorded with its sound (who is on which channel and when, the picture kept and read,
-  each mark at its moment, the voices named, yours from your microphone), the shared tab closed
-  while recording, and the server killed and started again. Chrome runs muted, which silences a
-  shared tab, so the meeting's sound is a tone made in the page in its place.
+  each mark at its moment, the voices named, yours from your microphone, and what the session
+  page's player plays of each channel), the shared tab closed while recording, the server killed
+  and started again, and the meeting's sound alone and the microphone alone. Chrome runs muted,
+  which silences a shared tab, so the meeting's sound is a tone made in the page in its place.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
@@ -1462,8 +1544,9 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/naming.py` | who is who: what each source's evidence comes to, and which name a voice goes by |
 | `audiocool_desktop/recap.py` | a session's recap: what the summary model is asked, the checks on what it answers, the days of due dates, the recap as the phone's `summary` |
 | `audiocool_desktop/summaries.py` | the summary model: its download, llama.cpp's server and its life, replies as text (for the phone) or held to a JSON schema |
+| `audiocool_desktop/gpus.py` | which GPU a model goes on: the GPUs as nvidia-smi has them, the one with the most free memory that has room, and what a program started on it is told |
 | `audiocool_desktop/screen.py` | the reduced copy kept of a recording's picture (an imported video's, or made of the pictures a stream sent), and single frames out of it |
-| `audiocool_desktop/channels.py` | a meeting recorded with the microphone beside it: the two channels' levels, which moments are the microphone's alone, and how much of each voice's speech |
+| `audiocool_desktop/channels.py` | a meeting recorded with the microphone beside it: the two channels' levels, which moments are the microphone's alone, and how much of each voice's speech; how far apart the two are in time, and the one track the models hear |
 | `audiocool_desktop/screenread.py` | reading a meeting's screen: layouts (detectors), the text reader, the timeline of marked tiles, speech measured against it, speakers told apart by it |
 | `audiocool_desktop/people.py` | the voice library (`people.json`), voiceprints with the phone's model, matching |
 | `audiocool_desktop/audio.py` | AAC decoding/encoding with PyAV |

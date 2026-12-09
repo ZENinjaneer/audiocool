@@ -55,6 +55,9 @@ STALE_TRANSCRIPT_MS = 2000
 # Voices the desktop finds get ids from here up. The app numbers its own from 0, a voice at a
 # time, and doesn't know the desktop's: starting far above keeps the two from ever meeting.
 DESKTOP_VOICE_ID = 1000
+#: What the models can be given of a meeting recorded with the microphone beside it (``models_hear``):
+#: both channels in step, the meeting's sound alone, or the microphone alone.
+HEAR = ("both", "meeting", "mic")
 
 
 class NotFound(LookupError):
@@ -265,6 +268,30 @@ class Entry:
         if isinstance(roles, list) and sorted(str(role) for role in roles) == ["meeting", "recorder"]:
             return [str(role) for role in roles]
         return None
+
+    def models_hear(self, rec_id: str) -> str | None:
+        """For a recording whose two channels are the microphone and a meeting's sound: what the
+        models are to hear of it (kept as ``hear`` with its stream; chosen when it is transcribed
+        again), ``"both"`` (the two in step, channels.heard), ``"meeting"`` or ``"mic"`` (that
+        channel alone). None for any other recording."""
+        if self.channel_roles(rec_id) is None:
+            return None
+        hear = (self.stream_info(rec_id) or {}).get("hear")
+        return hear if hear in HEAR else "both"
+
+    def channel_lag(self, rec_id: str) -> dict | None:
+        """How far apart a recording's two channels are, as measured for its audio as it is now
+        (channels.lag_ms; kept as ``lag`` with its stream): ``{"ms": 480}``, how much later the
+        meeting's sound is on its own channel than on the microphone, or ``{"ms": None}`` where
+        the microphone holds no copy of it. None if it hasn't been measured, or the audio has
+        changed since."""
+        lag = (self.stream_info(rec_id) or {}).get("lag")
+        rec = self.recording(rec_id) if isinstance(lag, dict) else None
+        path = self.audio_file(rec) if rec is not None else None
+        if path is None or lag.get("bytes") != path.stat().st_size:
+            return None
+        ms = lag.get("ms")
+        return {"ms": ms if isinstance(ms, int) and not isinstance(ms, bool) else None}
 
     def audio_turns(self, rec_id: str) -> dict | None:
         """The speaker turns a model that tells voices apart found in a recording's sound, kept

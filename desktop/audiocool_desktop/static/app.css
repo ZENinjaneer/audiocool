@@ -529,7 +529,7 @@ mark { background: var(--mark); color: var(--mark-text); border-radius: 3px; pad
 .play-btn svg { width: 19px; height: 19px; fill: currentColor; }
 .player .time { font: 600 13px/1 var(--mono); color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; margin: 0 4px; }
 .player .time.total { color: var(--muted); }
-.player .speed { height: 32px; font-size: 13px; padding: 0 26px 0 10px; border-radius: 8px; }
+.player .speed, .player .hear { height: 32px; font-size: 13px; padding: 0 26px 0 10px; border-radius: 8px; }
 .player .follow { margin-left: 6px; }
 .player .follow svg { display: none; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .seek { position: relative; flex: 1; height: 34px; cursor: pointer; touch-action: none; min-width: 60px; }
@@ -909,6 +909,8 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .player .time.total { margin: 0; overflow: hidden; }
   .player .time.total::before { content: " / "; white-space: pre; }
   .player .speed { width: 62px; padding: 0 20px 0 8px; background-position: right 6px center; }
+  .player-row:has(.hear) { grid-template-columns: auto auto auto auto minmax(0, 1fr) auto auto auto; }
+  .player .hear { width: 104px; padding: 0 20px 0 8px; background-position: right 6px center; text-overflow: ellipsis; }
   .player .follow { margin: 0; width: 36px; height: 36px; border-radius: 10px; justify-content: center; position: relative; }
   .player .follow span { display: none; }
   .player .follow svg { display: block; }

@@ -45,7 +45,7 @@ from . import agents, media, models_cache, naming, netinfo, people, screen, scre
 from . import sessionfmt as fmt
 from .app import App
 from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES
-from .library import PHONE_MODEL, PHOTO_NAME, Entry, NotFound
+from .library import HEAR, PHONE_MODEL, PHOTO_NAME, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
 from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_format
@@ -238,6 +238,15 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         # What its two channels are, for a meeting recorded from a browser: ["recorder", "meeting"]
         # (the microphone of whoever recorded it, and the meeting's sound). None: nothing is known.
         "channelRoles": entry.channel_roles(rec["id"]),
+        # For those, how far apart the two are, so that the page plays them in step (channels.py):
+        # {"ms": 480}, how much later the meeting's sound is on its own channel than on the
+        # microphone; {"ms": None} where the microphone holds no copy of it; None: not measured yet.
+        "channelLag": entry.channel_lag(rec["id"]),
+        # For those, what the models are to hear of it when it is next transcribed ("both", "meeting"
+        # or "mic": Entry.models_hear), and what the transcript it has was made of (None: the
+        # recording as it is, or a transcript made before there was a choice).
+        "hear": entry.models_hear(rec["id"]),
+        "heard": owned.get("heard") if owned else None,
     }
 
 
@@ -430,6 +439,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return entry
 
     def submit_jobs(entry: Entry, body: Any) -> list[dict]:
+        model, targets = transcription_asked(entry, body)
+        return [app.jobs.submit(entry.id, r["id"], model) for r in targets]
+
+    def transcription_asked(entry: Entry, body: Any) -> tuple[str, list[dict]]:
+        """The model and the recordings a request to transcribe asks for, checked."""
         if body is None:
             body = {}
         if not isinstance(body, dict):
@@ -456,7 +470,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 if not entry.has_audio(rec):
                     raise BadInput(f"the audio for recording {rid!r} ({rec['file']}) hasn't been uploaded yet")
                 targets.append(rec)
-        return [app.jobs.submit(entry.id, r["id"], model) for r in targets]
+        return model, targets
 
     def import_result(entry: Entry, created: bool, transcribe: bool) -> JSONResponse:
         """The answer to a media import: 201 with the new session's id and title, and the jobs
@@ -1053,9 +1067,23 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):
+        """Transcribes a session's recordings (again), as the phone's call does. The page may
+        also say what the models are to hear of those recorded with the microphone beside the
+        meeting's sound, ``"hear": "both" | "meeting" | "mic"``: it is kept with each, and its
+        voices are told apart again in the same sound."""
         entry = entry_or_404(sid)
         body = await read_json(request, required=False)
-        return {"jobs": submit_jobs(entry, body)}
+        if not (isinstance(body, dict) and "hear" in body):
+            return {"jobs": submit_jobs(entry, body)}
+        body = dict(body)
+        hear = body.pop("hear")
+        if hear not in HEAR:
+            raise BadInput(f"hear must be one of {', '.join(HEAR)}")
+        model, targets = transcription_asked(entry, body)  # the rest is checked before anything is kept
+        for rec in targets:
+            if entry.channel_roles(rec["id"]) is not None:
+                app.library.update_stream(entry.id, rec["id"], hear=hear)
+        return {"jobs": [app.jobs.submit(entry.id, r["id"], model) for r in targets]}
 
     @api.get("/ui/api/sessions/{sid}/photo/{name}")
     def ui_photo(sid: str, name: str):

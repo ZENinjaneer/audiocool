@@ -137,7 +137,7 @@ def main() -> int:
         engine = registry.engine(mid)
         load_s = time.monotonic() - t0
         if engine.device == "cuda":
-            torch.cuda.reset_peak_memory_stats()
+            torch.cuda.reset_peak_memory_stats(engine.torch_device)  # the GPU it was put on
         # Warm up (CUDA kernels, allocator) so the timed runs measure steady-state speed.
         engine.transcribe_file(items[0][0])
         for path, ref, label in items:
@@ -153,7 +153,7 @@ def main() -> int:
                 "seg_len_s": _seg_stats(res.segments),
             }
             if engine.device == "cuda":
-                row["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+                row["peak_vram_gb"] = round(torch.cuda.max_memory_allocated(engine.torch_device) / 1e9, 2)
             if ref:
                 row.update({f"wer_{k}" if k != "wer" else "wer": v for k, v in wer(normalize(ref), normalize(hyp)).items()})
                 row["wer"] = round(row["wer"] * 100, 2)

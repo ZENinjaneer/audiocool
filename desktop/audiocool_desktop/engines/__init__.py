@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .base import Cancelled, Engine, Result, is_gpu_failure  # noqa: F401  (re-exported)
+from .. import gpus
+from .base import Cancelled, Engine, Result, _never, is_gpu_failure  # noqa: F401  (re-exported)
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +36,9 @@ class ModelSpec:
     #: True for a model that tells speakers apart by their voices. Besides transcribing with it,
     #: its speaker turns can be had by themselves, for another model's transcript.
     speakers: bool = False
+    #: About the most it takes of a GPU's memory, in MiB: it goes on the GPU with the most free
+    #: memory that has this much free (gpus.py).
+    gpu_mib: int = 0
 
 
 def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> ModelSpec:
@@ -46,10 +50,11 @@ def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> Mo
         name=pandemonium.MODEL_NAME,
         description=pandemonium.DESCRIPTION,
         device="cuda",
-        factory=lambda dev: pandemonium.PandemoniumEngine(python, worker or pandemonium.WORKER),
+        factory=lambda dev: pandemonium.PandemoniumEngine(python, worker or pandemonium.WORKER, device=dev),
         limitations=pandemonium.LIMITATIONS,
         gpu_only=True,
         speakers=True,
+        gpu_mib=pandemonium.GPU_MIB,
     )
 
 
@@ -77,6 +82,9 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
             factory=lambda dev: Qwen3Engine("qwen3-asr-1.7b", "Qwen3-ASR 1.7B", dev, language=language,
                                             context=glossary() if glossary else None),
             repos=("Qwen/Qwen3-ASR-1.7B-hf", "Qwen/Qwen3-ForcedAligner-0.6B-hf"),
+            # 11.5 GB at its peak with its aligner, in batches of 24 × 30 s (README.md, "Measured speed
+            # and accuracy"), and what CUDA takes for itself.
+            gpu_mib=12 * 1024,
         ),
         ModelSpec(
             id="parakeet-tdt-0.6b-v3",
@@ -85,6 +93,7 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
             device="cuda",
             factory=lambda dev: ParakeetEngine("parakeet-tdt-0.6b-v3", "Parakeet TDT 0.6B v3", dev, repo=parakeet),
             repos=(parakeet,),
+            gpu_mib=7 * 1024,  # 6.1 GB at its peak (the same), and what CUDA takes for itself
         ),
         ModelSpec(
             id="parakeet-tdt-0.6b-v3-cpu",
@@ -98,10 +107,15 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
 
 
 class Registry:
-    def __init__(self, specs: list[ModelSpec], default_id: str | None = None, cuda: bool | None = None):
+    def __init__(self, specs: list[ModelSpec], default_id: str | None = None, cuda: bool | None = None,
+                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None):
+        """``cuda`` (whether PyTorch has a GPU) and ``nvidia_smi`` (what each GPU has free:
+        ``gpus.query``) stand in for the hardware in tests. Given ``cuda`` and not ``nvidia_smi``,
+        no GPU is chosen: a model that runs on the GPU is made for "cuda"."""
         self.specs = {s.id: s for s in specs}
         self.order = [s.id for s in specs]
         self._cuda = cuda
+        self._nvidia_smi = nvidia_smi or (gpus.query if cuda is None else lambda: None)
         self._gpu_name: str | None = None
         self.preferred_default = default_id
         self._engine: Engine | None = None
@@ -182,25 +196,57 @@ class Registry:
 
     # -- engines ----------------------------------------------------------------------------
 
-    def engine(self, model_id: str, device: str | None = None) -> Engine:
-        """A loaded engine for the model. Only one stays loaded, to keep GPU memory free."""
+    def engine(self, model_id: str, device: str | None = None, starting: bool = False,
+               cancelled: Callable[[], bool] = _never) -> Engine:
+        """A loaded engine for the model. Only one stays loaded, to keep GPU memory free.
+
+        A model that runs on the GPU is loaded on the GPU chosen for it as it loads (``_place``):
+        Pandemonium, which loads nothing here, each time it is asked for. ``starting`` says that a
+        job or a recording is about to use it: a model still loaded from before then goes to
+        another GPU if its own no longer has room for it (``_move``). ``device`` "cpu" has it run
+        on the CPU, whatever its model says; ``cancelled`` ends a wait for a GPU with room."""
         with self._lock:
             spec = self.specs[model_id]
             dev = device or self.device_for(spec)
             current = self._engine
-            if current is not None and (current.id != model_id or current.device != dev):
-                log.info("Unloading %s (%s)", current.name, current.device)
+            same = current is not None and current.id == model_id and current.device == dev and (dev != "cuda" or current.loaded)
+            moving = self._move(current, spec) if same and starting and dev == "cuda" else None
+            if current is not None and (not same or moving):
+                log.info("Unloading %s (%s)", current.name, current.torch_device)
                 current.unload()
                 self._engine = None
             if self._engine is None:
-                self._engine = spec.factory(dev)
+                self._engine = spec.factory(moving or (self._place(spec, cancelled) if dev == "cuda" else dev))
             if not self._engine.loaded:
-                log.info("Loading %s on %s", spec.name, dev)
+                log.info("Loading %s on %s", spec.name, self._engine.torch_device)
                 t = time.monotonic()
                 self._engine.load()
                 log.info("Loaded %s in %.1f s", spec.name, time.monotonic() - t)
             self._last_used = time.monotonic()
             return self._engine
+
+    def _place(self, spec: ModelSpec, cancelled: Callable[[], bool]) -> str:
+        """The device for a model that is to be loaded on a GPU: "cuda:N" for the GPU with the most
+        free memory that has room for it (``gpus.choose``), or "cuda" where nothing says which
+        GPUs there are."""
+        gpu = gpus.choose(self._nvidia_smi, spec.gpu_mib, cancelled=cancelled)
+        if gpu is None:
+            return "cuda"
+        log.info("%s goes on GPU %d, which has %.1f of its %.1f GB free", spec.name, gpu.index, gpu.free_mib / 1024, gpu.total_mib / 1024)
+        return f"cuda:{gpu.cuda}"
+
+    def _move(self, engine: Engine, spec: ModelSpec) -> str | None:
+        """Where a model that is still loaded on a GPU goes before it is used again: nowhere (None)
+        while its GPU still has room for it, counting what it holds there, or no other GPU has;
+        else "cuda:N", the GPU with the most free memory that has."""
+        if engine.gpu is None:
+            return None
+        gpu = gpus.best(self._nvidia_smi() or [], spec.gpu_mib, here=engine.gpu, own=True)
+        if gpu is None or gpu.cuda == engine.gpu:
+            return None
+        log.info("%s goes to GPU %d, which has %.1f GB free: the one it was on no longer has room for it",
+                 spec.name, gpu.index, gpu.free_mib / 1024)
+        return f"cuda:{gpu.cuda}"
 
     def is_loaded(self, model_id: str) -> bool:
         e = self._engine

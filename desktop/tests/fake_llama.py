@@ -9,6 +9,8 @@ one reply, taken in order, ``{"content": <text, or a value sent as JSON>, "finis
 
 It says how fast it "writes", as llama.cpp's server does with every reply: a hundred tokens a
 second, or half a token started as ``fake_llama.py PORT slow`` (a model that isn't all on the GPU).
+Started as ``fake_llama.py PORT loading`` it never finishes loading the model, and as
+``fake_llama.py PORT stall`` it takes a minute over every reply.
 """
 
 import json
@@ -18,10 +20,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PORT = int(sys.argv[1])
-if len(sys.argv) > 2 and sys.argv[2] == "die":
+MODE = sys.argv[2] if len(sys.argv) > 2 else "ok"
+if MODE == "die":
     print("error: out of memory loading the model", flush=True)
     sys.exit(1)
-SPEED = 0.5 if len(sys.argv) > 2 and sys.argv[2] == "slow" else 100.0
+SPEED = 0.5 if MODE == "slow" else 100.0
 STARTED = time.monotonic()
 LOG = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 
@@ -40,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            loading = time.monotonic() - STARTED < 0.3
+            loading = MODE == "loading" or time.monotonic() - STARTED < 0.3
             self.send(503 if loading else 200, {"status": "loading model" if loading else "ok"})
         else:
             self.send(404, {})
@@ -53,6 +56,8 @@ class Handler(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a") as f:
                 f.write(json.dumps({**body, "authorization": self.headers.get("Authorization")}) + "\n")
+        if MODE == "stall":
+            time.sleep(60)
         prompt = body["messages"][0]["content"]
         content, finish = f"Reply to: {prompt[:30]}", "stop"
         script = LOG.with_name("replies.jsonl") if LOG else None

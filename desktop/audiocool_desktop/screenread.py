@@ -301,9 +301,8 @@ def pinned_files(model: tuple[str, str, dict]) -> Path:
 
 class _FewThreads:
     """Runs what is inside on a few of the processor's cores. PyTorch takes a thread for every
-    core, which for models this small costs more than it gains: on a 56-core machine with other
-    work on it, reading one label took eight seconds that way and a tenth of one with four.
-    (The setting is the whole process's, so it is put back afterwards.)"""
+    core, which for models this small costs more than it gains, the more so on a machine busy
+    with other work. (The setting is the whole process's, so it is put back afterwards.)"""
 
     def __init__(self, threads: int = 4) -> None:
         self.threads = threads

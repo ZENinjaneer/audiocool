@@ -16,9 +16,12 @@ generated WAV in which "you" speak for a while. Then the page is used as a perso
    you, then somebody else, with a pause in between. The recording is looked at: who is on
    which channel and when, the picture kept and what was read off it, each mark at its moment
    on the recording's clock, and who is who: your voice, told by the microphone, named "You" on
-   the session page, and by your name once one is set in Settings;
+   the session page, and by your name once one is set in Settings; and what is heard of it on the
+   session page: both channels, the meeting or the microphone alone, or as recorded;
 4. the tab that is shared is closed in the middle of a recording;
-5. the server is killed and started again in the middle of a recording.
+5. the server is killed and started again in the middle of a recording;
+6. the meeting's sound alone: the microphone isn't asked for, and the recording is one channel;
+7. the microphone alone, with the picture: the share's sound isn't asked for or recorded.
 
 What it can't do: play sound. Chrome runs muted here, so that nothing comes out of this
 computer's loudspeakers, and a muted Chrome hands a page that shares a tab silence in place of
@@ -91,6 +94,24 @@ WRAP = """(() => {
     }
     return media;
   };
+})();"""
+
+#: Put into the page too: keeps the audio graph the session page plays a two-channel recording
+#: through (``__hearing``), and measures how loud the sound on each channel's way is, as it plays
+#: (``__hearing.levels(ms)``: the first channel's, the second's).
+HEAR = """(() => {
+  const seen = window.__hearing = { ctx: null, gains: [], delays: [] };
+  const P = AudioContext.prototype, source = P.createMediaElementSource, gain = P.createGain, delay = P.createDelay;
+  P.createMediaElementSource = function (element) { seen.ctx = this; return source.call(this, element); };
+  P.createGain = function (...a) { const n = gain.apply(this, a); if (this === seen.ctx) seen.gains.push(n); return n; };
+  P.createDelay = function (...a) { const n = delay.apply(this, a); if (this === seen.ctx) seen.delays.push(n); return n; };
+  seen.levels = (ms) => new Promise((done) => {
+    const taps = seen.delays.map((d) => { const a = seen.ctx.createAnalyser(); a.fftSize = 2048; d.connect(a); return a; });
+    const sums = taps.map(() => 0), buf = new Float32Array(2048);
+    let n = 0;
+    const every = setInterval(() => { taps.forEach((a, i) => { a.getFloatTimeDomainData(buf); sums[i] += buf.reduce((t, v) => t + v * v, 0) / buf.length; }); n += 1; }, 40);
+    setTimeout(() => { clearInterval(every); taps.forEach((a, i) => seen.delays[i].disconnect(a)); done(sums.map((t) => Math.sqrt(t / Math.max(n, 1)))); }, ms);
+  });
 })();"""
 
 MEETING_PAGE = f"""<!doctype html><html><head><meta charset="utf-8"><title>{TITLE}</title>
@@ -219,6 +240,7 @@ def main() -> int:
     chrome.allow_microphone(origin)
     tab = chrome.first
     tab.call("Page.addScriptToEvaluateOnNewDocument", source=WRAP)
+    tab.call("Page.addScriptToEvaluateOnNewDocument", source=HEAR)
     failures: list[str] = []
     meeting: dict = {}
 
@@ -472,6 +494,38 @@ def main() -> int:
         print(f"       the transcript's speakers, turn by turn: {tab.js(heads)}")
         check(True, "the transcript on the page names your voice You")
         shot("4-session")
+        # What is heard of it: both channels together, one of them in both ears, or as recorded.
+        tab.wait("!!document.querySelector('#hear')", what="the choice of what to hear")
+        offered = tab.js("[...document.querySelectorAll('#hear option')].map((o) => [o.value, o.textContent])")
+        lag = next(r for r in detail["summary"]["recordings"] if r["id"] == rid)["channelLag"]
+        check(offered == [["both", "Both, in step"], ["meeting", "The meeting"], ["mic", "The microphone"], ["recorded", "As recorded"]]
+              and tab.js("document.querySelector('#hear').value") == "both" and lag == {"ms": None},
+              f"the player offers both channels, each alone, or as recorded; both to begin with, nothing to put in step ({lag})")
+
+        def hear(choice: str, at: float) -> list[float]:
+            """Chooses what to hear, plays a second from ``at`` s, and says how loud each channel's way was."""
+            tab.js(f"(() => {{ const s = document.querySelector('#hear'); s.value = {choice!r}; s.dispatchEvent(new Event('change')); }})()")
+            tab.js(f"document.querySelector('#audio').currentTime = {at}")
+            if tab.js("document.querySelector('#audio').paused"):
+                tab.click("#play")
+            tab.wait("!document.querySelector('#audio').paused && window.__hearing.ctx && window.__hearing.ctx.state === 'running'", what="the recording playing")
+            return [round(v, 4) for v in tab.js("window.__hearing.levels(900)")]
+
+        ada_mid, you_mid = (ada_from + ada_to) / 2 - 0.5, (you_from + you_to) / 2 - 0.5
+        meeting_only, mic_only = hear("meeting", ada_mid), hear("mic", you_mid)
+        both = hear("both", ada_mid)
+        gains = tab.js("window.__hearing.gains.map((g) => Math.round(g.gain.value * 100) / 100)")
+        recorded_way = hear("recorded", ada_mid)
+        tab.click("#play")
+        print(f"       each channel's way (microphone, meeting): the meeting {meeting_only}, the microphone {mic_only}, both {both} at {gains}, as recorded {recorded_way}")
+        check(meeting_only[1] > 0.05 and meeting_only[0] < 0.002 and mic_only[0] > 0.05 and mic_only[1] < 0.002,
+              "the meeting alone is the meeting's channel while Ada speaks, the microphone alone yours while you do")
+        check(both[1] > 0.03 and gains == [0.7, 0.7] and max(recorded_way) < 0.002,
+              "both are heard together, and as recorded the two go by the browser's own way, one in each ear")
+        tab.js("location.reload()")
+        tab.wait("!!document.querySelector('#hear')", what="the session page again")
+        check(tab.js("document.querySelector('#hear').value") == "recorded", "the choice is kept for the next recording played")
+        tab.js("(() => { const s = document.querySelector('#hear'); s.value = 'both'; s.dispatchEvent(new Event('change')); })()")
         # A name set in Settings is used from then on, here too.
         ui_put("/settings", {"yourName": "Sam Osei"})
         tab.js("location.reload()")
@@ -543,6 +597,86 @@ def main() -> int:
         changes = sum(1 for a, b in zip(marks, marks[1:]) if a != b)
         print(f"       who is marked, frame by frame: {' '.join(marks)}")
         check(changes >= 8, f"the picture shows what happened while the server was away ({changes} changes of who is marked, of 9)")
+        check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
+
+        print("6. The meeting's sound alone")
+        tab.js("location.hash = '#/'")
+        tab.wait("!!document.querySelector('#rec-main') && !document.querySelector('#rec-main').disabled", what="the Record page again")
+        switches = "[...document.querySelectorAll('.rec-source input')].map((i) => [i.id, i.checked, i.disabled])"
+        check(tab.js(switches) == [["rec-src-mic", True, False], ["rec-src-meeting", True, False]],
+              f"a meeting has a switch for your microphone and one for the meeting's sound, both on to begin with ({tab.js(switches)})")
+        tab.click("#rec-src-mic")
+        tab.wait("!document.querySelector('#rec-src-mic').checked", what="the microphone switched off")
+        check(tab.js(switches) == [["rec-src-mic", False, False], ["rec-src-meeting", True, True]], "the meeting's sound, left on alone, can't be switched off")
+        check(tab.js(f"{shown}('.rec-alone')") and not tab.js("!!document.querySelector('#rec-phones')") and not tab.js("!!document.querySelector('.rec-you')"),
+              "the page says your microphone isn't opened, and asks nothing about headphones")
+        check(tab.js("[...document.querySelectorAll('#rec-meters .meter-name')].map((e) => e.textContent).join()") == "Meeting", "one level, the meeting's")
+        # The page's own asking for a microphone, counted from here on.
+        tab.js("(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__mics = 0;"
+               " navigator.mediaDevices.getUserMedia = (wanted) => { window.__mics += 1; return real(wanted); }; })()")
+        record_button()
+        started = wait_recording("a recording of the meeting alone")
+        say(ADA)
+        time.sleep(3.0)
+        say(None)
+        time.sleep(1.0)
+        granted = tab.text("#rec-granted")
+        check("the meeting's sound alone" in granted and "and the microphone" not in granted, f"the page says the recording is the meeting's sound alone ({granted[:120]!r}...)")
+        check(tab.js("[...document.querySelectorAll('#rec-meters .meter-name')].map((e) => e.textContent).join()") == "Meeting", "and shows its one level while it records")
+        recorded = time.monotonic() - started
+        sid = stop_and_open()
+        app = running["app"]
+        app.jobs.wait_idle(60)
+        entry = app.library.get(sid)
+        rec = entry.session["recordings"][0]
+        about = entry.sidecar["streams"][rec["id"]]
+        samples, rate = audio_of(entry, rec)
+        level, hz = heard(samples, rate, 0, 0.5, 2.5)
+        print(f"       {samples.shape[0]} channel(s), {samples.shape[1] / rate:.1f} s of {recorded:.1f} s; Ada {hz:.0f} Hz at {level:.3f}; from {about['source']!r}")
+        check(tab.js("window.__mics") == 0, "the microphone was never asked for")
+        check(samples.shape[0] == 1 and "channelRoles" not in about and entry.channel_roles(rec["id"]) is None and "without the microphone" in about["source"],
+              "the recording is one channel, said to be the meeting without the microphone")
+        check(level > 0.05 and abs(hz - ADA_HZ) < 8, "and it is the meeting's sound: Ada, while she spoke")
+        kept = entry.screen_info(rec["id"])
+        check(kept is not None and kept["frames"] >= 6, f"with its picture ({kept and kept['frames']} frames)")
+        tab.wait("!!document.querySelector('#player .play-btn')", what="the session page's player")
+        check(not tab.js("!!document.querySelector('#hear')"), "its player has no channels to choose between")
+        check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
+
+        print("7. The microphone alone, with the picture")
+        tab.js("location.hash = '#/'")
+        tab.wait("!!document.querySelector('#rec-main') && !document.querySelector('#rec-main').disabled", what="the Record page again")
+        tab.click("#rec-src-mic")
+        tab.wait("document.querySelector('#rec-src-mic').checked", what="the microphone switched on again")
+        tab.click("#rec-src-meeting")
+        tab.wait("!document.querySelector('#rec-src-meeting').checked", what="the meeting's sound switched off")
+        check(tab.js(switches) == [["rec-src-mic", True, True], ["rec-src-meeting", False, False]], "the microphone, left on alone, can't be switched off")
+        check(tab.js(f"{shown}('.rec-mic-only')") and not tab.js("!!document.querySelector('#rec-phones')"), "the page says the meeting's sound isn't recorded, and asks nothing about headphones")
+        check(tab.js("[...document.querySelectorAll('#rec-meters .meter-name')].map((e) => e.textContent).join()") == "L,R", "its levels are the microphone's two channels")
+        tab.js("window.__mics = 0")
+        record_button()
+        started = wait_recording("a recording of the microphone alone")
+        say(ADA)
+        time.sleep(3.0)
+        say(None)
+        time.sleep(1.0)
+        granted = tab.text("#rec-granted")
+        check("its sound not recorded" in granted and "The recording is the microphone alone." in granted, f"the page says the share's sound isn't recorded ({granted[:120]!r}...)")
+        check(tab.js("window.__meeting.asked[window.__meeting.asked.length - 1].audio") is False, "the browser was asked for the picture without sound")
+        sid = stop_and_open()
+        app = running["app"]
+        app.jobs.wait_idle(60)
+        entry = app.library.get(sid)
+        rec = entry.session["recordings"][0]
+        about = entry.sidecar["streams"][rec["id"]]
+        samples, rate = audio_of(entry, rec)
+        ada = max(heard(samples, rate, ch, 0.5, 2.5)[0] for ch in range(samples.shape[0]))
+        print(f"       {samples.shape[0]} channel(s); while Ada spoke {ada:.4f}; from {about['source']!r}")
+        check(tab.js("window.__mics") == 1 and samples.shape[0] == 2 and "channelRoles" not in about and "its sound not recorded" in about["source"],
+              "the recording is the microphone's two channels, said to be without the meeting's sound")
+        check(ada < 0.01, "and nothing of the meeting is in it")
+        kept = entry.screen_info(rec["id"])
+        check(kept is not None and kept["frames"] >= 6, f"with its picture ({kept and kept['frames']} frames)")
         check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
     finally:
         chrome.close()

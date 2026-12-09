@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -564,7 +565,7 @@ def test_a_recap_is_refused_at_once_and_says_why_when_the_model_is_not_all_on_th
     jobs = env.app.jobs.for_session(SID)
     assert [(job["kind"], job["status"]) for job in jobs] == [("transcribe", "done"), ("recap", "error")]
     assert jobs[1]["error"] == ("Gemma 4 26B is writing 0.5 tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred. "
-                                "The GPU has 9.7 GB free and the model needs 14.8 GB: free the GPU, or start AudioCool on one that is free, and ask again.")
+                                "It needs 14.8 GB of a GPU's memory, and no GPU has that free (the most is 9.7 GB): ask again when one has.")
     # Nothing was asked of it, it is stopped again (what it took of the GPU is free), and the page is told why.
     made = recap_of(env)
     assert requests(env.tmp) == [] and not env.app.summaries.status()["running"] and (made["error"], made["text"], made["job"]) == (jobs[1]["error"], None, None)
@@ -574,6 +575,24 @@ def test_a_recap_is_refused_at_once_and_says_why_when_the_model_is_not_all_on_th
     assert env.ui("POST", f"/sessions/{SID}/recap").status_code == 200
     env.wait_jobs()
     assert recap_of(env)["text"] == OUTLINE["summary"] and recap_of(env)["error"] is None and env.ui("GET", "/summaries").json()["tokensPerSecond"] == 100.0
+
+
+def test_a_recap_cancelled_while_the_model_writes_ends_there_and_then(office):
+    env = office
+    env.app.summaries._launcher = fake_launcher(env.tmp, "stall")  # it takes a minute over each reply
+    script(env, OUTLINE, DETAIL)
+    assert env.client.post(f"/api/v1/sessions/{SID}/transcribe", headers=env.auth, json={}).status_code == 202
+    assert wait_for(lambda: requests(env.tmp), timeout=20)  # the recap's first reply is being written
+    (job,) = [j for j in env.app.jobs.for_session(SID) if j["kind"] == RECAP]
+    assert job["status"] == "running"
+    began = time.monotonic()
+    assert env.ui("DELETE", f"/jobs/{job['id']}").status_code == 200
+    env.wait_jobs(timeout=15)
+    # Cancelled from the page, it ends at once and not once the model is done; the model is stopped.
+    assert time.monotonic() - began < 8
+    (job,) = [j for j in env.app.jobs.for_session(SID) if j["kind"] == RECAP]
+    assert (job["status"], job["error"]) == ("error", "Cancelled")
+    assert not env.app.summaries.status()["running"] and recap_of(env)["text"] is None
 
 
 def test_the_job_says_what_it_is_doing_from_the_start(office):
@@ -760,6 +779,15 @@ def test_a_mark_is_a_time_and_goes_with_its_item():
     assert [a.get("done") for a in recap.carried(new, both)["actions"]] == [11, 22] and "done" not in new["actions"][0]
     gone = {**base, "actions": [{"id": "c3", "task": "Order the cake", "rec": "r1", "ms": 300_000, "quote": "I will order the cake", "status": "checked"}]}
     assert "done" not in recap.carried(gone, both)["actions"][0] and recap.carried(new, base) is new
+    # Items that quote the same words are numbered in their order: one found earlier in the new
+    # recap takes the id another had, and not its mark.
+    said = "I will see to it"
+    one_of_two = {**base, "actions": [{"id": "d1", "task": "Send the budget", "rec": "r1", "ms": 200_000, "quote": said, "status": "checked"},
+                                      {"id": "d2", "task": "Book the room", "rec": "r1", "ms": 400_000, "quote": said, "status": "checked"}]}
+    three = {**base, "actions": [{"id": "d1", "task": "Order the cake", "rec": "r1", "ms": 50_000, "quote": said, "status": "checked"},
+                                 {"id": "d2", "task": "Send the budget", "rec": "r1", "ms": 200_000, "quote": said, "status": "checked"},
+                                 {"id": "d3", "task": "Book the room", "rec": "r1", "ms": 400_000, "quote": said, "status": "checked"}]}
+    assert [a.get("done") for a in recap.carried(three, recap.marked(one_of_two, "d1", 33))["actions"]] == [None, 33, None]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -797,10 +825,10 @@ def test_a_model_that_writes_far_too_slowly_is_stopped_and_not_waited_for(tmp_pa
         with pytest.raises(sm.TooSlow) as refused:
             s.reply_json("What is it called?", 50, {"type": "object"})
         assert str(refused.value) == ("Gemma 4 26B is writing 0.5 tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred. "
-                                      "The GPU has 9.7 GB free and the model needs 14.8 GB: free the GPU, or start AudioCool on one that is free, and ask again.")
+                                      "It needs 14.8 GB of a GPU's memory, and no GPU has that free (the most is 9.7 GB): ask again when one has.")
         assert not s.status()["running"] and len(requests(tmp_path)) == 1
         # So is starting it for one. Where the GPU has the room, or nothing says how much it has, that isn't blamed.
-        for free, said in ((9_900, "The GPU has 9.7 GB free"), (20_000, "It doesn't seem to be running on the GPU."), (None, "It doesn't seem to be running on the GPU.")):
+        for free, said in ((9_900, "no GPU has that free \\(the most is 9.7 GB\\)"), (20_000, "It doesn't seem to be running on the GPU."), (None, "It doesn't seem to be running on the GPU.")):
             monkeypatch.setattr(sm, "gpu_free_mib", lambda free=free: free)
             with pytest.raises(sm.TooSlow, match=said):
                 s.start(fast=True)
@@ -818,15 +846,16 @@ def test_a_model_that_writes_far_too_slowly_is_stopped_and_not_waited_for(tmp_pa
 
 
 def test_the_gpus_free_memory_is_asked_of_nvidia_smi(tmp_path, monkeypatch):
-    # In place of nvidia-smi: a script that answers for two GPUs and writes down what it was asked.
+    # In place of nvidia-smi: a script that answers for four GPUs, of which this process may use two.
     tool = tmp_path / "bin" / "nvidia-smi"
     tool.parent.mkdir()
-    tool.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/asked"\necho 9888\necho 24100\n')
+    tool.write_text('#!/bin/sh\ncase "$1" in --query-gpu=*)\n'
+                    'echo "0, GPU-a0, 9888, 24564"; echo "1, GPU-a1, 24100, 24564"; echo "2, GPU-a2, 23000, 24564"; echo "3, GPU-a3, 12000, 24564";;\nesac\n')
     tool.chmod(0o755)
     monkeypatch.setenv("PATH", str(tool.parent))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,3")
-    assert sm.gpu_free_mib() == 9888 + 24100
-    assert (tmp_path / "asked").read_text().split() == ["--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", "0,3"]
+    # The model goes on one GPU: what counts is the most that one of them has free.
+    assert sm.gpu_free_mib() == 12000
     # Where it isn't there, or doesn't answer with numbers, nothing is known.
     tool.write_text("#!/bin/sh\necho No devices were found\nexit 6\n")
     assert sm.gpu_free_mib() is None

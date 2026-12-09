@@ -166,9 +166,9 @@ class Qwen3Engine(Engine):
         quiet_transformers()
         self.dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
         self.processor = AutoProcessor.from_pretrained(self.repo)
-        model = Qwen3ASRForConditionalGeneration.from_pretrained(self.repo, dtype=self.dtype).to(self.device).eval()
+        model = Qwen3ASRForConditionalGeneration.from_pretrained(self.repo, dtype=self.dtype).to(self.torch_device).eval()
         self.aligner_processor = AutoProcessor.from_pretrained(self.aligner_repo)
-        self.aligner = AutoModelForTokenClassification.from_pretrained(self.aligner_repo, dtype=self.dtype).to(self.device).eval()
+        self.aligner = AutoModelForTokenClassification.from_pretrained(self.aligner_repo, dtype=self.dtype).to(self.torch_device).eval()
         self.model = model
 
     def unload(self) -> None:
@@ -200,7 +200,7 @@ class Qwen3Engine(Engine):
         langs = [self.language] * len(audios) if self.language else None
         prompts = [context] * len(audios) if context else None
         inputs = self.processor.apply_transcription_request(audio=audios, language=langs, prompt=prompts)
-        inputs = inputs.to(self.device, self.dtype)
+        inputs = inputs.to(self.torch_device, self.dtype)
         longest = max(len(a) for a in audios) / SR
         max_new = int(longest * 12) + 48  # fast speech is ~4 words/s, ~1.3 tokens per word
         with torch.inference_mode():
@@ -214,7 +214,7 @@ class Qwen3Engine(Engine):
         inputs, word_lists = self.aligner_processor.prepare_forced_aligner_inputs(
             audio=audios, transcript=texts, language=self.language or "English"
         )
-        inputs = inputs.to(self.device, self.dtype)
+        inputs = inputs.to(self.torch_device, self.dtype)
         with torch.inference_mode():
             logits = self.aligner(**inputs).logits
         return self.aligner_processor.decode_forced_alignment(

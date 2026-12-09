@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
+
+import numpy as np
 
 from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, recap, screen, screenread, turns
 from . import sessionfmt as fmt
@@ -25,6 +30,20 @@ UNLOAD_AFTER_S = 600
 #: The levels of this many recordings' two channels are kept in memory (channels.py): a
 #: recording's speakers are made and measured several times as its jobs come in one by one.
 LEVELS_KEPT = 4
+#: The copies of a recording's track made for the models (``file_for_models``) are named so, in
+#: the system's temporary folder; one older than ``STALE_TRACK_S`` is left from an app that was
+#: stopped mid-job, and goes when the app starts.
+TRACK_PREFIX, STALE_TRACK_S = "audiocool-heard-", 24 * 3600
+
+
+def _clear_stale_tracks() -> None:
+    folder = Path(tempfile.gettempdir())
+    for path in folder.glob(f"{TRACK_PREFIX}*.wav"):
+        try:
+            if time.time() - path.stat().st_mtime > STALE_TRACK_S:
+                path.unlink()
+        except OSError:
+            pass
 
 
 class App:
@@ -42,6 +61,7 @@ class App:
         self.embedder = embedder or people.SherpaEmbedder()
         self._levels: dict = {}  # (audio file, size, time) -> its channels' levels
         self._levels_lock = threading.Lock()
+        _clear_stale_tracks()
         # The voice library is with the settings, not among the sessions (people.py says why).
         self.people = people.People(config.home / people.FILE)
         # Gemma 4 26B for the phone's summaries, once it's downloaded (see summaries.py).
@@ -176,7 +196,17 @@ class App:
             return []
         return [self.jobs.submit(session_id, rec["id"], model, kind=SPEAKERS) for rec in entry.session.get("recordings", [])
                 if (rec_id is None or rec["id"] == rec_id) and self.cannot_tell_voices(entry, rec) is None
-                and (again or entry.audio_turns(rec["id"]) is None)]
+                and (again or entry.audio_turns(rec["id"]) is None or self._heard_apart(entry, rec["id"]))]
+
+    @staticmethod
+    def _heard_apart(entry, rec_id: str) -> bool:
+        """Whether a recording's speaker turns were found in other sound than its transcript was
+        made of: a two-channel recording transcribed again from another choice of it. The turns
+        still serve, as every such sound keeps the meeting channel's time, and are to be found
+        again in the transcript's sound where that is done by itself. A transcript made before
+        there was a choice (no ``heard``) takes whatever turns there are."""
+        found, made = entry.audio_turns(rec_id) or {}, entry.desktop_transcript(rec_id) or {}
+        return made.get("heard") is not None and found.get("heard") != made.get("heard")
 
     def cannot_tell_voices(self, entry, rec: dict) -> str | None:
         """Why the model that tells voices apart can't be run on a recording for its speaker
@@ -233,7 +263,8 @@ class App:
         if spec is None or not spec.speakers:
             raise RuntimeError(f"{job['model']} is not a model that tells speakers apart")
         self.summaries.release()  # as for a transcription: the GPU is needed
-        result = self.registry.engine(spec.id).transcribe_file(path, progress, cancelled)
+        with self.file_for_models(entry, rec) as (given, made_of):
+            result = self.registry.engine(spec.id, starting=True, cancelled=cancelled).transcribe_file(given, progress, cancelled)
         self.registry.touch()
         if result.line_voices is None or not result.segments:
             self.library.set_audio_turns(entry.id, rec["id"], None)
@@ -241,7 +272,9 @@ class App:
         heard = turns.from_lines(result.segments, result.line_voices)
         self.library.set_audio_turns(entry.id, rec["id"], {
             "model": spec.id, "modelName": spec.name, "at": fmt.now_ms(), "audioDurationMs": result.duration_ms,
-            "voices": len(set(result.line_voices)), "turns": heard})
+            "voices": len(set(result.line_voices)), "turns": heard,
+            # What of a two-channel recording the turns were found in (track_for_models), where it was made for them.
+            **({"heard": made_of} if made_of else {})})
         said = self.apply_speakers(entry.id, rec["id"])
         self.queue_voices(entry.id, rec["id"])
         return {"device": result.device, "info": f"{len(set(result.line_voices))} voices heard. {said}".strip()}
@@ -266,7 +299,8 @@ class App:
         if entry.screen_read(rec_id) is None and self._has_picture(entry, rec_id):
             jobs.append(self.jobs.submit(session_id, rec_id, SCREEN, kind=SCREEN))
         owned = entry.desktop_transcript(rec_id)
-        if self.config.auto_tell_voices and (not fmt.speaker_turns(rec) or (owned or {}).get("speakersFrom") == naming.SCREEN):
+        if self.config.auto_tell_voices and (not fmt.speaker_turns(rec) or (owned or {}).get("speakersFrom") == naming.SCREEN
+                                             or self._heard_apart(entry, rec_id)):
             jobs += self.queue_speakers(session_id, rec_id)
         if voices:
             jobs += self.queue_voices(session_id, rec_id)
@@ -307,12 +341,15 @@ class App:
         named = sum(1 for tile in found["tiles"] if tile["name"])
         return {"device": "cpu", "info": f"{len(found['tiles'])} tiles on the screen, {named} with a name read. {said}".strip()}
 
-    def _made_speakers(self, entry, rec_id: str, segments: list[dict]) -> tuple[list[dict], list[int | None], str] | None:
+    def _made_speakers(self, entry, rec_id: str, segments: list[dict], made_of: str | None = None) -> tuple[list[dict], list[int | None], str] | None:
         """A transcript's lines cut by speaker, who spoke each (numbered in the order first
         heard; None for a line nobody was heard saying, which is not a speaker) and what told
         them apart, for a transcript by a model that doesn't: the model that tells voices
         apart, if it has been run on the recording for its turns, or else the marks on the
-        recording's screen, if that was read and showed any."""
+        recording's screen, if that was read and showed any. ``made_of`` is what of a two-channel
+        recording the transcript was made of (track_for_models): the screen's speakers are then
+        made with the microphone in step. Turns found in other sound are used all the same (they
+        keep the meeting channel's time), and found again in the transcript's (``_heard_apart``)."""
         heard, read = entry.audio_turns(rec_id), entry.screen_read(rec_id)
         made, source = None, None
         if heard is not None and segments:
@@ -320,7 +357,7 @@ class App:
         if made is None and read is not None and segments:
             # In a meeting recorded with the microphone beside it, what is on the microphone
             # alone is the person recording's, whoever's tile is marked: a speaker of its own.
-            found = self.moments_of(entry, entry.recording(rec_id))
+            found = self.moments_of(entry, entry.recording(rec_id), in_step=made_of is not None)
             made, source = screenread.speakers(read["tiles"], segments, found.mine if found else None), naming.SCREEN
         if made is None:
             return None
@@ -328,12 +365,14 @@ class App:
         numbers: dict[int, int] = {}
         return lines, [None if voice < 0 else numbers.setdefault(voice, len(numbers)) for voice in who], source
 
-    def moments_of(self, entry, rec: dict | None) -> channels.Moments | None:
+    def channels_of(self, entry, rec: dict | None) -> tuple[list[str], np.ndarray, int | None] | None:
         """For a meeting recorded with the microphone of the person recording beside the
-        meeting's sound (its channels say so): which moments something is heard, and which are
-        the microphone's alone (channels.py). None for any other recording, one that is still
-        being made, and one whose audio isn't here or can't be read. The levels of the last few
-        recordings are kept, so that a recording is decoded once for all of its jobs."""
+        meeting's sound (its channels say so): what the two channels are, their levels, and how
+        much later the meeting's sound is on its own channel than on the microphone, where the
+        microphone has it too (channels.py). None for any other recording, one that is still
+        being made, and one whose audio isn't here, hasn't two channels or can't be read. The
+        levels of the last few recordings are kept, so that a recording is decoded once for all
+        of its jobs; the lag is measured once and kept with the recording's stream."""
         roles = entry.channel_roles(rec["id"]) if rec is not None else None
         path = entry.audio_file(rec) if roles is not None else None
         if path is None or (entry.stream_info(rec["id"]) or {}).get("state") == "live":
@@ -349,10 +388,81 @@ class App:
                     self._levels[key] = db
                     while len(self._levels) > LEVELS_KEPT:
                         del self._levels[next(iter(self._levels))]
+            if db.shape[0] != 2:
+                return None
+            kept = entry.channel_lag(rec["id"])
+            if kept is None:
+                kept = {"ms": channels.lag_ms(path, roles, db)}
+                self.library.update_stream(entry.id, rec["id"], lag={**kept, "bytes": stat.st_size})
         except Exception as e:  # noqa: BLE001 - the voices are named by the other sources all the same
             log.warning("The channels of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
             return None
-        return channels.moments(db, roles) if db.shape[0] == 2 else None
+        return roles, db, kept["ms"]
+
+    def moments_of(self, entry, rec: dict | None, in_step: bool | None = None) -> channels.Moments | None:
+        """Which moments of such a recording something is heard, and which are the
+        microphone's alone (channels.py). None as ``channels_of``. On the time of its transcript:
+        with the channels in step where that was made of a track made of them (``heard``;
+        ``in_step`` says so for one about to be made), and as they were recorded for one made of
+        the recording as it is (before there was a choice)."""
+        found = self.channels_of(entry, rec)
+        if found is None:
+            return None
+        if in_step is None:
+            in_step = (entry.desktop_transcript(rec["id"]) or {}).get("heard") is not None
+        return channels.moments(found[1], found[0], found[2] if in_step else None)
+
+    def track_for_models(self, entry, rec: dict, hear: str | None) -> tuple[np.ndarray | None, str | None]:
+        """What the models are given of a recording, and what that is called: ``(None, None)``
+        for the recording as it is (one channel, or two whose microphone holds no copy of the
+        meeting's sound, mixed as ever, or ``hear`` None); else one track, mono float32 at 16 kHz,
+        made of a meeting recorded with the microphone beside it as ``hear`` says (``"both"``, the
+        two in step with every voice once, ``channels.heard``; ``"meeting"`` or ``"mic"``, that
+        channel alone, ``channels.one``)."""
+        found = self.channels_of(entry, rec) if hear is not None else None
+        if found is None:
+            return None, None
+        roles, db, lag = found
+        path = entry.audio_file(rec)
+        if hear == "meeting":
+            return channels.one(path, roles, channels.MEETING), hear
+        if hear == "mic":
+            return channels.one(path, roles, channels.RECORDER, lag), hear
+        if lag is None:
+            return None, None
+        return channels.heard(path, roles, lag, db), "both"
+
+    def samples_of(self, entry, rec: dict) -> np.ndarray:
+        """A recording's sound as its transcript was made of it (``heard``), decoded to one track:
+        what its speaker turns are about, for the voice library. Not what the models are to hear
+        next (``models_hear``), which may not have been transcribed yet."""
+        track, _ = self.track_for_models(entry, rec, (entry.desktop_transcript(rec["id"]) or {}).get("heard"))
+        return track if track is not None else audio.decode(entry.audio_file(rec))
+
+    @contextlib.contextmanager
+    def file_for_models(self, entry, rec: dict):
+        """The file a model is given for a recording, and what it is (``track_for_models``): the
+        recording itself and None, or a copy of the track made for the models and what it was
+        made of, there while the model reads it and deleted afterwards."""
+        path = entry.audio_file(rec)
+        samples, heard = self.track_for_models(entry, rec, entry.models_hear(rec["id"]))
+        if samples is None:
+            yield path, None
+            return
+        peak = float(np.abs(samples).max()) if len(samples) else 0.0
+        if peak > 1.0:  # where two people talk at once; as 16-bit samples it would be cut off
+            samples /= peak
+        with tempfile.NamedTemporaryFile(prefix=TRACK_PREFIX, suffix=".wav", delete=False) as made:
+            copy = Path(made.name)
+        try:
+            with wave.open(str(copy), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(audio.SAMPLE_RATE)
+                out.writeframes((np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+            yield copy, heard
+        finally:
+            copy.unlink(missing_ok=True)
 
     def apply_speakers(self, session_id: str, rec_id: str) -> str:
         """Puts what is known of a recording's speakers to its transcript, and says what came
@@ -380,7 +490,7 @@ class App:
         owned = entry.desktop_transcript(rec_id)
         said = ""
         if owned is not None and not owned.get("live") and (not owned.get("speakers") or owned.get("speakersFrom")):
-            made = self._made_speakers(entry, rec_id, owned["segments"])
+            made = self._made_speakers(entry, rec_id, owned["segments"], owned.get("heard"))
             if (made is not None and any(voice is not None for voice in made[1])
                     and self.library.set_speakers(session_id, rec_id, made[0], made[1], made[2], owned["createdAt"])):
                 said = ("The transcript's speakers were told apart by the screen." if made[2] == naming.SCREEN
@@ -423,7 +533,7 @@ class App:
         if path is None:
             raise RuntimeError(f"{rec['file']} hasn't been uploaded yet")
         progress(0.0, "Reading the audio")
-        samples = audio.decode(path)
+        samples = self.samples_of(entry, rec)
         found = people.matches(samples, turns, self.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled)
         self.library.set_evidence(entry.id, rec["id"], naming.VOICEPRINT, found, turns=turns_key(rec))
         claims = naming.voiceprint_claims(found)
@@ -446,7 +556,7 @@ class App:
         if best is None:
             raise BadInput("this voice has no speech with its audio here")
         _, rec, turns = best
-        vector, seconds = people.voice_print(audio.decode(entry.audio_file(rec)), turns, voice, self.embedder)
+        vector, seconds = people.voice_print(self.samples_of(entry, rec), turns, voice, self.embedder)
         if vector is None:
             raise BadInput(f"this voice has {seconds:.0f} s of speech to itself; remembering a voice takes at least {people.MIN_SECONDS:.0f} s")
         return self.people.remember(name, vector, seconds, self.embedder, session=entry.id, recording=rec["id"], voice=voice,
@@ -500,9 +610,10 @@ class App:
             # slowly to be of use (it isn't all on the GPU): reading a meeting with it would take
             # hours and look as if nothing were happening.
             progress(0.0, f"Loading {MODEL_NAME}")
-            self.summaries.start(fast=True)
+            # A cancel ends the loading, or a reply, there and then: neither is waited for.
+            self.summaries.start(fast=True, cancelled=cancelled)
             started = time.monotonic()
-            found = recap.make(entry.session, self.summaries.reply_json, skip, progress, stop)
+            found = recap.make(entry.session, lambda prompt, most, schema: self.summaries.reply_json(prompt, most, schema, cancelled=cancelled), skip, progress, stop)
         except recap.Cancelled:
             if cancelled() or not self.streams.busy:
                 raise
@@ -558,9 +669,11 @@ class App:
         if not self.registry.is_loaded(spec.id):
             first_use = spec.repos and models_cache.status(spec.repos) != "ready"
             progress(0.0, f"Downloading {spec.name} (first use only)" if first_use else f"Loading {spec.name}")
+        made_of = None  # what of a two-channel recording the models were given (track_for_models)
         try:
-            engine = self.registry.engine(spec.id)
-            result = engine.transcribe_file(path, progress, cancelled)
+            engine = self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+            with self.file_for_models(entry, rec) as (given, made_of):
+                result = engine.transcribe_file(given, progress, cancelled)
         except Exception as e:
             on_gpu = self.registry.device_for(spec) == "cuda"
             if not (on_gpu and is_gpu_failure(e)) or cancelled() or spec.gpu_only:
@@ -575,7 +688,8 @@ class App:
                 pass
             info = f"Ran on the CPU because the GPU failed: {str(e).splitlines()[0][:160]}"
             engine = self.registry.engine(spec.id, device="cpu")
-            result = engine.transcribe_file(path, progress, cancelled)
+            with self.file_for_models(entry, rec) as (given, made_of):
+                result = engine.transcribe_file(given, progress, cancelled)
         self.registry.touch()
         if result.device == "cuda":
             # Hand the batch buffers back to the driver; other programs may want the GPU too.
@@ -597,7 +711,7 @@ class App:
             # was run on this recording for its turns, or to the screen, where a meeting's was
             # recorded and read: the lines are cut where the speaker changes.
             segments, line_voices, speakers_from = result.segments, result.line_voices, None
-            made = self._made_speakers(entry, rec["id"], segments) if line_voices is None else None
+            made = self._made_speakers(entry, rec["id"], segments, made_of) if line_voices is None else None
             if made is not None:
                 segments, line_voices, speakers_from = made
             self.library.set_transcript(
@@ -611,6 +725,7 @@ class App:
                 **extra,
                 audioFile=path.name,
                 audioDurationMs=result.duration_ms,
+                **({"heard": made_of} if made_of else {}),
                 device=result.device,
                 timings=result.timings,
                 speechSeconds=result.speech_s,

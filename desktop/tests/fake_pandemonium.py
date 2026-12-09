@@ -5,8 +5,9 @@
 $FAKE_PANDEMONIUM picks what it does: "ok" (the default) writes a short three-way meeting, "silent"
 finds nobody, "fail" ends the way the real worker reports a problem, "crash" dies without a word of
 explanation, "garbage" writes a result that isn't one, and "slow" waits until it is stopped. When
-$FAKE_PANDEMONIUM_LOG names a file, every run adds a line to it: its process id and the length of
-the audio it was given.
+$FAKE_PANDEMONIUM_LOG names a file, every run adds a line to it: its process id, the length of the
+audio it was given, and the GPU it was given, as $CUDA_VISIBLE_DEVICES and $CUDA_DEVICE_ORDER
+("-" where one isn't set).
 """
 
 import json
@@ -25,7 +26,7 @@ assert (head[:4], head[8:16], tag, channels, rate, bits) == (b"RIFF", b"WAVEfmt 
 seconds = struct.unpack("<I", head[40:44])[0] / 4 / rate
 if os.environ.get("FAKE_PANDEMONIUM_LOG"):
     with open(os.environ["FAKE_PANDEMONIUM_LOG"], "a") as f:
-        f.write(f"{os.getpid()} {seconds:.2f}\n")
+        f.write(f"{os.getpid()} {seconds:.2f} {os.environ.get('CUDA_VISIBLE_DEVICES', '-')} {os.environ.get('CUDA_DEVICE_ORDER', '-')}\n")
 
 print("progress 0.05 Loading Pandemonium", flush=True)
 print("a library's chatter, which is not progress", flush=True)

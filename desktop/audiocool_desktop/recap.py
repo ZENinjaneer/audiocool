@@ -72,7 +72,7 @@ from typing import Any, Callable, Iterable
 
 from . import media
 from . import sessionfmt as fmt
-from .summaries import CONTEXT, MODEL_ID, MODEL_NAME, CutShort
+from .summaries import CONTEXT, MODEL_ID, MODEL_NAME, Cancelled, CutShort
 
 #: Kept with a recap; one of another version is not read.
 VERSION = 1
@@ -126,10 +126,6 @@ CHECKED, POSSIBLE = "checked", "possible"
 
 #: Asks the model: the prompt, the most tokens its reply may have and the reply's JSON schema.
 Ask = Callable[[str, int, dict], Any]
-
-
-class Cancelled(Exception):
-    pass
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1066,8 +1062,10 @@ def marked(raw: Any, action: str, at: int | None) -> dict | None:
 def carried(found: dict, before: Any) -> dict:
     """A recap that is to take another's place, with that one's marks: an action item that was
     marked as done is still done where the new recap has it again. It is the same item where it
-    has the same id (the same words quoted), or is what two stretches' findings are taken for
-    one by (``_same_action``). An item the new recap doesn't have takes its mark with it."""
+    has the same id (the same words quoted) and much the same task, or is what two stretches'
+    findings are taken for one by (``_same_action``). The id alone is not enough: items that
+    quote the same words are numbered in the order they come, so one found earlier in the new
+    recap takes the id another had. An item the new recap doesn't have takes its mark with it."""
     old, new = clean(before), clean(found)
     done = [item for item in old["actions"] if item["done"]] if old else []
     if not done or new is None:
@@ -1076,7 +1074,8 @@ def carried(found: dict, before: Any) -> dict:
     for item, seen in zip(_tasks(out), new["actions"]):
         if seen["done"]:
             continue  # it says so itself
-        was = next((o for o in done if o["id"] == seen["id"]), None) or next((o for o in done if _same_action(seen, o)), None)
+        was = (next((o for o in done if o["id"] == seen["id"] and _alike(o["task"], seen["task"]) > 0.6), None)
+               or next((o for o in done if _same_action(seen, o)), None))
         if was is not None:
             item["done"] = was["done"]
     return out

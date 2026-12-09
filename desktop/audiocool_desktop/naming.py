@@ -78,12 +78,11 @@ MIC_STRONG_MS = 10_000
 MIC_ROOM_MS = 10_000
 
 # -- voiceprints ----------------------------------------------------------------------------------
-# Measured on two recordings, each cut in two, the voices of the second half set against the
-# prints of the first. A recorded video meeting: the same person 0.98 alike, anybody else 0.42
-# at most. Five people in one room on one microphone: the same person 0.84 to 0.97, somebody
-# else 0.61 at worst. That one was a voice with 65 s of speech, and not one of its ten-second
-# pieces was 0.60 alike, where every piece of every right match was (0.63 at the least). Two
-# recordings are thin evidence, so the numbers lean towards not naming.
+# The rule leans towards not naming: a voice is judged on 30 s or more of its own speech, has to
+# be alike taken together and piece by piece, and clearly ahead of the next person. A voice
+# that isn't remembered can come out somewhat alike to somebody who is, taken together, while
+# none of its pieces is. As the rule stands it has not been measured on open data
+# (docs/EVALUATION.md); AMI's meetings are where it could be.
 #: A voice is judged only on this much of its own speech, pooled: single short turns are not.
 PRINT_MIN_SECONDS = 30.0
 #: Cosine similarity to a person's stored print, of the voice's speech taken together, from

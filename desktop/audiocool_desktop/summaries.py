@@ -5,7 +5,8 @@ paired with this computer and can reach it, it sends those prompts here instead 
 much smaller model, and gets the replies back. And for the desktop's own recap of a session
 (recap.py), whose replies are held to a JSON schema. llama.cpp's server runs them as a child process
 on a local port: started by the first request and stopped after a while without one, to give the GPU
-memory back.
+memory back. Each time it starts, it goes on the GPU with the most free memory that has room for
+all of it (gpus.py), and it is all on that GPU or it doesn't start.
 
 Turned on from Settings, which downloads llama.cpp (its CUDA 12.8 build, 171 MB) and the model
 (Google's quantization-aware 4-bit build, 14.4 GB) into desktop/.cache/summaries. The CUDA libraries
@@ -14,7 +15,7 @@ come from the PyTorch install that the speech models already use.
 
 from __future__ import annotations
 
-import ctypes
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -27,6 +28,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -35,6 +37,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from . import gpus
 
 log = logging.getLogger(__name__)
 
@@ -71,9 +75,10 @@ MODEL_NAME = "Gemma 4 26B"
 CONTEXT = 32768
 #: About what the model takes of the GPU's memory with that context, in MiB (from those figures).
 NEEDS_MIB = round(14_450 + 0.0205 * CONTEXT)
-#: With all of it on the GPU the model writes about a hundred tokens a second. Where a part of
-#: it doesn't fit there, llama.cpp keeps the rest on the CPU without a word and it writes half
-#: a token a second (and reads four): slower than this, a recap is refused, not waited for.
+#: With all of it on the GPU the model writes about a hundred tokens a second. Where a part of it
+#: doesn't fit there, llama.cpp left to itself keeps the rest on the CPU, and it writes half a token
+#: a second (and reads four). It is told to be all on the GPU or not start (_launch_llama); slower
+#: than this all the same, a recap is refused, not waited for.
 MIN_SPEED = 5.0
 #: Stop the server after this long without a request.
 IDLE_S = 300.0
@@ -90,6 +95,10 @@ class Cancelled(Exception):
     pass
 
 
+def _never() -> bool:
+    return False
+
+
 class CutShort(RuntimeError):
     """A reply that was to be JSON ran out of tokens before it was whole."""
 
@@ -99,15 +108,9 @@ class TooSlow(RuntimeError):
 
 
 def gpu_free_mib() -> int | None:
-    """The memory free on the GPU this runs on (on all of them, if there are several it may
-    use), as nvidia-smi has it; None if it can't say."""
-    cmd = ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"]
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    try:
-        out = subprocess.run(cmd + (["-i", visible] if visible else []), capture_output=True, text=True, timeout=15)
-        return sum(int(line) for line in out.stdout.split()) if out.returncode == 0 and out.stdout.strip() else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+    """The most memory free on one GPU this may use (the model goes on one), as nvidia-smi has
+    it; None if it can't say."""
+    return max((gpu.free_mib for gpu in gpus.query() or []), default=None)
 
 
 def fetch(
@@ -222,15 +225,23 @@ def cuda_libraries() -> list[str]:
     return dirs
 
 
-_libc = ctypes.CDLL(None, use_errno=True) if platform.system() == "Linux" else None
-_PR_SET_PDEATHSIG = 1
-
-
-def _die_with_parent() -> None:
-    """In the child, before llama-server starts: end it when the thread that started it ends (with the
-    whole app, however that goes), so it can't keep its GPU memory."""
-    if _libc is not None:
-        _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)
+#: On Linux llama-server is started by a Python of its own, which asks the kernel to end it when
+#: the thread that started it ends (with the whole app, however that goes), so that it can't keep
+#: its GPU memory, and then becomes llama-server, which keeps that wish. Its arguments: the app's
+#: process id, then llama-server's command line.
+#:
+#: Not a ``preexec_fn`` of the app's: that runs Python in the app's forked copy before it becomes
+#: llama-server, and by then the app has dozens of threads (the web server's, PyTorch's, CUDA's).
+#: The copy can wait for ever on a lock that one of them held at the moment of the fork, and the
+#: job that asked for the model waits with it; this happened. Without a ``preexec_fn`` nothing
+#: runs in the copy before it starts this.
+_DIE_WITH_PARENT = """\
+import ctypes, os, signal, sys
+ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+if os.getppid() != int(sys.argv[1]):
+    sys.exit("the app ended before llama-server started")
+os.execv(sys.argv[2], sys.argv[2:])
+"""
 
 
 def free_port() -> int:
@@ -242,10 +253,18 @@ def free_port() -> int:
 class Summaries:
     """The model's files, its server, and the replies; thread-safe."""
 
-    def __init__(self, root: Path, launcher: Launcher | None = None, idle_s: float = IDLE_S):
+    def __init__(self, root: Path, launcher: Launcher | None = None, idle_s: float = IDLE_S,
+                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None):
+        """``launcher`` and ``nvidia_smi`` (what each GPU has free: ``gpus.query``) stand in for
+        llama-server and the hardware in tests. Given ``launcher`` and not ``nvidia_smi``, no GPU
+        is chosen: the server sees the GPUs this process does."""
         self.root = Path(root)
         self.idle_s = idle_s
         self._launcher = launcher or self._launch_llama
+        self._nvidia_smi = nvidia_smi or (gpus.query if launcher is None else lambda: None)
+        #: The GPU the server was last started on: the one with the most free memory that had room
+        #: for the model then; None where none was chosen.
+        self.gpu: gpus.Gpu | None = None
         # The server listens on this computer only, but so can anybody else who is logged in to it:
         # it answers nobody who doesn't have this key, made for each run.
         self._key = secrets.token_hex(16)
@@ -390,17 +409,23 @@ class Summaries:
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = os.pathsep.join([str(self.server_path.parent), *cuda_libraries(), env.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
         env["LLAMA_API_KEY"] = self._key  # in its environment, not on its command line, which others can read
+        # On the GPU chosen for it (_ensure_running), and it sees no other.
+        env.update(gpus.environment(self.gpu.cuda if self.gpu else None))
         cmd = [
             str(self.server_path), "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
             "-c", str(CONTEXT), "-np", "1", "--jinja", "--reasoning", "off", "--no-webui",
+            # All of the model on the GPU, or it doesn't start. Left to itself, llama.cpp fits the
+            # model to the memory the GPU has free as it starts by keeping a part of it on the CPU,
+            # which its log mentions only in passing, and the model then writes far too slowly.
+            "--fit", "off", "-ngl", "all",
             # As the phone's model is set: a summary should say what's there, the same way each time.
             "--temp", "0.3", "--top-k", "40", "--top-p", "0.95", "--seed", "1",
         ]  # fmt: skip
+        if platform.system() == "Linux":
+            cmd = [sys.executable, "-I", "-S", "-c", _DIE_WITH_PARENT, str(os.getpid()), *cmd]
         out = open(logfile, "ab")
         try:
-            return subprocess.Popen(
-                cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=True, preexec_fn=_die_with_parent
-            )
+            return subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         finally:
             out.close()
 
@@ -432,7 +457,9 @@ class Summaries:
                 time.sleep(0.1)
         self._pid_file.unlink(missing_ok=True)
 
-    def _ensure_running(self) -> None:
+    def _ensure_running(self, cancelled: Callable[[], bool] = _never) -> None:
+        """Starts the server if it isn't running, on the GPU chosen for it, and waits until it
+        answers. A cancel meanwhile stops it again and raises Cancelled."""
         if self._proc is not None and self._proc.poll() is None:
             return
         self._stop()
@@ -441,16 +468,26 @@ class Summaries:
         logfile = self.root / "llama-server.log"
         if logfile.exists() and logfile.stat().st_size > 5_000_000:
             logfile.unlink()
+        # The GPU with the most free memory that has room for the model. Where none has, it waits a
+        # little for one to have it (the memory of a model that has just been stopped, say), and
+        # then takes the GPU with the most, where it won't start if there's no room after all.
+        self.gpu = gpus.choose(self._nvidia_smi, NEEDS_MIB, cancelled=cancelled)
+        if cancelled():
+            raise Cancelled()
         self._port = free_port()
-        log.info("Starting %s for the phone's summaries", MODEL_NAME)
+        log.info("Starting %s%s", MODEL_NAME, f" on GPU {self.gpu.index}, which has {self.gpu.free_mib / 1024:.1f} GB free" if self.gpu else "")
         started = time.monotonic()
+        before = logfile.stat().st_size if logfile.exists() else 0
         self._proc = self._launch(self._port, logfile)
         self._pid_file.write_text(str(self._proc.pid))
         while True:
             if self._proc.poll() is not None:
-                tail = logfile.read_text(errors="replace").strip().splitlines()[-3:] if logfile.exists() else []
+                said = logfile.read_bytes()[before:].decode(errors="replace") if logfile.exists() else ""
                 self._proc = None
-                raise RuntimeError(f"{MODEL_NAME} wouldn't start" + (f": {tail[-1]}" if tail else ""))
+                raise RuntimeError(self._wont_start(said))
+            if cancelled():
+                self._stop()
+                raise Cancelled()
             try:
                 status, _ = self._get("/health", timeout=2)
                 if status == 200:
@@ -468,6 +505,16 @@ class Summaries:
         if self._stopper is None or not self._stopper.is_alive():
             self._stopper = threading.Thread(target=self._stop_when_idle, name="summaries-idle", daemon=True)
             self._stopper.start()
+
+    def _wont_start(self, said: str) -> str:
+        """Why the server ended as it started, from what it wrote then: that the GPU hadn't room for
+        the model, where it ran out of memory, else its last line."""
+        lines = [line.strip() for line in said.splitlines() if line.strip()]
+        if any(words in line for line in lines for words in ("out of memory", "failed to allocate", "unable to allocate")):
+            had = f", and GPU {self.gpu.index} had {self.gpu.free_mib / 1024:.1f} GB free as it started" if self.gpu else ""
+            return (f"{MODEL_NAME} wouldn't start: the GPU ran out of memory as it loaded. It needs about {NEEDS_MIB / 1024:.1f} GB "
+                    f"of a GPU's memory{had}. Ask again when a GPU has that free.")
+        return f"{MODEL_NAME} wouldn't start" + (f": {lines[-1]}" if lines else "")
 
     def _stop(self) -> None:
         proc, self._proc = self._proc, None
@@ -513,20 +560,21 @@ class Summaries:
         speed = self.speed
         self._stop()
         free = gpu_free_mib()
-        room = (f" The GPU has {free / 1024:.1f} GB free and the model needs {NEEDS_MIB / 1024:.1f} GB: free the GPU, or start AudioCool on one that is free, and ask again."
+        room = (f" It needs {NEEDS_MIB / 1024:.1f} GB of a GPU's memory, and no GPU has that free (the most is {free / 1024:.1f} GB): ask again when one has."
                 if free is not None and free < NEEDS_MIB else " It doesn't seem to be running on the GPU.")
         raise TooSlow(f"{MODEL_NAME} is writing {speed:.1f} tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred.{room}")
 
-    def start(self, fast: bool = False) -> None:
+    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never) -> None:
         """Starts the model's server if it isn't running, which takes a while. With [fast], a
         model that then writes too slowly to be of use (it isn't all on the GPU) is stopped
-        again, and TooSlow says so."""
+        again, and TooSlow says so. Once [cancelled] says so the server is stopped and
+        Cancelled raised, without waiting for it to be up."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running()
+                self._ensure_running(cancelled)
                 if fast:
                     self._refuse_if_slow()
             finally:
@@ -561,12 +609,13 @@ class Summaries:
         [max_tokens] tokens. Starts the server if it isn't running."""
         return self._complete(prompt, max_tokens)[0]
 
-    def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3):
+    def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3, cancelled: Callable[[], bool] = _never):
         """The model's reply to [prompt] as JSON of the shape [schema] (a JSON schema) describes.
         llama.cpp holds the model to that shape token by token, so what comes back always parses,
         unless [max_tokens] ended it first, or the prompt left it no room: that raises CutShort.
-        A model too slow to be of use is not waited for: TooSlow (see start)."""
-        text, why = self._complete(prompt, max_tokens, schema, temperature, fast=True)
+        A model too slow to be of use is not waited for: TooSlow (see start). Once [cancelled]
+        says so, the reply isn't waited for either: Cancelled."""
+        text, why = self._complete(prompt, max_tokens, schema, temperature, fast=True, cancelled=cancelled)
         if why == "length":
             raise CutShort(f"{MODEL_NAME}'s reply was longer than {max_tokens} tokens")
         try:
@@ -574,14 +623,15 @@ class Summaries:
         except ValueError:
             raise CutShort(f"{MODEL_NAME}'s reply wasn't the JSON asked for") from None
 
-    def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False) -> tuple[str, str | None]:
+    def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False,
+                  cancelled: Callable[[], bool] = _never) -> tuple[str, str | None]:
         """The model's reply and why it ended ("stop", or "length" when it ran out of tokens)."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running()
+                self._ensure_running(cancelled)
                 if fast:
                     self._refuse_if_slow()
                 started = time.monotonic()
@@ -599,7 +649,7 @@ class Summaries:
                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._key}"},
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=900) as r:
+                    with self._cancellable(cancelled), urllib.request.urlopen(req, timeout=900) as r:
                         answer = json.loads(r.read())
                 except urllib.error.HTTPError as e:
                     detail = e.read().decode(errors="replace")[:300]
@@ -617,6 +667,39 @@ class Summaries:
             finally:
                 self._busy = False
                 self._last_used = time.monotonic()
+
+    @contextlib.contextmanager
+    def _cancellable(self, cancelled: Callable[[], bool]):
+        """Around a reply: a cancel ends it now, and not once the model has written it, by
+        stopping the server (the next request starts it again); the reply then raises Cancelled.
+        Called with the lock held, the server running."""
+        if cancelled is _never:
+            yield
+            return
+        proc, done = self._proc, threading.Event()
+
+        def watch() -> None:
+            while not done.wait(0.25):
+                if cancelled():
+                    proc.terminate()
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    return
+
+        watcher = threading.Thread(target=watch, name="summaries-cancel", daemon=True)
+        watcher.start()
+        try:
+            yield
+        except Exception:
+            if not cancelled():
+                raise
+            self._stop()
+            raise Cancelled() from None
+        finally:
+            done.set()
+            watcher.join()
 
 
 def _speed(answer: dict) -> float | None:
