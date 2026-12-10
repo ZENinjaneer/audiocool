@@ -499,8 +499,8 @@ def main() -> int:
         offered = tab.js("[...document.querySelectorAll('#hear option')].map((o) => [o.value, o.textContent])")
         lag = next(r for r in detail["summary"]["recordings"] if r["id"] == rid)["channelLag"]
         check(offered == [["both", "Both, in step"], ["meeting", "The meeting"], ["mic", "The microphone"], ["recorded", "As recorded"]]
-              and tab.js("document.querySelector('#hear').value") == "both" and lag == {"ms": None},
-              f"the player offers both channels, each alone, or as recorded; both to begin with, nothing to put in step ({lag})")
+              and tab.js("document.querySelector('#hear').value") == "meeting" and lag == {"ms": None},
+              f"the player offers both channels, each alone, or as recorded; the meeting's sound to begin with, nothing to put in step ({lag})")
 
         def hear(choice: str, at: float) -> list[float]:
             """Chooses what to hear, plays a second from ``at`` s, and says how loud each channel's way was."""

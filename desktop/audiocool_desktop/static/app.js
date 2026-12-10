@@ -486,10 +486,15 @@
    * been measured (channelLag); one of them alone, in both ears; or the two as they were recorded,
    * one in each ear. For all but the last, the audio element is put through the page's own audio
    * graph the first time it plays such a recording, and it stays there: a browser lets that be
-   * done once. Where the graph can't be made the recording plays as it was recorded. */
+   * done once. Where the graph can't be made the recording plays as it was recorded.
+   *
+   * A recording starts on the meeting's sound alone. In a room with loudspeakers the microphone
+   * has the meeting once more, a moment apart and with the room in it, and the two together
+   * sound like an echo that nobody in the meeting heard. Both together is there to be chosen. */
   const hearing = {
     ctx: null, source: null, splitter: null, gains: null, delays: null, info: null, routed: undefined,
-    choice: (() => { try { return localStorage.getItem('ac-hear') || 'both'; } catch (e) { return 'both'; } })(),
+    // (Kept under a name of its own: what was kept as 'ac-hear' goes back to when both was the start.)
+    choice: (() => { try { return localStorage.getItem('ac-hear-2') || 'meeting'; } catch (e) { return 'meeting'; } })(),
     /** The choices for a recording, [value, label]: none for one that isn't on two channels. */
     choices(info) {
       if (!info || !Array.isArray(info.channelRoles)) return [];
@@ -498,11 +503,11 @@
     /** What is heard of it: the choice last made, where it can be had. */
     current(info) {
       const values = this.choices(info).map(([v]) => v);
-      return values.includes(this.choice) ? this.choice : values.includes('both') ? 'both' : 'recorded';
+      return values.includes(this.choice) ? this.choice : values.includes('meeting') ? 'meeting' : 'recorded';
     },
     choose(value) {
       this.choice = value;
-      try { localStorage.setItem('ac-hear', value); } catch (e) { /* kept for this visit only */ }
+      try { localStorage.setItem('ac-hear-2', value); } catch (e) { /* kept for this visit only */ }
       this.route();
     },
     /** The recording now in the player. */

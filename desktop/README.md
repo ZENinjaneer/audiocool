@@ -767,7 +767,9 @@ each other by their edges, an echo is there all along). It keeps the lag with th
   echo, and lost where you aren't.
 - **The microphone's rule above** is taken with your channel in step.
 - **The session page's player** offers *Both, in step*, *The meeting*, *The microphone* (each
-  in both ears), and *As recorded* (one channel in each ear); the choice is kept in the browser.
+  in both ears), and *As recorded* (one channel in each ear). It starts on *The meeting*: where
+  the loudspeakers reach your microphone, both together sound like an echo nobody in the meeting
+  heard. A choice made is kept in the browser.
 - **What the models hear can be chosen**, in the session page's menu, *Transcribe again*: *both
   channels, in step* (the default, as above), *the meeting's sound only*, or *the microphone only*
   (moved into step). It is kept with the recording (`hear` under `streams`) and used by every job
