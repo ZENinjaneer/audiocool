@@ -27,6 +27,8 @@
     mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
     clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>',
     edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    undo: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
     download: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>',
     upload: '<svg viewBox="0 0 24 24"><path d="M12 16V5m0 0L7.5 9.5M12 5l4.5 4.5M5 20h14"/></svg>',
     folder: '<svg viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></svg>',
@@ -68,7 +70,7 @@
     const res = await fetch('/ui/api' + path, init);
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
-    if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+    if (!res.ok) throw Object.assign(new Error((data && data.error) || `${res.status} ${res.statusText}`), { status: res.status });
     return data;
   }
 
@@ -460,9 +462,6 @@
   const SLIDE_SNAP_PX = 5;
   /** How many of the slides' small pictures are fetched at once, after the one pointed at. */
   const SLIDE_THUMBS_AT_ONCE = 4;
-  /** A speaker's picture is a square this share of their tile's shorter side, centred across
-   * it and this far down it (above the middle: the name is along the bottom). */
-  const FACE_SHARE = 0.72, FACE_MIDDLE = 0.45;
   /** Whether the current slide's picture is folded away, in this browser: for every session.
    * Until somebody chooses, it is folded on a narrow window, where it would stand over the
    * transcript and leave little of it in view, and shown on a wide one. */
@@ -474,9 +473,12 @@
       try { localStorage.setItem('ac-slide-folded', on ? '1' : '0'); } catch (e) { /* kept for this visit only */ }
     },
   };
-  /** How wide a speaker's picture is asked for (the server scales it down to that): about four
-   * times the size it is shown at, sharp on a screen of high density. */
-  const FACE_FETCH_PX = 88;
+  /** A speaker's picture beside their turn is asked for this wide (twice the 40 px it is shown,
+   * for a screen of high density); the larger one, shown when it is pointed at, at most
+   * FACE_BIG_PX wide and asked for at twice that, once the pointer has rested FACE_REST_MS on it. */
+  const FACE_FETCH_PX = 80, FACE_BIG_PX = 240, FACE_BIG_FETCH_PX = 480, FACE_REST_MS = 300;
+  /** The narrowest the words under the larger picture are set in, where the picture is small. */
+  const FACE_SAID_PX = 150;
   const audio = $('#audio');
   /** What the models can be given of a meeting recorded with the microphone beside it, as said on the page. */
   const MADE_OF = { both: 'both channels, in step', meeting: 'the meeting\'s sound only', mic: 'the microphone only' };
@@ -488,30 +490,90 @@
    * graph the first time it plays such a recording, and it stays there: a browser lets that be
    * done once. Where the graph can't be made the recording plays as it was recorded.
    *
-   * A recording starts on the meeting's sound alone. In a room with loudspeakers the microphone
-   * has the meeting once more, a moment apart and with the room in it, and the two together
-   * sound like an echo that nobody in the meeting heard. Both together is there to be chosen. */
+   * A recording starts on both where its microphone has nothing of the meeting's sound
+   * (micHasMeeting false: headphones, say): that is everybody, once. Where the microphone has the
+   * meeting too (loudspeakers in the room), both together have everybody it picked up twice,
+   * as one delay can't put every way the sound came by in step; so such a recording starts on
+   * the meeting's sound alone, and so does one where that isn't known. A choice made on the
+   * page is kept for that recording, in this browser: the most recent HEAR_KEPT of them. */
+  const HEAR_KEPT = 500;
   const hearing = {
-    ctx: null, source: null, splitter: null, gains: null, delays: null, info: null, routed: undefined,
-    // (Kept under a name of its own: what was kept as 'ac-hear' goes back to when both was the start.)
-    choice: (() => { try { return localStorage.getItem('ac-hear-2') || 'meeting'; } catch (e) { return 'meeting'; } })(),
+    ctx: null, source: null, splitter: null, gains: null, delays: null, info: null, key: null, routed: undefined,
+    /** The choices made, by recording ("<session>/<recording>": value), oldest first. */
+    kept: (() => {
+      try {
+        // What an earlier version kept, one choice for every recording, no longer applies.
+        localStorage.removeItem('ac-hear'); localStorage.removeItem('ac-hear-2');
+        const v = JSON.parse(localStorage.getItem('ac-hear-by') || '{}');
+        return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      } catch (e) { return {}; }
+    })(),
     /** The choices for a recording, [value, label]: none for one that isn't on two channels. */
     choices(info) {
       if (!info || !Array.isArray(info.channelRoles)) return [];
       return [...(info.channelLag ? [['both', 'Both, in step']] : []), ['meeting', 'The meeting'], ['mic', 'The microphone'], ['recorded', 'As recorded']];
     },
-    /** What is heard of it: the choice last made, where it can be had. */
-    current(info) {
-      const values = this.choices(info).map(([v]) => v);
-      return values.includes(this.choice) ? this.choice : values.includes('meeting') ? 'meeting' : 'recorded';
+    /** What a recording starts on, before anybody chooses (above). Once it has played on a visit
+     * to its page it stays so for that visit (``started``): a measurement that arrives later, as
+     * a job adds it, doesn't change what a person is listening to under them; it is taken from
+     * the next visit, or until the recording is first played. */
+    start(info) {
+      if (this.key && this.started[this.key]) return this.started[this.key];
+      return info && info.micHasMeeting === false && this.choices(info).some(([v]) => v === 'both') ? 'both' : 'meeting';
     },
+    /** What each recording played on this visit started on, by its key. */
+    started: {},
+    /** A visit to a session's page begins: what its recordings start on is worked out afresh. */
+    visit() { this.started = {}; },
+    /** The recording in the player starts to play: what it started on stays for this visit. */
+    hold() { if (this.key && this.choices(this.info).length && !this.started[this.key]) this.started[this.key] = this.start(this.info); },
+    /** The choice made for the recording in the player, where it can still be had. */
+    chosen(info) {
+      const v = this.key ? this.kept[this.key] : null;
+      return this.choices(info).some(([c]) => c === v) ? v : null;
+    },
+    /** What is heard of it. */
+    current(info) { return this.chosen(info) || this.start(info); },
     choose(value) {
-      this.choice = value;
-      try { localStorage.setItem('ac-hear-2', value); } catch (e) { /* kept for this visit only */ }
+      if (this.key) {
+        delete this.kept[this.key];
+        this.kept[this.key] = value; // (the newest last)
+        const keys = Object.keys(this.kept);
+        for (const k of keys.slice(0, Math.max(0, keys.length - HEAR_KEPT))) delete this.kept[k];
+        try { localStorage.setItem('ac-hear-by', JSON.stringify(this.kept)); } catch (e) { /* kept for this visit only */ }
+      }
       this.route();
+      this.say();
     },
-    /** The recording now in the player. */
-    show(info) { this.info = info; if (this.ctx) this.route(); },
+    /** In a few words, what is heard and why: the choice's title, and (``short``) the heading of
+     * its list, where a person looks when choosing, on a phone too. */
+    why(info, short = false) {
+      if (!this.choices(info).length) return '';
+      const value = this.current(info), has = info.micHasMeeting;
+      const [long, brief] = this.chosen(info) ? {
+        both: has === true ? ['Both, as chosen for this recording. Your microphone also picked up the meeting, so what it picked up is heard twice.', 'Chosen. Your microphone picked up the meeting too: it echoes']
+          : has === false ? ['Both, as chosen for this recording: your microphone has only you, so everybody is heard once.', 'Chosen for this recording']
+            : ['Both, as chosen for this recording. If your microphone picked up the meeting too, that is heard twice.', 'Chosen. If your microphone picked up the meeting, it echoes'],
+        meeting: ['The meeting\'s sound alone, as chosen for this recording.', 'Chosen for this recording'],
+        mic: ['Your microphone alone, as chosen for this recording.', 'Chosen for this recording'],
+        recorded: ['As recorded, as chosen for this recording: your microphone in one ear, the meeting in the other.', 'Chosen for this recording'],
+      }[value] : value === 'both' ? (has === false ? ['Both: your microphone picked up nothing of the meeting, so everybody is heard once.', 'Both: your microphone has only you']
+        : ['Both, as it started on this visit. Your microphone also picked up the meeting, so the next time it starts on the meeting\'s sound alone.', 'Both until opened again: your microphone picked up the meeting'])
+        : has === true ? ['The meeting\'s sound alone: your microphone also picked up the meeting, and both together would echo.', 'The meeting alone: your microphone picked it up too']
+          : has === false ? ['The meeting\'s sound alone, as it started on this visit. Your microphone has only you, so the next time it starts on both.', 'The meeting alone until opened again: your microphone has only you']
+            : ['The meeting\'s sound alone: whether your microphone also picked up the meeting isn\'t known yet.', 'The meeting alone: not known if your microphone picked it up'];
+      return short ? brief : long;
+    },
+    /** The words of ``why`` again, once a choice is made. */
+    say() {
+      const pick = document.getElementById('hear');
+      if (!pick) return;
+      pick.title = this.why(this.info);
+      const group = pick.querySelector('optgroup');
+      if (group) group.label = this.why(this.info, true);
+    },
+    /** The recording now in the player, and what its choice is kept under. */
+    show(info, key) { this.info = info; this.key = key; if (this.ctx) this.route(); },
     route() {
       const info = this.info, choice = this.current(info), plain = !this.choices(info).length || choice === 'recorded';
       if (!this.ctx && (plain || !this.build())) return; // the element plays it as it is
@@ -551,6 +613,7 @@
   // A recording is routed as it starts to play, which somebody has asked for: a browser starts
   // the page's own sound only then.
   audio.addEventListener('play', () => {
+    hearing.hold();
     hearing.route();
     if (hearing.ctx && hearing.ctx.state === 'suspended') hearing.ctx.resume().catch(() => {});
   });
@@ -585,6 +648,7 @@
 
   routes.session = async (el, r) => {
     const sid = r.args[0];
+    hearing.visit();
     el.innerHTML = '<div class="skeleton" style="height:60px"></div><div class="skeleton" style="height:110px"></div><div class="skeleton" style="height:320px"></div>';
     let data;
     try {
@@ -609,6 +673,8 @@
     let sideTab = null; // the tab of the panel beside the transcript that is open
     let pane = 'transcript'; // on a narrow window: the transcript, or the panel
     const openRows = new Set(); // the rows of the Speakers tab that are open
+    let hand = -1; // the transcript line whose controls are shown (its number), if one is
+    let linePop = null; // the line whose menu is open: {i, step: 'menu' | 'who', rest: false}
 
     const s = () => data.session;
     const rec = () => s().recordings[recIdx];
@@ -646,6 +712,7 @@
       const recs = sess.recordings;
       const transcribed = data.summary.recordings.some((x) => x.transcriptSource);
       if (namingAt) { naming = null; namingAt = null; } // a name field under a name in the transcript goes with the transcript
+      linePop = null; // and so does a line's menu
       el.innerHTML = out(html`
         <div class="session-head">
           <a class="back" href="#/library">${icon('left')}Library</a>
@@ -744,6 +811,7 @@
       });
       $$('[data-rec]', el).forEach((b) => b.addEventListener('click', () => {
         recIdx = Number(b.dataset.rec);
+        hand = -1;
         redraw();
       }));
       $('#copy-folder', el).addEventListener('click', async () => {
@@ -769,7 +837,10 @@
       if (picker && note) { picker.addEventListener('change', showLimits); showLimits(); }
       const tb = $('#transcribe', el);
       if (tb) tb.addEventListener('click', async () => {
-        if (data.summary.recordings.some((x) => x.edited) && !confirm('Transcribing again replaces the transcript, including the lines you corrected. Continue?')) return;
+        // What a person corrected is said before it is replaced: the words, and who said lines.
+        const given = data.summary.recordings.reduce((n, x) => n + (x.speakersCorrected || 0), 0), edited = data.summary.recordings.some((x) => x.edited);
+        if ((edited || given) && !confirm(`Transcribing again replaces the transcript${edited ? ', including the lines you corrected' : ''}.${given
+          ? ` Of the ${plural(given, 'line')} you gave to somebody else, only those that come out with the same times and words stay theirs.` : ''} Continue?`)) return;
         tb.disabled = true;
         try {
           const model = $('#model', el).value, hearBox = $('#models-hear', el);
@@ -877,6 +948,7 @@
       }
       const total = durationMs() || 1;
       const at = (ms) => Math.min(100, (ms / total) * 100);
+      hearing.show(info, `${sid}/${info.id}`);
       const hear = hearing.choices(info);
       const markers = linkedNotes().map((n) => html`<div class="seek-marker" data-note="${n.id}" style="left:${at(n.offsetMs)}%"></div>`);
       const flags = flagged().map((g) => html`<div class="seek-flag" data-review-ms="${g.s}" data-what="${g.what}" style="left:${at(g.s)}%;width:${Math.max(0, at(g.e) - at(g.s))}%"></div>`);
@@ -897,8 +969,10 @@
           <select class="select speed" id="speed" aria-label="Playback speed">
             ${[0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => html`<option value="${v}" ${audio.playbackRate === v ? 'selected' : ''}>${v}×</option>`)}
           </select>
-          ${hear.length ? html`<select class="select hear" id="hear" aria-label="What to hear" title="This meeting was recorded on two channels: the microphone, and the meeting's sound">
+          ${hear.length ? html`<select class="select hear" id="hear" aria-label="What to hear" title="${hearing.why(info)}">
+            <optgroup label="${hearing.why(info, true)}">
             ${hear.map(([v, label]) => html`<option value="${v}" ${hearing.current(info) === v ? 'selected' : ''}>${label}</option>`)}
+            </optgroup>
           </select>` : ''}
           <label class="toggle follow" title="Follow the playback: keep the line being played in view"><input type="checkbox" id="follow" aria-label="Follow the playback" ${follow ? 'checked' : ''}>${icon('target')}<span>Follow</span></label>
         </div>`);
@@ -907,7 +981,6 @@
       $('#fwd', box).addEventListener('click', () => seekBy(10000));
       $('#speed', box).addEventListener('change', (e) => { audio.playbackRate = Number(e.target.value); });
       if (hear.length) $('#hear', box).addEventListener('change', (e) => hearing.choose(e.target.value));
-      hearing.show(info);
       $('#follow', box).addEventListener('change', (e) => setFollow(e.target.checked));
       bindSeek($('#seek', box));
       updateTime();
@@ -1545,66 +1618,143 @@
       const room = (data.who.rooms || []).find((x) => x.voices.includes(voice));
       return room || null;
     }
-    // -- a speaker's picture, cut from their own tile in the meeting's screen video ------
-    /** Each voice's picture, by voice: the middle of its tile at a moment it spoke alone while
-     * that tile was marked as speaking (a moment of the screen's evidence for its name), as the
-     * address of that part of the kept picture. A voice has one only where:
-     * - the name in use is the name on the tile: a claim of the screen's is among the evidence
-     *   for it (a name somebody gave that differs from the tile's leaves the tile out);
-     * - the tile is its own: the voice isn't one of a room's, nor is the tile a room (several
-     *   voices speak at it), nor do other voices speak at it (the screen's note says so);
-     * - the picture of that recording is still kept.
-     * A voice of the same name as another that has one (one person heard as two voices) has the
-     * same address, so the picture is fetched once. It is this session's only: a picture is
-     * never carried to another meeting. */
-    let facesOf = null, faces = new Map();
-    const facesFailed = new Set(); // the addresses that couldn't be had (the picture deleted): not asked for again here
+    // -- a speaker's picture -----------------------------------------------------------------
+    /** A voice's picture, as the server gives it (who.voices[v].picture): cut from the voice's own
+     * tile on this meeting's screen, or the one the voice library keeps of the person the voice
+     * stands for, remembered from another meeting; or none. The server alone decides who has one
+     * (one rule for what a meeting shows and what the library keeps); the page only draws it.
+     * A picture that couldn't be had on this page isn't drawn again here. */
+    const facesFailed = new Set();
+    /** Whether the server sent a picture for a voice, whether or not it could be had: the layout
+     * (the transcript's wider margin, the Speakers tab's places) is decided by that, so that a
+     * picture that fails doesn't move anything. */
+    const facePromised = (v) => { const p = whoOf(v).picture; return !!(p && typeof p.url === 'string' && p.url); };
+    /** Whether any voice of the session has a picture: only then has the transcript's margin room for them. */
+    const anyFaces = () => Object.keys((data.who && data.who.voices) || {}).some(facePromised);
     function faceOf(v) {
-      if (facesOf !== data) { facesOf = data; faces = findFaces(); }
-      return faces.get(v) || null;
+      const p = whoOf(v).picture;
+      return p && typeof p.url === 'string' && p.url && !facesFailed.has(p.url) ? p : null;
     }
-    function findFaces() {
-      const found = new Map(), byName = new Map(), rooms = data.who.rooms || [];
-      const { order } = voiceColours();
-      for (const v of order) {
-        const w = whoOf(v);
-        if (!w.name || roomOf(v)) continue;
-        const claim = (w.evidence || []).find((c) => c.source === 'screen' && !c.room && !c.note && Array.isArray(c.moments) && c.moments.some(goodMoment)
-          && !rooms.some((r) => r.recording === c.recording && oneName(r.name) === oneName(c.name)));
-        const scr = claim && data.who.screens[claim.recording];
-        if (!scr || !scr.kept) continue;
-        const moments = claim.moments.filter(goodMoment);
-        const key = oneName(w.name);
-        if (!byName.has(key)) byName.set(key, faceAddress(claim.recording, moments[Math.floor(moments.length / 2)]));
-        if (!facesFailed.has(byName.get(key))) found.set(v, byName.get(key));
-      }
-      return found;
-    }
-    const goodMoment = (m) => m && Number.isFinite(m.t) && m.t >= 0 && Array.isArray(m.box) && m.box.length === 4 && m.box.every((x) => Number.isFinite(x) && x >= 0)
-      && m.box[2] - m.box[0] >= 16 && m.box[3] - m.box[1] >= 16;
-    /** The middle of a tile: a square of most of its height, a little above its centre (its name
-     * is along the bottom), inside the tile. */
-    function faceAddress(recId, m) {
-      const [x0, y0, x1, y1] = m.box.map(Math.round), w = x1 - x0, h = y1 - y0;
-      const side = Math.max(8, Math.round(Math.min(w, h) * FACE_SHARE));
-      const left = Math.min(Math.max(Math.round(x0 + (w - side) / 2), x0), x1 - side);
-      const top = Math.min(Math.max(Math.round(y0 + h * FACE_MIDDLE - side / 2), y0), y1 - side);
-      return `/ui/api/sessions/${encodeURIComponent(sid)}/screen/${encodeURIComponent(recId)}/frame?t=${Math.round(m.t)}&box=${left},${top},${left + side},${top + side}&w=${FACE_FETCH_PX}`;
-    }
-    /** A voice's picture as the page draws it: decorative (the name beside it says who), fetched
-     * when it comes into view, in a place of its own size. */
-    const faceImg = (url) => html`<img class="face" src="${url}" alt="" loading="lazy" decoding="async" width="22" height="22">`;
+    /** Where a picture comes from, as the page says it (it draws both alike). */
+    const FACE_FROM = { screen: 'from this meeting’s screen', library: 'remembered from another meeting' };
+    /** A picture's address asking for it ``w`` pixels wide: the server scales it down to that, never
+     * up (a picture cut from a small tile is only so sharp). */
+    const faceSized = (url, w) => (/[?&]w=\d+/.test(url) ? url.replace(/([?&]w=)\d+/, `$1${w}`) : `${url}${url.includes('?') ? '&' : '?'}w=${w}`);
+    /** A voice's picture as the page draws it, in a place of its own size, fetched when it comes
+     * into view (twice the size it is shown, for a screen of high density; one address for the
+     * transcript and the Speakers tab). Pointed at, focused or tapped, it is shown larger over
+     * the page. ``tab``: whether the Tab key stops at it (in the Speakers tab; in the transcript,
+     * whose lines it doesn't stop at either, not). */
+    const faceImg = (p, name, tab = false) => html`<button class="face-btn" type="button" tabindex="${tab ? '0' : '-1'}" data-face="${p.url}" data-face-name="${name}" data-face-from="${FACE_FROM[p.from] || ''}"
+      aria-label="${name}’s picture${FACE_FROM[p.from] ? `, ${FACE_FROM[p.from]}` : ''}"><img class="face" src="${faceSized(p.url, FACE_FETCH_PX)}" alt="" loading="lazy" decoding="async" width="40" height="40"></button>`;
     // A picture that can't be had hides itself, and isn't drawn again on this page. (In the
     // capture phase: an image's error doesn't bubble.)
     const onFaceError = (e) => {
       const img = e.target;
       if (!(img instanceof HTMLImageElement) || !img.classList.contains('face')) return;
-      const url = img.getAttribute('src');
+      const btn = img.closest('.face-btn'), url = btn ? btn.dataset.face : img.getAttribute('src');
       facesFailed.add(url);
-      facesOf = null;
-      $$('img.face', el).forEach((x) => { if (x.getAttribute('src') === url) x.hidden = true; });
+      $$('.face-btn', el).forEach((x) => { if (x.dataset.face === url) { x.hidden = true; $('img', x).hidden = true; } });
     };
     el.addEventListener('error', onFaceError, true);
+
+    /** The larger picture, over the page beside the small one: asked for only when wanted, shown
+     * once it has arrived, no larger than it is (nor than FACE_BIG_PX), and nothing moves for it.
+     * - The pointer resting on the small one shows it; the pointer leaving takes it away.
+     * - A click (or a tap) shows it, and a second click takes it away, as does a click elsewhere.
+     * - The keyboard reaching the small one shows it, and holds it open while it stays there
+     *   (``held``): that is the only focus that does. Escape takes it away, before anything else.
+     * - The page drawn again under it takes it away, or shows it again for the same picture
+     *   where the pointer is still on it. */
+    let faceBig = null, faceWait = 0, facePointer = null; // { box, from: the small picture's button, held, watch }
+    function showFace(btn, held = false) {
+      if (faceBig && faceBig.from === btn) { faceBig.held = faceBig.held || held; return; }
+      hideFace();
+      const box = document.createElement('div');
+      box.className = 'face-big';
+      box.setAttribute('aria-hidden', 'true'); // (the button's name says whose it is and where it is from)
+      const img = new Image();
+      img.alt = '';
+      img.decoding = 'async';
+      // (Drawn again under it, the small one goes: it is shown again for the same picture where the pointer still is.)
+      const watch = new MutationObserver(() => { if (faceBig && faceBig.box === box && !btn.isConnected) faceRedrawn(btn.dataset.face); });
+      watch.observe(el, { childList: true, subtree: true });
+      faceBig = { box, from: btn, held, watch };
+      img.onload = () => {
+        if (!faceBig || faceBig.box !== box || !btn.isConnected) return;
+        const side = Math.min(FACE_BIG_PX, img.naturalWidth);
+        img.width = side; img.height = Math.round(side * (img.naturalHeight / img.naturalWidth));
+        const said = document.createElement('div');
+        said.className = 'face-big-said';
+        said.textContent = btn.dataset.faceFrom ? `${btn.dataset.faceName}, ${btn.dataset.faceFrom}` : btn.dataset.faceName;
+        // (The card is as wide as the picture, or a little wider for the words under a small one.)
+        said.style.width = `${Math.max(side, FACE_SAID_PX)}px`;
+        img.style.margin = '0 auto';
+        box.append(img, said);
+        document.body.append(box);
+        placeFace();
+      };
+      img.src = faceSized(btn.dataset.face, FACE_BIG_FETCH_PX);
+    }
+    /** Puts the larger picture beside the small one, to its right (or its left, where the window
+     * ends), inside the window; where the small one has been scrolled out of view, takes it away. */
+    function placeFace() {
+      if (!faceBig || !faceBig.box.isConnected) return;
+      const { box, from } = faceBig, r0 = from.getBoundingClientRect();
+      if (!from.isConnected || r0.bottom < 0 || r0.top > innerHeight || !r0.width) { hideFace(); return; }
+      const w = box.offsetWidth, h = box.offsetHeight;
+      const left = r0.right + 10 + w <= innerWidth - 8 ? r0.right + 10 : Math.max(8, r0.left - 10 - w);
+      box.style.left = `${Math.round(left)}px`;
+      box.style.top = `${Math.round(Math.min(Math.max(8, r0.top + r0.height / 2 - h / 2), innerHeight - h - 8))}px`;
+    }
+    function hideFace() {
+      clearTimeout(faceWait);
+      if (!faceBig) return;
+      faceBig.watch.disconnect();
+      faceBig.box.remove();
+      faceBig = null;
+    }
+    function faceRedrawn(url) {
+      hideFace();
+      const at = facePointer && document.elementFromPoint(facePointer.x, facePointer.y);
+      const btn = at && at.closest && at.closest('.face-btn');
+      if (btn && btn.dataset.face === url && el.contains(btn)) showFace(btn);
+    }
+    const faceAt = (e) => (e.target instanceof Element ? e.target.closest('.face-btn') : null);
+    const onFacePointer = (e) => { facePointer = e.pointerType === 'touch' ? null : { x: e.clientX, y: e.clientY }; };
+    const onFaceOver = (e) => {
+      const btn = faceAt(e);
+      if (!btn || e.pointerType === 'touch') return;
+      clearTimeout(faceWait);
+      faceWait = setTimeout(() => showFace(btn), FACE_REST_MS);
+    };
+    const onFaceOut = (e) => {
+      const btn = faceAt(e);
+      if (!btn || btn.contains(e.relatedTarget)) return;
+      clearTimeout(faceWait);
+      if (faceBig && !faceBig.held) hideFace();
+    };
+    const onFaceFocus = (e) => { const btn = faceAt(e); if (btn && btn.matches(':focus-visible')) showFace(btn, true); };
+    const onFaceBlur = (e) => { if (faceAt(e) && faceBig && faceBig.held) hideFace(); };
+    const onFaceTap = (e) => {
+      const btn = faceAt(e);
+      if (!btn) { if (faceBig) hideFace(); return; }
+      clearTimeout(faceWait);
+      if (faceBig && faceBig.from === btn) hideFace(); else showFace(btn);
+    };
+    // (In the capture phase: the larger picture is over everything else, so Escape takes it away
+    // alone, and not also the name field under it.)
+    const onFaceKey = (e) => { if (e.key === 'Escape' && faceBig) { e.preventDefault(); e.stopImmediatePropagation(); hideFace(); } };
+    document.addEventListener('pointermove', onFacePointer, { passive: true });
+    el.addEventListener('pointerover', onFaceOver);
+    el.addEventListener('pointerout', onFaceOut);
+    el.addEventListener('focusin', onFaceFocus);
+    el.addEventListener('focusout', onFaceBlur);
+    document.addEventListener('click', onFaceTap, true);
+    document.addEventListener('keydown', onFaceKey, true);
+    // (Where the page, the transcript or the panel scrolls, the larger picture follows the small one, while that is in view.)
+    window.addEventListener('scroll', placeFace, { passive: true });
+    el.addEventListener('scroll', placeFace, { passive: true, capture: true });
 
     /** The small mark beside a name a machine gave: where it came from, and why on hover. */
     function sourceMark(w) {
@@ -1727,9 +1877,9 @@
       const seen = new Set();
       // Where any of them has a picture, each row's colour has a place of the picture's size, so
       // that the names line up; a picture that can't be had leaves the colour showing.
-      const withFaces = order.some((v) => faceOf(v));
+      const withFaces = order.some(facePromised);
       const mark = (v) => (!withFaces ? html`<span class="swatch"></span>`
-        : html`<span class="face-slot"><span class="swatch"></span>${v != null && faceOf(v) ? faceImg(faceOf(v)) : ''}</span>`);
+        : html`<span class="face-slot"><span class="swatch"></span>${v != null && faceOf(v) ? faceImg(faceOf(v), plainName(v), true) : ''}</span>`);
       const row = (v) => {
         const w = whoOf(v), src = NAME_SOURCES[w.source], stat = statOf(v), room = roomOf(v);
         const machine = src && src.icons && w.source !== 'phone';
@@ -1742,7 +1892,7 @@
         return html`<div class="voice ${open ? 'open' : ''}" data-voice="${v}" style="${colour(slots[v])}">
           <div class="voice-head">${mark(v)}
             <button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
-            ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
+            ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag" title="This voice is one of the room at ${room.name}’s tile in the call">in the room at ${room.name}’s tile</span>` : ''}
             <span class="grow"></span>
             ${stat ? html`<span class="share">${first ? pct(stat.share) : 'same person'}</span>` : nobody ? html`<span class="share" title="Written while no voice was heard">no voice heard</span>` : ''}
             <button class="icon-btn sm" type="button" data-expand="v${v}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${plainName(v)}">${icon('down')}</button></div>
@@ -1997,7 +2147,15 @@
           toast(`Not ${b.dataset.name}: it won't be offered again here`);
           return;
         }
-        if ('tellVoices' in b.dataset) { queue(b, '/speakers', 'Telling the voices apart'); return; }
+        if ('tellVoices' in b.dataset) {
+          // The voices are numbered afresh: what becomes of the lines given to somebody else is said first.
+          const given = data.summary.recordings.reduce((n, x) => n + (x.speakersCorrected || 0), 0);
+          if (given && !confirm(`Telling the voices apart again numbers them afresh. Of the ${plural(given, 'line')} you gave to somebody else, `
+            + 'those given to a new speaker, to a name or a person, to a voice you named, or to a voice that is heard again stay theirs; those given to a voice nobody named that isn’t heard again go back to whoever the model hears. Continue?')) return;
+          queue(b, '/speakers', 'Telling the voices apart');
+          return;
+        }
+        if (onLineMenuClick(b)) return;
         if ('recap' in b.dataset) { writeRecap(b); return; }
         if (b.dataset.done) { markDone(b); return; }
         if (b.dataset.sample) { playSample(Number(b.dataset.sample)); return; }
@@ -2028,7 +2186,13 @@
         if (b.dataset.reviewMs) { const ms = Number(b.dataset.reviewMs); if (Number.isFinite(ms)) seekTo(Math.max(0, ms), true); return; }
         if (b.id === 'now-pill') { setFollow(true); return; }
         if ('openTranscribe' in b.dataset) { const more = $('#more', el); if (more) { more.click(); const picker = $('#model', el); if (picker) picker.focus(); } e.stopPropagation(); return; }
-        if (b.classList.contains('edit-btn')) { const line = b.closest('.line'); if (line && !editing) startEdit(line, Number(line.dataset.i)); return; }
+        if (b.classList.contains('edit-btn')) {
+          // A line's pencil opens its menu, and closes it again.
+          const line = b.closest('.line');
+          if (line && linePop && linePop.i === Number(line.dataset.i)) closeLineMenu(true);
+          else if (line && !editing) openLineMenu(Number(line.dataset.i));
+          return;
+        }
         if (b.classList.contains('t')) {
           // A time in the margin: play from the line it stands beside.
           const line = (b.closest('.para') || b.closest('.turn')).querySelector('.line');
@@ -2038,12 +2202,22 @@
         return;
       }
       const line = e.target.closest('#transcript .line');
-      if (line && !editing && !e.target.closest('.name-pop')) seekTo(Math.max(0, segs()[Number(line.dataset.i)].s - LINE_LEAD_MS), true);
+      if (line && !editing && !e.target.closest('.name-pop, .line-pop')) {
+        setHand(Number(line.dataset.i)); // (on a touch screen, how a line's pencil is had)
+        seekTo(Math.max(0, segs()[Number(line.dataset.i)].s - LINE_LEAD_MS), true);
+      }
     };
     /** A click anywhere else puts the name field under a name in the transcript away, and so does Escape. */
     // (By where the click was when it happened: what was clicked may have been drawn again since.)
-    const onOutside = (e) => { if (naming != null && namingAt && !e.composedPath().some((n) => n instanceof Element && n.matches('.name-pop, [data-name-voice]'))) closeNaming(); };
-    const onEscape = (e) => { if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); } };
+    const onOutside = (e) => {
+      const path = e.composedPath();
+      if (naming != null && namingAt && !path.some((n) => n instanceof Element && n.matches('.name-pop, [data-name-voice]'))) closeNaming();
+      if (linePop && !path.some((n) => n instanceof Element && n.matches('.line-pop, .edit-btn'))) closeLineMenu();
+    };
+    const onEscape = (e) => {
+      if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); }
+      else if (e.key === 'Escape' && hand >= 0 && !editing && !linePop) setHand(-1); // the pencil shown on a touch screen put away
+    };
     // (On the view and the document, which outlive this page: taken off again when the page is left.)
     el.addEventListener('submit', onNamed);
     el.addEventListener('click', onClick);
@@ -2112,6 +2286,7 @@
       }
       // Who spoke each line, where the recording has speaker turns: once a turn, not on every line.
       const voices = (data.speakers && data.speakers[info.id]) || [];
+      const fixed = (data.corrected && data.corrected[info.id]) || {}; // the lines a person gave to somebody else
       const names = data.voiceNames || {};
       const { slots } = voiceColours();
       const personOf = (v) => (v == null || !names[v] ? null : whoOf(v).name ? `n:${oneName(whoOf(v).name)}` : `v:${v}`);
@@ -2129,10 +2304,10 @@
           } else {
             const w = whoOf(v), room = roomOf(v), face = faceOf(v);
             // (Their picture stands in the margin, over the top of their colour's rail: the names
-            // of turns with a picture and without one line up.)
-            parts.push(html`<section class="turn ${face ? 'has-face' : ''}" style="${colour(slots[v])}"><div class="turn-head">${face ? faceImg(face) : ''}${time(seg)}
+            // of turns with a picture and without one line up. The name stands alone: the room a
+            // voice is in, said beside it, read as if it were the speaker; the Speakers tab says it.)
+            parts.push(html`<section class="turn ${face ? 'has-face' : ''}" style="${colour(slots[v])}"><div class="turn-head">${face ? faceImg(face, plainName(v)) : ''}${time(seg)}
               <button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
-              ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
               ${!w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
             asked.add(v);
           }
@@ -2141,15 +2316,32 @@
           parts.push(raw('</p><p class="para">'), time(seg));
           paraStart = seg.s; paraLines = 0;
         }
-        parts.push(html`<span class="line" data-i="${i}" title="${fmtTime(seg.s)}"><span class="line-text">${seg.t}</span><button class="edit-btn" type="button" title="Edit this line" aria-label="Edit line">${icon('edit')}</button></span> `);
+        const was = String(i) in fixed ? fixed[String(i)] : undefined;
+        const said = was === undefined ? fmtTime(seg.s) : `${fmtTime(seg.s)} · ${v != null ? plainName(v) : 'nobody'}, as you said (the machine had ${was != null ? plainName(was) : 'nobody'})`;
+        parts.push(html`<span class="line ${i === hand ? 'hand' : ''} ${was === undefined ? '' : 'said'}" data-i="${i}" title="${said}"><span class="line-text">${seg.t}</span><button class="edit-btn" type="button" title="Correct this line, or who said it" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button></span> `);
         paraLines += 1;
         lastEnd = seg.e;
       });
       parts.push(raw('</p></section>'));
+      box.classList.toggle('with-faces', anyFaces());
       box.innerHTML = out(parts);
+      // A turn with lines a person gave to its speaker says so, quietly, beside the name.
+      $$('.turn', box).forEach((t) => {
+        const n = $$('.line.said', t).length, head = $('.turn-head', t);
+        if (n && head) head.insertAdjacentHTML('beforeend', out(html`<span class="said-tag" title="${n === 1 ? 'A line of this turn was' : `${n} lines of this turn were`} given to this speaker by hand">corrected</span>`));
+      });
       box.ondblclick = (e) => {
         const line = e.target.closest('.line');
         if (line && e.target.closest('.line-text') && !editing) startEdit(line, Number(line.dataset.i));
+      };
+      box.onpointermove = onLinePointer;
+      box.onpointerleave = (e) => { if (e.pointerType !== 'touch') leaveLines(); };
+      box.oncontextmenu = (e) => {
+        // A right click on a line opens its menu where it is, unless words are picked out to copy.
+        const line = e.target.closest('.line');
+        if (!line || editing || e.target.closest('.line-pop') || String(getSelection()).trim()) return;
+        e.preventDefault();
+        openLineMenu(Number(line.dataset.i));
       };
       bindTranscribe();
       markActive(audio.currentTime * 1000, true);
@@ -2204,6 +2396,223 @@
       textEl.addEventListener('keydown', onKey);
       textEl.addEventListener('blur', onBlur);
     }
+
+    // -- a line's controls -------------------------------------------------------------
+    // A line's pencil stands in the margin beside the row where the line ends, and is shown for
+    // the line "in hand": the one the pointer is on, the one last tapped or clicked (a touch
+    // screen has no pointer that hovers), or the one the keyboard has reached. A line often ends
+    // in the middle of a row, so on the way to its pencil the pointer crosses the line after it:
+    // the pencil stays with its line while the pointer heads for it (or is in the margin), and
+    // goes to the line crossed only if the pointer stays there. Nothing of this follows the
+    // playback. The pencil opens the line's menu (so does a right click on the line): its words,
+    // and who said it.
+    const HAND_SETTLE_MS = 350;
+    let trail = [], handTimer = 0;
+    function setHand(i) {
+      clearTimeout(handTimer);
+      if (i === hand) return;
+      const box = $('#transcript', el);
+      const before = box && hand >= 0 ? box.querySelector(`.line[data-i="${hand}"]`) : null;
+      if (before) before.classList.remove('hand');
+      const now = box && i >= 0 ? box.querySelector(`.line[data-i="${i}"]`) : null;
+      if (now) now.classList.add('hand');
+      hand = i;
+      // The pencil the keyboard was at goes with it: lines that end in one row have their pencils in one place.
+      const at = document.activeElement;
+      if (at && at.classList && at.classList.contains('edit-btn') && at.closest('.line') !== now) at.blur();
+    }
+    /** Whether the pointer is on its way to the pencil of the line in hand (or barely moving). */
+    function towardControls(e) {
+      const b = hand >= 0 ? $(`#transcript .line[data-i="${hand}"] > .edit-btn`, el) : null;
+      if (!b || trail.length < 2) return false;
+      const r0 = b.getBoundingClientRect(), from = trail[0];
+      const vx = e.clientX - from.x, vy = e.clientY - from.y, speed = Math.hypot(vx, vy);
+      const tx = Math.min(Math.max(e.clientX, r0.left), r0.right) - e.clientX, ty = Math.min(Math.max(e.clientY, r0.top), r0.bottom) - e.clientY;
+      const far = Math.hypot(tx, ty);
+      if (speed < 3 || far < 1) return true;
+      return (vx * tx + vy * ty) / (speed * far) > 0.7;
+    }
+    function onLinePointer(e) {
+      if (e.pointerType === 'touch' || linePop || editing) return;
+      const t = performance.now();
+      trail.push({ x: e.clientX, y: e.clientY, t });
+      while (trail.length > 2 && t - trail[0].t > 120) trail.shift();
+      const line = e.target.closest('.line');
+      const i = line ? Number(line.dataset.i) : -1;
+      clearTimeout(handTimer);
+      if (i < 0 || i === hand) return; // in the margin, or between paragraphs: the pencil stays where it is
+      if (hand >= 0 && towardControls(e)) { handTimer = setTimeout(() => setHand(i), HAND_SETTLE_MS); return; }
+      setHand(i);
+    }
+    function leaveLines() {
+      clearTimeout(handTimer);
+      trail = [];
+      if (!linePop && !($('#transcript', el) || document.body).contains(document.activeElement)) setHand(-1);
+    }
+    /** The lines after a line in its turn, as the page shows the turn. */
+    const restOfTurn = (line) => {
+      const turn = line && line.closest('.turn'), i = line ? Number(line.dataset.i) : -1;
+      return turn ? $$('.line', turn).map((x) => Number(x.dataset.i)).filter((k) => k > i) : [];
+    };
+    const isFixed = (i) => String(i) in (((data.corrected || {})[rec().id]) || {});
+
+    function openLineMenu(i, step = 'menu') {
+      if (editing) return;
+      closeNaming();
+      const rest = linePop && linePop.i === i ? linePop.rest : false;
+      $$('.line-pop', el).forEach((p) => p.remove());
+      setHand(i);
+      linePop = { i, step, rest };
+      drawLineMenu();
+    }
+    function closeLineMenu(focus = false) {
+      if (!linePop) return false;
+      const i = linePop.i;
+      linePop = null;
+      $$('.line-pop', el).forEach((p) => p.remove());
+      const box = $('#transcript', el);
+      if (box) box.style.paddingBottom = '';
+      const b = focus ? $(`#transcript .line[data-i="${i}"] > .edit-btn`, el) : null;
+      if (b) b.focus({ preventScroll: true });
+      return true;
+    }
+    function drawLineMenu() {
+      $$('.line-pop', el).forEach((p) => p.remove());
+      const box = $('#transcript', el);
+      if (box) box.style.paddingBottom = '';
+      const line = linePop && $(`#transcript .line[data-i="${linePop.i}"]`, el);
+      const turn = line && line.closest('.turn');
+      if (!turn) { linePop = null; return; }
+      const made = document.createElement('div');
+      made.innerHTML = out(linePop.step === 'who' ? whoPicker(line) : lineMenu(line));
+      const pop = made.firstElementChild;
+      turn.appendChild(pop);
+      // Under the row where the line ends, by its pencil; over the line where there is no room
+      // under it in view and there is over it; else the transcript makes room for it at its foot
+      // (a page that scrolls ends at the transcript's foot), until it is put away.
+      const b = $('.edit-btn', line).getBoundingClientRect(), t = turn.getBoundingClientRect();
+      pop.style.top = `${Math.round(b.bottom - t.top + 4)}px`;
+      const band = readingBand(), r0 = pop.getBoundingClientRect(), row = line.getClientRects()[0], tabs = $('#view-tabs', el);
+      const over = Math.max(band.top, tabs && tabs.offsetHeight ? tabs.getBoundingClientRect().bottom + 8 : 0); // (the tabs of a narrow window, where they are)
+      if (r0.bottom > band.bottom && row && row.top - r0.height - 4 >= over) pop.style.top = `${Math.round(row.top - t.top - r0.height - 4)}px`;
+      else if (r0.bottom > band.bottom && box) {
+        const past = r0.bottom - box.getBoundingClientRect().bottom;
+        if (past > 0) box.style.paddingBottom = `${Math.ceil(parseFloat(getComputedStyle(box).paddingBottom) + past + 12)}px`;
+      }
+      pop.scrollIntoView({ block: 'nearest' });
+      const first = $('button:not([disabled]):not([aria-checked="false"])', pop);
+      if (first) first.focus({ preventScroll: true });
+    }
+    function lineMenu(line) {
+      const info = recInfo(), i = Number(line.dataset.i), v = ((data.speakers || {})[info.id] || [])[i];
+      const fixed = (data.corrected || {})[info.id] || {}, back = String(i) in fixed;
+      const was = back ? fixed[String(i)] : null;
+      const more = back ? restOfTurn(line).filter(isFixed) : [];
+      const why = info.cannotCorrectSpeakers;
+      return html`<div class="line-pop" role="menu" aria-label="The line at ${fmtTime(segs()[i].s)}">
+        <button type="button" role="menuitem" data-line-act="edit">${icon('edit')}<span>Correct the words<span class="desc">Or double-click the line</span></span></button>
+        <button type="button" role="menuitem" data-line-act="who" ${why ? 'disabled' : ''}>${icon('user')}<span>Somebody else said this<span class="desc">${why || (v != null ? `Now ${plainName(v)}` : 'Now nobody')}</span></span></button>
+        ${back ? html`<button type="button" role="menuitem" data-line-act="back">${icon('undo')}<span>Give it back to ${was != null ? plainName(was) : 'nobody'}<span class="desc">Whom the machine had for it</span></span></button>` : ''}
+        ${more.length ? html`<button type="button" role="menuitem" data-line-act="back-rest">${icon('undo')}<span>Give back the rest of the turn too<span class="desc">${plural(more.length + 1, 'line')} you gave</span></span></button>` : ''}
+      </div>`;
+    }
+    /** Who said a line: one of the meeting's speakers (a person once, by a voice of this
+     * recording where they have one), a person of the voice library, a name typed, or a new
+     * speaker; for the line, or from it to the end of its turn. */
+    function whoPicker(line) {
+      const info = recInfo(), i = Number(line.dataset.i), v = ((data.speakers || {})[info.id] || [])[i];
+      const { order, slots } = voiceColours();
+      const here = new Set(((data.speakers || {})[info.id] || []).filter((x) => x != null));
+      const keyOf = (x) => (whoOf(x).name ? `n:${oneName(whoOf(x).name)}` : `v:${x}`);
+      const people = new Map();
+      for (const x of order) {
+        const had = people.get(keyOf(x));
+        if (had == null || (!here.has(had) && here.has(x))) people.set(keyOf(x), x);
+      }
+      const named = new Set(order.map((x) => whoOf(x).name).filter(Boolean).map(oneName));
+      const library = (data.who.library || []).filter((p) => !named.has(oneName(p.name)));
+      const now = v != null ? keyOf(v) : null, rest = restOfTurn(line);
+      return html`<div class="line-pop who-pop" role="dialog" aria-label="Who said the line at ${fmtTime(segs()[i].s)}">
+        <div class="pop-head">Who said this?</div>
+        ${rest.length ? html`<div class="scope" role="radiogroup" aria-label="Which lines">
+          <button type="button" role="radio" aria-checked="${linePop.rest ? 'false' : 'true'}" data-line-scope="line">This line</button>
+          <button type="button" role="radio" aria-checked="${linePop.rest ? 'true' : 'false'}" data-line-scope="rest">To the turn’s end (${rest.length + 1})</button></div>` : ''}
+        <div class="pick-list">
+          ${[...people.entries()].map(([key, x]) => html`<button type="button" data-to-voice="${x}" ${key === now ? 'disabled aria-current="true"' : ''}><span class="swatch" style="${colour(slots[x])}"></span><span class="grow">${plainName(x)}</span>${key === now ? html`<span class="desc">now</span>` : ''}</button>`)}
+          ${library.map((p) => html`<button type="button" data-to-person="${p.id}"><span class="swatch hollow"></span><span class="grow">${p.name}</span><span class="desc">voice library</span></button>`)}
+        </div>
+        <form class="pick-name"><input class="input" name="name" list="known-people" placeholder="Somebody else…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Who said it, by name"><button class="btn sm" type="submit">Give</button></form>
+        <button type="button" class="pick-new" data-to-new>${icon('plus')}<span>A new speaker<span class="desc">Somebody nobody has named yet</span></span></button>
+      </div>`;
+    }
+    /** Says who said lines (by number), or gives them back (``to``: {back: true}), and shows the
+     * session as it then is. */
+    async function sayWho(lines, to) {
+      const ss = segs(), at = lines[0];
+      try {
+        data = await api(`/sessions/${encodeURIComponent(sid)}/recordings/${encodeURIComponent(rec().id)}/speakers`,
+          { method: 'PUT', json: { lines, s: lines.map((k) => ss[k].s), e: lines.map((k) => ss[k].e), ...to } });
+      } catch (e) {
+        if (e.status !== 409) { toast(e.message, 'err'); return false; }
+        // The lines are not those the page has any more (cut where the speaker changes, say):
+        // it is shown as it is now, to be done again there.
+        closeLineMenu();
+        toast('The transcript has changed since it was shown here. Here it is as it is now: try again.', 'err');
+        await refresh(true);
+        return false;
+      }
+      linePop = null;
+      lastSig = signature(data);
+      redraw();
+      const v = ((data.speakers || {})[rec().id] || [])[at];
+      const who = v != null ? plainName(v) : 'nobody';
+      toast(to.back ? `${lines.length > 1 ? `${plural(lines.length, 'line')} given` : 'Given'} back to ${who}` : `${lines.length > 1 ? plural(lines.length, 'line') : 'The line'} given to ${who}`);
+      const b = $(`#transcript .line[data-i="${at}"] > .edit-btn`, el);
+      if (b) b.focus({ preventScroll: true });
+      return true;
+    }
+    /** What a click in a line's menu does; true if it was one. */
+    function onLineMenuClick(b) {
+      if (!b.closest('.line-pop') || !linePop) return false;
+      const p = linePop, line = $(`#transcript .line[data-i="${p.i}"]`, el);
+      const lines = () => [p.i, ...(p.rest ? restOfTurn(line) : [])];
+      if (b.dataset.lineAct === 'edit') { closeLineMenu(); if (line) startEdit(line, p.i); }
+      else if (b.dataset.lineAct === 'who') openLineMenu(p.i, 'who');
+      else if (b.dataset.lineAct === 'back') sayWho([p.i], { back: true });
+      else if (b.dataset.lineAct === 'back-rest') sayWho([p.i, ...restOfTurn(line).filter(isFixed)], { back: true });
+      else if (b.dataset.lineScope) { linePop.rest = b.dataset.lineScope === 'rest'; drawLineMenu(); $(`[data-line-scope="${b.dataset.lineScope}"]`, el).focus({ preventScroll: true }); }
+      else if (b.dataset.toVoice) sayWho(lines(), { voice: Number(b.dataset.toVoice) });
+      else if (b.dataset.toPerson) sayWho(lines(), { person: b.dataset.toPerson });
+      else if ('toNew' in b.dataset) sayWho(lines(), { new: true });
+      return true;
+    }
+    const onLineName = (e) => {
+      const f = e.target.closest('.pick-name');
+      if (!f || !linePop) return;
+      e.preventDefault();
+      const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
+      if (!name) { f.elements.name.focus(); return; }
+      const line = $(`#transcript .line[data-i="${linePop.i}"]`, el);
+      sayWho([linePop.i, ...(linePop.rest ? restOfTurn(line) : [])], { name });
+    };
+    // In a line's menu the arrow keys go from one choice to the next, and Escape puts it away.
+    // Space and Enter there choose (the player's keys are not the menu's, however it was opened).
+    const onLineMenuKey = (e) => {
+      const pop = e.target.closest && e.target.closest('.line-pop');
+      if (!pop) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLineMenu(true); return; }
+      if ([' ', 'Enter', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) { e.stopPropagation(); return; }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !isTyping(e.target)) {
+        const all = $$('button:not([disabled])', pop), k = all.indexOf(e.target);
+        e.preventDefault(); e.stopPropagation();
+        all[(k + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
+      }
+    };
+    // The keyboard at a line's pencil makes that line the one in hand.
+    const onLineFocus = (e) => { const b = e.target.closest && e.target.closest('#transcript .edit-btn'); if (b) setHand(Number(b.closest('.line').dataset.i)); };
+    el.addEventListener('submit', onLineName);
+    el.addEventListener('keydown', onLineMenuKey, true);
+    el.addEventListener('focusin', onLineFocus);
 
     /** Highlights the transcript line and the word at the playback position, and the note. */
     function markActive(pos, force = false) {
@@ -2372,7 +2781,7 @@
       }
       fresh.jobs.filter((j) => j.status === 'queued' || j.status === 'running').forEach((j) => wasActive.add(j.id));
       // Something is being typed or picked: a name, a correction, the title, a menu's choice.
-      const busy = editing || naming != null || (document.activeElement && document.activeElement.id === 'title') || $$('.menu-pop', el).some((m) => !m.hidden);
+      const busy = editing || naming != null || linePop != null || (document.activeElement && document.activeElement.id === 'title') || $$('.menu-pop', el).some((m) => !m.hidden);
       if (changed && busy) {
         // Keep what's on screen (and what an edit refers to) until the edit is done; the next
         // refresh after it brings the new content.
@@ -2469,6 +2878,16 @@
         document.removeEventListener('keydown', onEscape);
         document.removeEventListener('keydown', onSlideKey, true);
         el.removeEventListener('error', onFaceError, true);
+        hideFace();
+        el.removeEventListener('pointerover', onFaceOver);
+        el.removeEventListener('pointerout', onFaceOut);
+        el.removeEventListener('focusin', onFaceFocus);
+        el.removeEventListener('focusout', onFaceBlur);
+        el.removeEventListener('scroll', placeFace, { capture: true });
+        document.removeEventListener('click', onFaceTap, true);
+        document.removeEventListener('keydown', onFaceKey, true);
+        document.removeEventListener('pointermove', onFacePointer);
+        window.removeEventListener('scroll', placeFace);
         closeSlide(false); // (the keyboard stays where it went: the page is being left)
         gone = true;
         window.removeEventListener('wheel', stopFollow);
@@ -2477,6 +2896,10 @@
         el.removeEventListener('scroll', onScroll, { capture: true });
         el.removeEventListener('submit', onNamed);
         el.removeEventListener('click', onClick);
+        el.removeEventListener('submit', onLineName);
+        el.removeEventListener('keydown', onLineMenuKey, true);
+        el.removeEventListener('focusin', onLineFocus);
+        clearTimeout(handTimer);
         el.classList.remove('view-session');
       },
     };
@@ -2827,6 +3250,21 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       let lib, now;
       try { [lib, now] = await Promise.all([api('/people'), api('/settings')]); } catch (err) { return; }
       const where = (x) => html`${x.title || 'a session'}${x.date ? ` (${fmtDate(x.date)})` : ''}`;
+      // A person's picture, kept from the last meeting in which they had a tile of their own, is
+      // shown wherever their voice is named. It can be forgotten; none is kept again until it is
+      // allowed again. A person without one has the picture's place, empty, so that the names line up.
+      const personFace = (p) => (p.picture ? html`<img class="person-face" src="${p.picture.url}" alt="" loading="lazy" decoding="async" width="36" height="36">`
+        : html`<span class="person-face none" aria-hidden="true"></span>`);
+      const pictureLine = (p) => {
+        if (p.picture) {
+          const from = p.prints.find((x) => x.session === p.picture.session);
+          return html`<div>Picture from ${from ? where(from) : where({ date: p.picture.date })}, shown wherever they are named.</div>
+            <div><button class="link small" type="button" data-forget-picture="${p.id}" data-name="${p.name}">Forget the picture</button> · none is kept again until you allow it</div>`;
+        }
+        if (p.keepPicture) return html`<div>No picture yet: one is kept from a meeting where they have a tile of their own on the screen.</div>`;
+        return html`<div>No picture is kept: it was forgotten.</div>
+          <div><button class="link small" type="button" data-allow-picture="${p.id}">Allow one again</button> · kept from the next meeting where they have a tile of their own</div>`;
+      };
       // What the model that tells voices apart is called, if one is set up.
       const teller = info.speakerModel ? (info.models.find((m) => m.id === info.speakerModel) || {}).name || info.speakerModel : null;
       box.innerHTML = out(html`
@@ -2838,9 +3276,10 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
         ${teller && typeof now.autoTellVoices === 'boolean' ? html`<label class="toggle"><input type="checkbox" id="auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>
         <span class="muted small">A recording transcribed by a model that doesn't say who speaks is then listened to by ${teller} for its speaker turns, with a picture or without. Switched off, the Speakers tab of a session's page has a button for it.</span>` : ''}
-        <div class="people">${lib.people.length ? lib.people.map((p) => html`<div class="model-row" data-person="${p.id}">
-          <div><strong>${p.name}</strong><div class="muted small">${plural(p.prints.length, 'print')}, ${fmtDuration(p.seconds * 1000)} of speech:
-            ${p.prints.map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${Math.round(x.seconds)} s`)}</div></div>
+        <div class="people">${lib.people.length ? lib.people.map((p) => html`<div class="model-row person" data-person="${p.id}">
+          <div class="person-main">${personFace(p)}<div><strong>${p.name}</strong><div class="muted small">${plural(p.prints.length, 'print')}, ${fmtDuration(p.seconds * 1000)} of speech:
+            ${p.prints.map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${Math.round(x.seconds)} s`)}</div>
+            <div class="muted small person-picture">${pictureLine(p)}</div></div></div>
           <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
         </div>`) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>`);
       const flip = (id, key) => $(id, box) && $(id, box).addEventListener('change', async (e) => {
@@ -2856,6 +3295,17 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         try { await api(`/people/${b.dataset.rename}`, { method: 'PATCH', json: { name: name.trim() } }); toast('Renamed'); } catch (err) { toast(err.message, 'err'); }
         renderWho();
       }));
+      $$('[data-forget-picture]', box).forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm(`Forget ${b.dataset.name}'s picture? Meetings in which they have no tile of their own won't show it, and none is kept of them again until you allow it.`)) return;
+        try { await api(`/people/${b.dataset.forgetPicture}/picture`, { method: 'DELETE' }); toast('Picture forgotten'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
+      $$('[data-allow-picture]', box).forEach((b) => b.addEventListener('click', async () => {
+        try { await api(`/people/${b.dataset.allowPicture}`, { method: 'PATCH', json: { keepPicture: true } }); toast('A picture will be kept again'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
+      // (A person's picture that can't be had leaves its place empty.)
+      $$('img.person-face', box).forEach((img) => img.addEventListener('error', () => { img.replaceWith(Object.assign(document.createElement('span'), { className: 'person-face none' })); }));
       $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {
         if (!confirm(`Delete ${b.dataset.name} from the voice library, with their voiceprints? The names you gave in sessions stay; names that only matching gave go.`)) return;
         try { await api(`/people/${b.dataset.forget}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }

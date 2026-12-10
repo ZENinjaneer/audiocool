@@ -20,6 +20,12 @@ another model's transcript (``turns``, see turns.py), and the session's recap, w
 model writes (``recap``, see recap.py). The phone never writes that file, so even if the phone (or a sync
 tool) overwrites session.json, the desktop's transcripts and names survive and are merged back in.
 
+A transcript the desktop holds may also keep what a person said about who said its lines
+(``corrections``, see ``Library.set_line_speakers``). Its own ``speakers`` stay what the machine
+found; the corrections are laid over them where the session is put together (``merge``), so
+that the screen read again or the voices told apart afresh change the machine's part and
+leave the person's, and a line given back is the machine's again.
+
 The slides found in a recording's kept picture (``slides`` in the sidecar, by recording) have
 their pictures in a folder of the session's own, ``slides/slide-<recording number>-<batch>-<n>.jpg``.
 They are the desktop's alone: the phone neither sends nor gets them, and its backups don't look
@@ -27,6 +33,10 @@ into folders within a session's. They outlive the kept picture they were found i
 while a copy of ``session.json`` that lacks their recording is in place (the phone's own lacks
 the recordings made on the desktop): they go when the recording is taken back
 (``discard_recording``) or the session is deleted.
+
+Where a voice's picture is cut from its own tile (portraits.py) is kept there too, as
+``portraits`` by recording, so that the page needn't look at the video to show it and shows the
+same picture each time. A version that doesn't know it leaves it as it is.
 """
 
 from __future__ import annotations
@@ -80,6 +90,11 @@ class NotFound(LookupError):
     """Unknown session, recording or file; the API turns it into a 404 response."""
 
 
+class Changed(BadInput):
+    """What a change was asked of is not as it was when it was shown (a transcript's lines, cut or
+    made again meanwhile); the API turns it into a 409 response, for the page to show it afresh."""
+
+
 def new_sidecar() -> dict:
     return {"version": 1, "transcripts": {}, "audio": {}}
 
@@ -107,6 +122,9 @@ def clean_sidecar(raw: Any) -> dict:
             speakers, voices = _clean_speakers(record.pop("speakers", None), record.pop("voices", None))
             if speakers:
                 record.update(speakers=speakers, voices=voices)
+            said = _clean_corrections(record.pop("corrections", None))
+            if said is not None:
+                record["corrections"] = said
             out["transcripts"][str(rid)] = record
     if isinstance(raw.get("audio"), dict):
         out["audio"] = {k: v for k, v in raw["audio"].items() if isinstance(v, dict)}
@@ -133,6 +151,8 @@ def clean_sidecar(raw: Any) -> dict:
         kept = {str(rec_id): found for rec_id, found in raw["slides"].items() if isinstance(found, dict)}
         if kept:
             out["slides"] = kept
+    _tidy_corrections(out)
+    _restore_made_names(out)
     return out
 
 
@@ -198,6 +218,131 @@ def _clean_speakers(speakers: Any, voices: Any) -> tuple[list[list[int]], list[d
             or len(known) != len(voices) or any(e < s or voice not in ids for s, e, voice in turns)):
         return [], []
     return [list(t) for t in turns], known
+
+
+def _voice_number(value: Any) -> bool:
+    """Whether a value is a voice id the app can read."""
+    return _count(value) is not None and value <= fmt.VOICE_ID_MAX
+
+
+def _clean_corrections(raw: Any) -> dict | None:
+    """What a person said about who said a transcript's lines, as it is kept: each line
+    ``{"s", "e", "t", "voice", "at"}`` (its times and words, and the voice it is given to), with
+    ``name`` and ``person`` where it was given to a name typed in or a person of the voice
+    library; and ``voices``, the voices corrections made for somebody no machine heard.
+    Whatever isn't well formed is left out; None if it isn't that, or says nothing of any line."""
+    if not isinstance(raw, dict):
+        return None
+    lines = []
+    for said in raw.get("lines") if isinstance(raw.get("lines"), list) else []:
+        if (isinstance(said, dict) and _count(said.get("s")) is not None and _count(said.get("e")) is not None and said["e"] >= said["s"]
+                and isinstance(said.get("t"), str) and _voice_number(said.get("voice"))):
+            line = {"s": said["s"], "e": said["e"], "t": said["t"], "voice": said["voice"], "at": _count(said.get("at")) or 0}
+            if naming.clean_name(said.get("name")):
+                line["name"] = naming.clean_name(said["name"])
+                if isinstance(said.get("person"), str) and said["person"]:
+                    line["person"] = said["person"]
+            lines.append(line)
+    made = raw.get("voices") if isinstance(raw.get("voices"), list) else []
+    return {"lines": lines, "voices": sorted({v for v in made if _voice_number(v)})} if lines else None
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _line_key(line: dict) -> tuple:
+    """A transcript line as a correction is made for it: its times and its words."""
+    return line["s"], line["e"], _words(line["t"])
+
+
+def _said_of(corrections: list[dict]) -> dict[tuple, dict]:
+    """The corrections by the line they are for (``_line_key``), the latest of two for one line."""
+    return {_line_key(said): said for said in corrections}
+
+
+def _fit_corrections(segments: list[dict], corrections: list[dict]) -> list[dict]:
+    """The corrections that hold for a transcript's lines. Each is for one line, of its times
+    and its words: a line of other times or words is another line, and one that overlaps a
+    corrected line in time (two people talking at once) is not touched by it. Those that are
+    for no line of the transcript are gone."""
+    said = _said_of(corrections)
+    return [{**said[_line_key(seg)], "t": seg["t"]} for seg in segments if _line_key(seg) in said]
+
+
+def _pieces(old: list[dict], new: list[dict]) -> list[int | None]:
+    """For each line of ``new``, the same words as ``old`` cut where the speaker changes, the
+    line of ``old`` it is or is a piece of: the line of its times and words, or else the one
+    line within whose times it lies and among whose words its words are, one after the other.
+    None where no line is, or more than one could be (lines that overlap in time)."""
+    exact = {_line_key(seg): i for i, seg in enumerate(old)}
+    out: list[int | None] = []
+    for seg in new:
+        if _line_key(seg) in exact:
+            out.append(exact[_line_key(seg)])
+            continue
+        words = _words(seg["t"])
+        within = [i for i, o in enumerate(old) if o["s"] <= seg["s"] and seg["e"] <= o["e"] and words and f" {words} " in f" {_words(o['t'])} "]
+        out.append(within[0] if len(within) == 1 else None)
+    return out
+
+
+def _retired_voices(sidecar: dict) -> set[int]:
+    """Every voice id a correction has made in this session, in use or not. None is made again,
+    nor given to a voice a machine finds: what is kept about one (what a machine found of it, a
+    name it was said not to be, a summary's owner) is never taken for somebody else's."""
+    made = sidecar.get("madeVoices")
+    return {v for v in made if _voice_number(v)} if isinstance(made, list) else set()
+
+
+def _restore_made_names(sidecar: dict) -> None:
+    """Gives the voices corrections made the name typed for their lines back, where the sidecar
+    has lost it: a version from before corrections drops the names of voices its session lacks,
+    and these are among them."""
+    records = [r for r in sidecar.get("transcripts", {}).values() if isinstance(r.get("corrections"), dict)]
+    made = {v for r in records for v in r["corrections"]["voices"]}
+    for record in records:
+        for said in record["corrections"]["lines"]:
+            if said["voice"] not in made or not said.get("name"):
+                continue
+            if not isinstance(sidecar.get("names"), dict):
+                sidecar["names"] = {}
+            given = sidecar["names"].setdefault("given", {})
+            if isinstance(given, dict) and str(said["voice"]) not in given:
+                given[str(said["voice"])] = {"name": said["name"], "at": said["at"], **({"person": said["person"]} if said.get("person") else {})}
+
+
+def _machine_voices(record: dict) -> list[int | None] | None:
+    """Who the machine has said each line of a desktop transcript (None: nobody, or no machine
+    has said); None altogether if its turns don't follow its lines."""
+    segments = record.get("segments") or []
+    if not record.get("speakers"):
+        return [None] * len(segments)
+    return fmt.own_turns({"transcript": segments, "speakers": record["speakers"]})
+
+
+def _corrected_turns(record: dict, known: set[int] | None = None) -> tuple[list[list[int]], list[int]] | None:
+    """The speaker turns of a desktop transcript with what a person said about its lines (one
+    for each line that is somebody's, the machine's voice where nobody said otherwise), and the
+    lines that have the person's voice. A correction to a voice not among ``known`` (the
+    session's voices: one of a recording the phone has dropped since, or a damaged file's) is
+    left aside and the line has the machine's voice, for the app reads only turns whose voice is
+    among the voices. None for a transcript nobody has corrected that way (and one whose turns
+    don't follow its lines)."""
+    said = record.get("corrections")
+    own = _machine_voices(record) if isinstance(said, dict) and said.get("lines") else None
+    if own is None:
+        return None
+    index = _said_of(said["lines"])
+    out, fixed = [], []
+    for i, (seg, voice) in enumerate(zip(record["segments"], own)):
+        found = index.get(_line_key(seg))
+        if found is not None and (known is None or found["voice"] in known):
+            voice = found["voice"]
+            fixed.append(i)
+        if voice is not None:
+            out.append([seg["s"], seg["e"], voice])
+    return out, fixed
 
 
 def _sidecar_on_disk(folder: Path) -> dict:
@@ -327,6 +472,14 @@ class Entry:
         found = self.sidecar.get("slides")
         return clean_slides(found.get(rec_id)) if isinstance(found, dict) else None
 
+    def portraits(self) -> dict[str, list[dict]]:
+        """Where in their own tile each pictured voice's picture is cut (portraits.py), by
+        recording: ``{"<recording id>": [{"tile", "moments", "box", "how", "at"}, ...]}``. Only
+        the lists are checked here; naming.own_tiles takes a cut only for its tile and moments."""
+        found = self.sidecar.get("portraits")
+        return {rec_id: [c for c in cuts if isinstance(c, dict)] for rec_id, cuts in found.items() if isinstance(cuts, list)} \
+            if isinstance(found, dict) else {}
+
     def slide_file(self, rec_id: str, name: str) -> Path | None:
         """The picture of one of a recording's slides, by its file's name, if it is here."""
         found = self.slides(rec_id)
@@ -386,6 +539,35 @@ class Entry:
         apart from any transcript: ``{"model", "modelName", "turns": [[start, end, voice], ...]}``."""
         return self.sidecar.get("turns", {}).get(rec_id)
 
+    def corrected_lines(self, rec_id: str) -> dict[int, int | None]:
+        """The lines of a recording's transcript that a person said somebody else said (by their
+        number), each with the voice the machine has for it (None: nobody). Only those whose
+        correction holds: its voice is among the session's (``_corrected_turns``)."""
+        record = self.desktop_transcript(rec_id)
+        made = _corrected_turns(record, set(self.voice_ids())) if record is not None else None
+        if not made:
+            return {}
+        own = _machine_voices(record)
+        return {i: own[i] for i in made[1]}
+
+    def cannot_correct_speakers(self, rec_id: str) -> str | None:
+        """Why who said the lines of a recording's transcript can't be corrected here; None if it
+        can. It can where the desktop holds the transcript with its speakers, or where nobody
+        has told its speakers apart; not where the turns are the phone's, which follow its own
+        reading of the audio and which the desktop doesn't change."""
+        rec = self.recording(rec_id)
+        record = self.desktop_transcript(rec_id)
+        if rec is None or not rec.get("transcript"):
+            return "This recording has no transcript yet."
+        if record is not None and record.get("live"):
+            return "This recording's transcript is still its live text: the whole recording is transcribed first."
+        if record is not None and _machine_voices(record) is None:
+            return "This transcript's speaker turns don't follow its lines, so who said a line can't be changed here."
+        if (record is None or not (record.get("speakers") or _corrected_turns(record) is not None)) and fmt.speaker_turns(rec):
+            return ("Who said each line of this recording was worked out on the phone, and the desktop doesn't change that. "
+                    "Transcribed on this computer, its lines can be given to somebody else here.")
+        return None
+
     def participants(self) -> dict:
         """Who is in this session, for a list of sessions to say: the names in use, how many
         people its voices are (voices with one name are one), and how many names wait for a
@@ -409,7 +591,8 @@ class Entry:
             try:
                 self._statistics = stats.session_statistics(
                     self.session, durations={r["id"]: self.audio_duration_ms(r) for r in recs},
-                    heard={r["id"]: self.audio_turns(r["id"]) for r in recs if self.audio_turns(r["id"])}, screens=screens)
+                    heard={r["id"]: self.audio_turns(r["id"]) for r in recs if self.audio_turns(r["id"])}, screens=screens,
+                    corrected={r["id"]: set(self.corrected_lines(r["id"])) for r in recs})
             except Exception:  # noqa: BLE001 - the figures are an extra: a session is saved and shown without them
                 log.exception("The statistics of session %s could not be worked out", self.id)
                 self._statistics = stats.session_statistics({})
@@ -475,7 +658,9 @@ def merge(base: dict, sidecar: dict) -> dict:
     A desktop transcript that says who spoke brings its speaker turns and voices, in the app's
     own shapes: the turns replace the recording's ``speakers`` and the voices join the session's
     ``voices``, after the phone's own. Turns that were made from a meeting's screen, not heard
-    by a model, say so: ``"speakersFrom": "screen"`` on the recording.
+    by a model, say so: ``"speakersFrom": "screen"`` on the recording. Where a person has said
+    who said lines of it (``corrections``), those lines' turns have the voices the person gave,
+    and a voice a correction made for somebody no machine heard is among the voices.
 
     Every voice then carries the name it goes by (naming.py): one given in the web UI, else the
     phone's, else one a machine source is sure of. A machine's name is marked with where it came
@@ -492,6 +677,7 @@ def merge(base: dict, sidecar: dict) -> dict:
         s["title"] = title["value"]
     transcripts = sidecar.get("transcripts", {})
     found: dict[int, dict] = {}
+    corrected: list[tuple[dict, dict]] = []
     for rec in s.get("recordings", []):
         d = transcripts.get(rec["id"])
         if d is not None:
@@ -504,6 +690,10 @@ def merge(base: dict, sidecar: dict) -> dict:
                     rec["speakersFrom"] = d["speakersFrom"]  # not a model that heard them: the screen
                 for voice in d.get("voices", []):
                     found.setdefault(voice["id"], copy.deepcopy(voice))
+            if _corrected_turns(d) is not None:
+                corrected.append((rec, d))
+                for voice in d["corrections"]["voices"]:
+                    found.setdefault(voice, {"id": voice})
     # session.json on disk is this merged view, so it may hold the desktop's voices and names
     # already: what the phone itself has is that without them.
     phone = _phone_voices(s.get("voices"), sidecar)
@@ -516,6 +706,16 @@ def merge(base: dict, sidecar: dict) -> dict:
             if _phone_named(v, found):
                 found[v["id"]]["name"] = v["name"]
         s["voices"] = [v for v in phone if _voice_id(v) not in found] + list(found.values())
+    # What a person said about who said lines, over the machine's: the recording's turns from
+    # then on, whatever the phone has (one turn a line, as a desktop transcript's), with only
+    # voices that are among the session's.
+    known = {v["id"] for v in fmt.voices(s)}
+    for rec, d in corrected:
+        said, _ = _corrected_turns(d, known)
+        if said:
+            rec["speakers"] = said
+        else:
+            rec.pop("speakers", None)
     if isinstance(s.get("voices"), list):
         known = fmt.voices(s)
         found_out = naming.resolve(sidecar, [v["id"] for v in known], {v["id"]: v["name"] for v in known if "name" in v})
@@ -655,6 +855,114 @@ def _carry_names(sidecar: dict, old: dict | None, new: dict) -> None:
         for voice in before:
             kept.pop(str(voice), None)
         kept.update(moved)
+
+
+def _taken_voices(session: dict, sidecar: dict) -> set[int]:
+    """Every voice id a session has or the desktop has made for it, in use or not, and every
+    one a correction ever made (``_retired_voices``)."""
+    taken = {v["id"] for v in fmt.voices(session)} | _retired_voices(sidecar)
+    for record in sidecar.get("transcripts", {}).values():
+        taken |= {v["id"] for v in record.get("voices", [])} | set((record.get("corrections") or {}).get("voices", []))
+    return taken
+
+
+def _free_voice(taken: set[int], sidecar: dict) -> int:
+    """A new voice for a correction: the first id from ``DESKTOP_VOICE_ID`` up that isn't taken,
+    which is then taken, and kept among those corrections made (``_retired_voices``)."""
+    voice = DESKTOP_VOICE_ID
+    while voice in taken:
+        voice += 1
+    if voice > fmt.VOICE_ID_MAX:
+        raise BadInput("this session has no voice ids left")
+    taken.add(voice)
+    sidecar["madeVoices"] = sorted(_retired_voices(sidecar) | {voice})
+    return voice
+
+
+def _relabel(sidecar: dict, voice: int, label: dict) -> None:
+    """A person has named a voice (``label``, its name and person) or taken its name back
+    (``{}``): the lines given to that voice by a name say that one now, or none."""
+    for record in sidecar.get("transcripts", {}).values():
+        for said in (record.get("corrections") or {}).get("lines", []):
+            if said["voice"] == voice and said.get("name"):
+                said.pop("name", None)
+                said.pop("person", None)
+                said.update(label)
+
+
+def _tidy_corrections(sidecar: dict, copies: bool = True) -> None:
+    """A voice a correction made goes once no correction gives it a line; corrections that say
+    nothing of any line are none; and (``copies``) a copy of the phone's transcript made only to
+    hold them (its words not corrected, no speakers of its own) goes with the last of them, so
+    that the phone's transcript and its speakers are the recording's again."""
+    transcripts = sidecar.get("transcripts", {})
+    used = {said["voice"] for record in transcripts.values() for said in (record.get("corrections") or {}).get("lines", [])}
+    for rec_id, record in list(transcripts.items()):
+        said = record.get("corrections")
+        if isinstance(said, dict):
+            said["voices"] = [v for v in said["voices"] if v in used]
+        if isinstance(said, dict) and not said["lines"]:
+            del record["corrections"]
+        if copies and "corrections" not in record and record.get("origin") == "phone" and not record.get("edited") and not record.get("speakers"):
+            del transcripts[rec_id]
+
+
+def _carry_corrections(sidecar: dict, rec_id: str, old: dict | None, new: dict, given_before: dict, taken: set[int], cut: bool) -> None:
+    """A recording has new speaker turns (``cut``: its lines are cut where the speaker changes),
+    or a new transcript: what a person said about who said its lines, and about lines of other
+    recordings given to its voices, stays where it can. ``new`` is not in the sidecar yet, and
+    has the corrections of ``old``.
+
+    A line given to a voice of the old turns goes to the same voice of the new ones
+    (``_same_voices``, as the names given to voices do). Where that voice is gone (the voices
+    were told apart afresh, and their numbers mean other voices), the line goes by the name it
+    was given (a name typed in, a person of the voice library) or else the name a person gave
+    that voice: to the voice of the new turns that a person has given that name, or else to a
+    new voice given it. A line given to a voice nobody had named is the machine's again. A
+    voice a correction made is nobody's finding, and stays as it is.
+
+    Of the new transcript's corrections, those for none of its lines go: transcribed again, a
+    line that comes out with other times or words is another line. Cut where the speaker
+    changes, the pieces of a corrected line are what was said of it (``_pieces``)."""
+    before = {v["id"] for v in (old or {}).get("voices", [])}
+    same = _same_voices((old or {}).get("speakers") or [], new.get("speakers") or []) if before else {}
+    given = sidecar.setdefault("names", {}).setdefault("given", {})
+    mine = sorted({v["id"] for v in new.get("voices", [])} | set((new.get("corrections") or {}).get("voices", [])))
+    named: dict[str, int] = {}  # a name of a voice that is gone -> the voice its lines go to now
+    for rid, record in list(sidecar.get("transcripts", {}).items()) + [(rec_id, new)]:
+        said = record.get("corrections")
+        if (rid == rec_id and record is not new) or not isinstance(said, dict):
+            continue
+        kept = []
+        for line in said["lines"]:
+            voice = line["voice"]
+            if voice in before and voice in same:
+                voice = same[voice]
+            elif voice in before:
+                was = {"name": line["name"], **({"person": line["person"]} if line.get("person") else {})} if line.get("name") else (given_before.get(str(voice)) or {})
+                name, person = naming.clean_name(was.get("name")), was.get("person")
+                if not name:
+                    continue
+                key = name.casefold()
+                voice = named.get(key)
+                if voice is None:
+                    voice = next((v for v in mine if naming.same_name(given.get(str(v), {}).get("name"), name)
+                                  or (person and given.get(str(v), {}).get("person") == person)), None)
+                if voice is None:
+                    voice = _free_voice(taken, sidecar)
+                    said["voices"].append(voice)
+                    given[str(voice)] = {**copy.deepcopy(was), "at": was.get("at") or line["at"]}
+                named[key] = voice
+            kept.append({**line, "voice": voice})
+        if record is not new:
+            said["lines"] = kept
+        elif cut and old is not None:
+            by_old = _said_of(kept)
+            parents = _pieces(old["segments"], new["segments"])
+            said["lines"] = [{**by_old[_line_key(old["segments"][p])], "s": seg["s"], "e": seg["e"], "t": seg["t"]}
+                             for seg, p in zip(new["segments"], parents) if p is not None and _line_key(old["segments"][p]) in by_old]
+        else:
+            said["lines"] = _fit_corrections(new["segments"], kept)
 
 
 def _tidy_names(session: dict, sidecar: dict) -> bool:
@@ -980,10 +1288,11 @@ class Library:
             if d is not None:
                 rec.pop("transcript", None)
                 rec.pop("transcriptModel", None)
-                if d.get("speakers"):
+                if d.get("speakers") or _corrected_turns(d) is not None:
                     rec.pop("speakers", None)
                     rec.pop("speakersFrom", None)
                     found.update((voice["id"], voice) for voice in d.get("voices", []))
+                    found.update((voice, {"id": voice}) for voice in (d.get("corrections") or {}).get("voices", []))
         if found and isinstance(base.get("voices"), list):
             base["voices"] = [v for v in base["voices"] if _voice_id(v) not in found or _phone_named(v, found)]
             if not base["voices"]:
@@ -1000,7 +1309,8 @@ class Library:
         the shapes the app uses for them.
         ``speakers_from`` says what told the speakers apart when it wasn't the model ("screen").
         The names given to the voices of the transcript this replaces go to the same voices of
-        this one (``_carry_names``).
+        this one (``_carry_names``), and so do the lines a person said somebody else said, where
+        such a line is in this one too (``_carry_corrections``).
         """
         with self._lock:
             entry = self.require(session_id)
@@ -1021,6 +1331,7 @@ class Library:
             }
             for key in ("speakers", "voices", "speakersFrom"):  # only ever made here, from line_voices
                 transcript.pop(key, None)
+            transcript.pop("corrections", None)  # a person's, carried over below
             if line_voices is not None:
                 self._add_speakers(entry, rec_id, transcript, line_voices, speakers_from)
             # Engines may supply extra model/provenance metadata. Check it before any disk
@@ -1030,9 +1341,23 @@ class Library:
             except (TypeError, ValueError) as exc:
                 raise BadInput("transcript metadata must contain finite JSON values") from exc
             sidecar = copy.deepcopy(entry.sidecar)
-            _carry_names(sidecar, sidecar.get("transcripts", {}).get(rec_id), transcript)
-            sidecar.setdefault("transcripts", {})[rec_id] = transcript
+            old = sidecar.get("transcripts", {}).get(rec_id)
+            if old is not None and isinstance(old.get("corrections"), dict):
+                transcript["corrections"] = copy.deepcopy(old["corrections"])
+            self._carry(entry, sidecar, rec_id, old, transcript)
             self._write(entry.folder, self._base(entry), sidecar)
+
+    @staticmethod
+    def _carry(entry: Entry, sidecar: dict, rec_id: str, old: dict | None, new: dict, cut: bool = False) -> None:
+        """Puts a recording's new transcript record in the sidecar, with the names given to its
+        voices and what a person said about who said its lines carried over to it (``cut``:
+        the same words, cut where the speaker changes)."""
+        given_before = copy.deepcopy(naming.section(sidecar)["given"])
+        _carry_names(sidecar, old, new)
+        if any(isinstance(record.get("corrections"), dict) for record in list(sidecar.get("transcripts", {}).values()) + [new]):
+            _carry_corrections(sidecar, rec_id, old, new, given_before, _taken_voices(entry.session, sidecar) | {v["id"] for v in new.get("voices", [])}, cut)
+        sidecar.setdefault("transcripts", {})[rec_id] = new
+        _tidy_corrections(sidecar, copies=False)
 
     def _add_speakers(self, entry: Entry, rec_id: str, transcript: dict, line_voices: list[int | None], source: str | None) -> None:
         """Gives a transcript record its speaker turns (one for each line that is somebody's)
@@ -1066,8 +1391,7 @@ class Library:
             new["segments"] = fmt.validate_transcript(segments)
             self._add_speakers(entry, rec_id, new, line_voices, source)
             sidecar = copy.deepcopy(entry.sidecar)
-            _carry_names(sidecar, old, new)
-            sidecar["transcripts"][rec_id] = new
+            self._carry(entry, sidecar, rec_id, old, new, cut=True)
             self._write(entry.folder, self._base(entry), sidecar)
             return True
 
@@ -1078,7 +1402,8 @@ class Library:
         They are the first ones free that no other voice of the session has, the phone's or
         another recording's: transcribing a recording again gives its voices the ids they had."""
         replaced = {v["id"] for v in (entry.desktop_transcript(rec_id) or {}).get("voices", [])}
-        taken = {v["id"] for v in fmt.voices(entry.session)} - replaced
+        # (Nor one a correction has made, even one in use no more: ``_retired_voices``.)
+        taken = ({v["id"] for v in fmt.voices(entry.session)} - replaced) | _retired_voices(entry.sidecar)
         ids: dict[int, int] = {}
         free = DESKTOP_VOICE_ID
         for voice in line_voices:
@@ -1120,11 +1445,131 @@ class Library:
                 segs[index].pop("w", None)
                 segs[index].pop("we", None)
                 segs[index].pop("timingEstimated", None)
+            # Who said the line, if a person said so, holds for it with its new words.
+            said = record.get("corrections")
+            for line in said["lines"] if isinstance(said, dict) else []:
+                if line["s"] == segs[index]["s"] and line["e"] == segs[index]["e"] and _words(line["t"]) == _words(segs[index]["t"]):
+                    line["t"] = corrected
             segs[index]["t"] = corrected
             record["edited"] = True
             record["editedAt"] = fmt.now_ms()
             self._write(entry.folder, self._base(entry), sidecar)
             return segs[index]
+
+    def set_line_speakers(self, session_id: str, rec_id: str, lines: list[int], starts: list[int], to: dict | None,
+                          ends: list[int] | None = None) -> int | None:
+        """Says who said lines of a recording's transcript (by their numbers), as a person does
+        in the web UI; ``to`` None gives them back to whoever the machine has for them, and so
+        does a ``to`` that is the machine's own voice for a line. ``starts`` and ``ends`` are the
+        lines' times as the page has them: if the transcript has changed since (a line cut in two
+        keeps its start), nothing is done and ``Changed`` is raised. ``to`` is one of:
+
+        - ``{"voice": 1002}``, a voice of the session, picked: the lines go with that voice;
+        - ``{"name": "Ada Lovelace", "person": "<id>" or None}``, a name typed in or a person of
+          the voice library: the voice of this recording a person has given that name (or that
+          person), or else a new voice given it. The name is kept with the lines as well, so that
+          they stay that person's whatever becomes of the voice; a name only a machine gave a
+          voice is not taken for it;
+        - ``{"new": True}``, a new voice nobody has named.
+
+        Only these lines change; nothing goes looking for others like them, and a line that
+        overlaps one of them in time is another line. What is said is a person's word: it is kept
+        with the transcript (``corrections``), apart from what the machine found, and outlasts the
+        screen read again, the voices matched again and the names given (``_carry_corrections``
+        says what becomes of it when the voices are told apart afresh, or the recording
+        transcribed again). A phone's transcript that has no speakers becomes a desktop copy while
+        it has corrections; one whose speakers are the phone's can't be corrected here
+        (``Entry.cannot_correct_speakers``).
+
+        What the machine sources found about the recording's voices, and the summary's owners,
+        are about the same voices still (a correction moves lines from one voice to another and
+        numbers none afresh): they are kept for the turns as they are now, until they are found
+        again. Returns the voice the lines now have (None: given back)."""
+        with self._lock:
+            entry = self.require(session_id)
+            rec = entry.recording(rec_id)
+            if rec is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            why = entry.cannot_correct_speakers(rec_id)
+            if why:
+                raise BadInput(why)
+            ends = starts if ends is None else ends
+            if (not isinstance(lines, list) or not lines or not isinstance(starts, list) or not isinstance(ends, list)
+                    or not len(starts) == len(ends) == len(lines) or len(set(lines)) != len(lines)
+                    or not all(_count(i) is not None for i in lines + starts + ends)):
+                raise BadInput("expected the lines' numbers and their start and end times")
+            sidecar = copy.deepcopy(entry.sidecar)
+            record = sidecar.setdefault("transcripts", {}).get(rec_id)
+            if record is None:
+                phone_model = rec.get("transcriptModel") if isinstance(rec.get("transcriptModel"), str) else None
+                record = {"model": phone_model or PHONE_MODEL, "modelName": "Phone", "origin": "phone",
+                          "createdAt": fmt.now_ms(), "segments": copy.deepcopy(rec["transcript"])}
+                sidecar["transcripts"][rec_id] = record
+            segs = record["segments"]
+            if any(i >= len(segs) or segs[i]["s"] != s or (ends is not starts and segs[i]["e"] != e) for i, s, e in zip(lines, starts, ends)):
+                raise Changed("the transcript has changed since the page had it: reload and try again")
+            said = record.setdefault("corrections", {"lines": [], "voices": []})
+            own = _machine_voices(record) or [None] * len(segs)
+            voice, label = (None, {}) if to is None else self._voice_for(entry, sidecar, rec_id, to)
+            mine = {_line_key(segs[i]) for i in lines}
+            kept = [line for line in _fit_corrections(segs, said["lines"]) if _line_key(line) not in mine]
+            now = fmt.now_ms()
+            # (A line given to the voice the machine has for it is given back.)
+            kept += [{"s": segs[i]["s"], "e": segs[i]["e"], "t": segs[i]["t"], "voice": voice, "at": now, **label}
+                     for i in sorted(lines) if voice is not None and voice != own[i]]
+            said["lines"] = sorted(kept, key=lambda line: (line["s"], line["e"]))
+            _tidy_corrections(sidecar)
+            base = self._base(entry)
+            if rec_id not in sidecar["transcripts"]:
+                # The copy of the phone's transcript has gone with its last correction: the phone's
+                # lines (the copy's, unchanged) and its model are the recording's again.
+                phone_rec = fmt.recording(base, rec_id)
+                phone_rec["transcript"] = copy.deepcopy(record["segments"])
+                if record["model"] != PHONE_MODEL:
+                    phone_rec["transcriptModel"] = record["model"]
+            before, after = turns_key(rec), turns_key(fmt.recording(merge(base, sidecar), rec_id))
+            for found in naming.section(sidecar)["evidence"].get(rec_id, {}).values():  # (the sidecar's own records)
+                if found.get("turns") == before:
+                    found["turns"] = after
+            kept_recap = sidecar.get("recap")
+            if isinstance(kept_recap, dict) and isinstance(kept_recap.get("turns"), dict) and kept_recap["turns"].get(rec_id) == before:
+                kept_recap["turns"][rec_id] = after
+            self._write(entry.folder, base, sidecar)
+            return voice
+
+    @staticmethod
+    def _voice_for(entry: Entry, sidecar: dict, rec_id: str, to: dict) -> tuple[int, dict]:
+        """The voice lines of a recording are to be given (``set_line_speakers``), made where it
+        is a new one, and what is kept with the lines of who it is (the name typed, the person);
+        ``sidecar`` is changed to match."""
+        if not isinstance(to, dict):
+            raise BadInput("expected a voice, a name or a new speaker")
+        record = sidecar["transcripts"][rec_id]
+        made = record["corrections"]["voices"]
+        given = sidecar.setdefault("names", {}).setdefault("given", {})
+        if "voice" in to:
+            voice = to["voice"]
+            if not _voice_number(voice) or voice not in entry.voice_ids():
+                raise NotFound("no such voice in this session")
+            return voice, {}
+        if to.get("new") is True:
+            voice = _free_voice(_taken_voices(entry.session, sidecar), sidecar)
+            made.append(voice)
+            return voice, {}
+        name = naming.clean_name(to.get("name"))
+        if not name:
+            raise BadInput("expected a voice, a name or a new speaker")
+        person = to.get("person") if isinstance(to.get("person"), str) and to.get("person") else None
+        label = {"name": name, **({"person": person} if person else {})}
+        here = sorted({v for _, _, v in fmt.speaker_turns(entry.recording(rec_id))} | {v["id"] for v in record.get("voices", [])} | set(made))
+        for voice in here:
+            mark = given.get(str(voice), {})
+            if (person and mark.get("person") == person) or naming.same_name(mark.get("name"), name):
+                return voice, label
+        voice = _free_voice(_taken_voices(entry.session, sidecar), sidecar)
+        made.append(voice)
+        given[str(voice)] = {"name": name, "at": fmt.now_ms(), **({"person": person} if person else {})}
+        return voice, label
 
     def rename(self, session_id: str, title: str) -> None:
         title = title.strip()
@@ -1189,9 +1634,11 @@ class Library:
             sidecar["names"] = {}
         return entry, sidecar, sidecar["names"]
 
-    def name_voice(self, session_id: str, voice: int, name: str, person: str | None = None, source: str | None = None) -> None:
+    def name_voice(self, session_id: str, voice: int, name: str, person: str | None = None, source: str | None = None,
+                   by: str | None = None) -> None:
         """Gives a voice a name, as a person does in the web UI. ``person`` is who it is in the
-        voice library; ``source`` the machine source of a suggestion that was accepted.
+        voice library; ``source`` the machine source of a suggestion that was accepted; ``by``
+        ``"agent"`` for a name given through the agents' tools (naming.AGENT).
 
         The name is the desktop's: it is kept in the sidecar with what the phone called the
         voice at the time, and stays until the phone gives the voice another name itself."""
@@ -1205,6 +1652,8 @@ class Library:
                 record["person"] = person
             if source in naming.MACHINES:
                 record["from"] = source
+            if by == naming.AGENT:
+                record["by"] = by
             phone = entry.phone_names().get(voice)
             if phone:
                 record["phoneName"] = phone
@@ -1213,6 +1662,7 @@ class Library:
             refused = names.get("rejected", {}).get(str(voice))
             if refused:
                 names["rejected"][str(voice)] = [r for r in refused if not naming.same_name(r, name)]
+            _relabel(sidecar, voice, {"name": name, **({"person": person} if person else {})})
             self._write(entry.folder, self._base(entry), sidecar)
 
     def clear_voice_name(self, session_id: str, voice: int) -> None:
@@ -1221,6 +1671,7 @@ class Library:
         with self._lock:
             entry, sidecar, names = self._names_of(session_id, voice)
             if names.get("given", {}).pop(str(voice), None) is not None:
+                _relabel(sidecar, voice, {})
                 self._write(entry.folder, self._base(entry), sidecar)
 
     def reject_voice_name(self, session_id: str, voice: int, name: str) -> None:
@@ -1317,6 +1768,12 @@ class Library:
                     if record.get("person") == person:
                         change(record)
                         hit = True
+                # (Lines given to the person by name keep the name as it is spelled now.)
+                for found in sidecar.get("transcripts", {}).values():
+                    for said in (found.get("corrections") or {}).get("lines", []):
+                        if said.get("person") == person:
+                            change(said)
+                            hit = True
                 for sources in names["evidence"].values():
                     for voice in (sources.get(naming.VOICEPRINT, {}).get("voices") or {}).values():
                         matches = voice.get("matches") if isinstance(voice, dict) else None
@@ -1370,6 +1827,20 @@ class Library:
             sidecar = copy.deepcopy(entry.sidecar)
             before = sidecar.setdefault("screen", {}).get(rec_id)
             sidecar["screen"][rec_id] = {**copy.deepcopy(kept), **({"read": before["read"]} if isinstance(before, dict) and "read" in before else {})}
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def set_portraits(self, session_id: str, rec_id: str, cuts: list[dict]) -> None:
+        """Keeps where the pictures of a recording's pictured voices are cut (``portraits`` in
+        the sidecar), in place of those kept for it before: the cuts of the tiles and moments the
+        voices have now."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            found = sidecar.get("portraits") if isinstance(sidecar.get("portraits"), dict) else {}
+            found[rec_id] = copy.deepcopy(cuts)
+            sidecar["portraits"] = found
             self._write(entry.folder, self._base(entry), sidecar)
 
     def set_slides(self, session_id: str, rec_id: str, found: dict) -> None:

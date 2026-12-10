@@ -456,15 +456,30 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
   font: 500 12px/27px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; border-radius: 4px;
 }
 .turn-head .t { line-height: 26px; }
-/* A speaker's picture, cut from their own tile: small and round, ringed in their colour, in the
-   margin over the top of their rail, between the time and the name (so that the names of turns
-   with a picture and without one line up). Until it has loaded its place is a quiet disc; one
-   that can't be had is hidden, and the rail shows whole. */
+/* A speaker's picture: a small tile, softly squared and ringed in their colour, in the margin at
+   the left of their turn, over the top of their rail and between the time and the name (so that
+   the names and words of turns with a picture and without one line up). Until it has loaded its
+   place is a quiet square; one that can't be had is hidden, and the rail shows whole. Pointed
+   at, focused or tapped, it is shown larger over the page (.face-big). */
+.face-btn {
+  display: block; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 10px; background: none; cursor: zoom-in;
+}
 .face {
-  display: block; width: 22px; height: 22px; border-radius: 50%; object-fit: cover; background: var(--bg-sunken);
+  display: block; width: 100%; height: 100%; border-radius: 10px; object-fit: cover; background: var(--bg-sunken);
   box-shadow: 0 0 0 1.5px var(--sp, var(--sp-0)), 0 0 0 3.5px var(--bg-elev);
 }
-.turn-head .face { position: absolute; left: -29px; top: 2px; }
+.turn-head .face-btn { position: absolute; left: -48px; top: 1px; }
+/* Where a voice of the session has a picture (as the server says, loaded or not), the margin is
+   wider, to hold it between the time and the name; elsewhere it is as it was. */
+.transcript.with-faces .turn { padding-left: 104px; }
+.transcript.with-faces .turn::before { left: 75px; }
+.transcript.with-faces .t { left: -104px; }
+.face-big {
+  position: fixed; z-index: 40; padding: 6px 6px 5px; border-radius: 14px; background: var(--bg-elev); border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg); pointer-events: none;
+}
+.face-big img { display: block; border-radius: 9px; background: var(--bg-sunken); }
+.face-big-said { box-sizing: content-box; padding: 5px 0 0; font-size: 12.5px; line-height: 1.35; color: var(--text-2); text-align: center; }
 .t:hover { color: var(--accent-text); }
 .who {
   font: 650 14.5px/1.3 var(--font); color: var(--text); background: none; border: 0; padding: 2px 5px; margin-left: -5px;
@@ -476,6 +491,9 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 .nobody { color: var(--muted); font-size: 12.5px; font-style: italic; }
 /* The tile a voice of a room is at, beside its label. */
 .room-tag { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+/* (In a row of the Speakers tab the name keeps its width, up to most of the row; the room's words shorten first.) */
+.voice-head .room-tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.voice-head:has(.room-tag) .who { flex-shrink: 0; max-width: 60%; }
 /* The mark beside a name a machine gave: where the name came from. */
 .src { display: inline-flex; gap: 2px; color: var(--muted); }
 .src svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -483,19 +501,49 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 .ask { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; border: 0; padding: 0; cursor: pointer;
   font: 700 11px/1 var(--mono); color: var(--warn); background: var(--warn-soft); }
 .line { cursor: pointer; border-radius: 4px; padding: 2px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.line:hover { background: var(--bg-hover); }
+.line.hand { background: var(--bg-hover); }
 .line.active { background: var(--line-active); }
 .line .w.now { background: var(--word-now); border-radius: 3px; }
 .line.edited .line-text::after { content: " edited"; font-size: 11px; color: var(--muted); }
 .line-text[contenteditable="true"] { outline: none; background: var(--bg-elev); border-radius: 4px; box-shadow: 0 0 0 2px var(--accent); padding: 1px 3px; cursor: text; }
 /* The pencil of a line: out of the flow of the words, in the margin beside the row where the
-   line ends, shown on hover or focus. */
+   line ends, shown for the line in hand (the one the pointer is on, last tapped, or reached by
+   the keyboard: app.js, "a line's controls"), which is the line marked as hovered. It opens the
+   line's menu. On a touch screen its target is larger than it looks. */
 .line .edit-btn {
   position: absolute; right: -27px; width: 24px; height: 24px; margin-top: 1px; padding: 0; border-radius: 6px; opacity: 0; pointer-events: none;
   background: var(--bg-elev); border: 1px solid var(--border); box-shadow: var(--shadow-sm); color: var(--text-2); display: inline-grid; place-items: center; cursor: pointer;
 }
 .line .edit-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.line:hover .edit-btn, .line .edit-btn:focus-visible { opacity: 1; pointer-events: auto; }
+.line.hand .edit-btn, .line .edit-btn:focus-visible { opacity: 1; pointer-events: auto; }
+.line .edit-btn:hover { color: var(--text); border-color: var(--border-strong, var(--border)); }
+@media (pointer: coarse) { .line .edit-btn::before { content: ""; position: absolute; inset: -9px; } }
+/* A turn with lines somebody gave to its speaker by hand. */
+.said-tag { color: var(--muted); font-size: 12.5px; }
+/* A line's menu, under its pencil: its words, who said it, giving it back; then who said it. */
+.line-pop {
+  scroll-margin: 80px 0 calc(var(--dock-h) + 20px);
+  position: absolute; z-index: 12; right: -24px; width: min(300px, calc(100vw - 40px)); padding: 6px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); font-size: 14px; line-height: 1.4;
+}
+.line-pop > button, .pick-list > button {
+  display: flex; width: 100%; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; border: 0;
+  background: none; color: var(--text); text-align: left; cursor: pointer; font: 500 14px/1.35 var(--font);
+}
+.line-pop button:not(:disabled):hover { background: var(--bg-hover); }
+.line-pop button:disabled { cursor: default; color: var(--text-2); }
+.line-pop > button > svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.line-pop .desc { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.line-pop .pop-head { font-weight: 650; padding: 5px 10px 6px; }
+.line-pop .scope { display: flex; gap: 3px; margin: 0 4px 6px; padding: 3px; background: var(--bg-sunken); border-radius: 9px; }
+.line-pop .scope button:first-child { flex: none; padding-inline: 12px; }
+.line-pop .scope button { flex: 1; border: 0; background: none; padding: 5px 6px; border-radius: 7px; font: 550 12.5px/1.3 var(--font); color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.line-pop .scope button[aria-checked="true"] { background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow-sm); }
+.pick-list { max-height: 228px; overflow-y: auto; overscroll-behavior: contain; }
+.pick-list .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-list .desc { display: inline; }
+.pick-name { display: flex; gap: 6px; padding: 8px 4px 4px; margin-top: 4px; border-top: 1px solid var(--border); }
+.pick-name .input { flex: 1; min-width: 0; height: 32px; }
 mark { background: var(--mark); color: var(--mark-text); border-radius: 3px; padding: 0 1px; }
 .transcript-empty { padding: 44px 24px; text-align: center; color: var(--muted); }
 .transcript-empty > svg { width: 40px; height: 40px; stroke: var(--muted); fill: none; stroke-width: 1.6; margin-bottom: 6px; }
@@ -541,6 +589,8 @@ mark { background: var(--mark); color: var(--mark-text); border-radius: 3px; pad
 .player .time { font: 600 13px/1 var(--mono); color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; margin: 0 4px; }
 .player .time.total { color: var(--muted); }
 .player .speed, .player .hear { height: 32px; font-size: 13px; padding: 0 26px 0 10px; border-radius: 8px; }
+/* (The heading of its list says why it is what it is: the list is as wide as that, the box not.) */
+.player .hear { max-width: 170px; text-overflow: ellipsis; }
 .player .follow { margin-left: 6px; }
 .player .follow svg { display: none; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .seek { position: relative; flex: 1; height: 34px; cursor: pointer; touch-action: none; min-width: 60px; }
@@ -609,8 +659,8 @@ body:has(.player) .toasts { bottom: calc(var(--dock-h) + 14px); }
 .voice-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 2px 0 8px; }
 .swatch { width: 10px; height: 10px; border-radius: 50%; background: var(--sp, var(--sp-0)); flex: none; }
 /* In the Speakers tab, where any speaker has a picture: a place of its size for each row's colour. */
-.face-slot { position: relative; width: 22px; height: 22px; flex: none; display: grid; place-items: center; }
-.face-slot .face { position: absolute; inset: 0; }
+.face-slot { position: relative; width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
+.face-slot .face-btn { position: absolute; inset: 0; width: 36px; height: 36px; }
 .voice.unheard .swatch, .swatch.hollow { background: none; border: 2px solid var(--sp-0); }
 span.who { cursor: default; }
 span.who:hover { background: none; }
@@ -903,6 +953,14 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
 .model-row .limits { margin: 6px 0 0; padding-left: 18px; }
 .model-row .limits li { margin: 2px 0; }
 .people .model-row:first-of-type { border-top: 1px solid var(--border); }
+/* A person of the voice library: their picture beside their name (an empty place where they have
+   none, so that the names line up), and under it where it is from and the way to forget it. */
+.person-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.person-main > div { min-width: 0; }
+.person-face { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; object-fit: cover; background: var(--bg-sunken); border: 1px solid var(--border); }
+.person-face.none { background: none; border-style: dashed; }
+.person-picture { margin-top: 3px; }
+.person-picture .link { font-size: 12.5px; }
 
 /* ---- toasts ----------------------------------------------------------------------------- */
 
@@ -986,7 +1044,9 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   /* No margin for the times here: a turn's is beside the name, a paragraph's before its words. */
   .turn { padding-left: 30px; }
   .turn::before { left: 12px; }
-  .turn-head .face { left: -27px; top: 3px; width: 20px; height: 20px; }
+  .turn-head .face-btn { left: -40px; top: 1px; width: 32px; height: 32px; }
+  .transcript.with-faces .turn { padding-left: 40px; }
+  .transcript.with-faces .turn::before { left: 15px; }
   .turn-head { flex-wrap: wrap; }
   .t { position: static; width: auto; text-align: left; order: 9; margin-left: auto; padding-left: 6px; }
   .para > .t { display: inline; margin: 0 7px 0 0; padding: 0; line-height: inherit; }
@@ -1014,6 +1074,7 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .bar-row { grid-template-columns: minmax(0, 1fr) 124px; }
   .session-meta #model-by { display: none; }  /* the model, with the dot before it (under Details) */
   .line .edit-btn { right: -13px; }
+  .line-pop { right: -10px; }
   .split-btn { flex: 1 1 100%; min-width: 0; }
   .split-btn .select { flex: 1; min-width: 0; width: 0; }
 }

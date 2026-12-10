@@ -47,10 +47,15 @@ the voice then, see ``library.py``). ``rejected`` holds the names a person said 
 from __future__ import annotations
 
 import copy
+import math
 import re
 from typing import Any
 
 YOU, PHONE, MICROPHONE, VOICEPRINT, SCREEN, CONTEXT = "you", "phone", "microphone", "voiceprint", "screen", "context"
+#: A name given through the agents' tools is a name you gave all the same (``given``), marked
+#: ``"by": "agent"``: an agent's word that a voice is a person of the voice library doesn't keep
+#: that person's picture.
+AGENT = "agent"
 #: The machine sources, in the order they are listed: the most trusted first.
 MACHINES = (MICROPHONE, VOICEPRINT, SCREEN, CONTEXT)
 #: The two that can apply a name by themselves, and do so together when they agree.
@@ -445,6 +450,8 @@ def resolve(sidecar: dict, voices: list[int], phone_names: dict[int, str] | None
                           person=given.get("person") if isinstance(given.get("person"), str) else None)
             if given.get("from") in MACHINES:
                 result["from"] = given["from"]
+            if given.get("by") == AGENT:
+                result["by"] = AGENT  # given through the agents' tools, not on the page
         elif phone:
             result.update(name=phone, source=PHONE, confidence=1.0)
         else:
@@ -520,3 +527,93 @@ def _one_each(found: list[dict]) -> list[dict]:
 def applied(sidecar: dict, voices: list[int], phone_names: dict[int, str] | None = None) -> dict[int, tuple[str, str]]:
     """The names in use, for the voices that have one: ``voice -> (name, source)``."""
     return {voice: (r["name"], r["source"]) for voice, r in resolve(sidecar, voices, phone_names).items() if r["name"]}
+
+
+# ---------------------------------------------------------------------------------------------
+# A speaker's own tile, for their picture
+
+#: The square cut from a tile for a speaker's picture: this share of the tile's shorter side,
+#: its middle this far down the tile (its name is along the bottom).
+FACE_SHARE, FACE_MIDDLE = 0.72, 0.45
+
+
+def _round(x: float) -> int:
+    """Rounded as the page rounds (halves up), so that the page and the server cut alike."""
+    return int(math.floor(x + 0.5))
+
+
+def _good_moment(m: Any) -> bool:
+    """A moment of the screen's evidence with a box a picture can be cut from (16 by 16 at least)."""
+    def number(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+    return (isinstance(m, dict) and number(m.get("t")) and m["t"] >= 0 and isinstance(m.get("box"), list) and len(m["box"]) == 4
+            and all(number(x) and x >= 0 for x in m["box"]) and m["box"][2] - m["box"][0] >= 16 and m["box"][3] - m["box"][1] >= 16)
+
+
+def face_box(box: list[float]) -> list[int]:
+    """The middle of a tile: a square of most of its shorter side, a little above its centre,
+    inside the tile."""
+    x0, y0, x1, y1 = (_round(v) for v in box)
+    w, h = x1 - x0, y1 - y0
+    side = max(8, _round(min(w, h) * FACE_SHARE))
+    left = min(max(_round(x0 + (w - side) / 2), x0), x1 - side)
+    top = min(max(_round(y0 + h * FACE_MIDDLE - side / 2), y0), y1 - side)
+    return [left, top, left + side, top + side]
+
+
+def own_tiles(resolved: dict[int, dict], kept: set[str], cuts: dict | None = None) -> dict[int, dict]:
+    """The voices of a session that have a tile of their own on a kept screen, and the moment a
+    picture of them is cut from: ``voice -> {"recording", "t", "box", "tile", "moments", "cut"}``.
+    ``box`` is the square: the one worked out for that tile and those moments where the session
+    keeps one (``cuts``, by recording: ``[{"tile", "moments", "box"}, ...]``, see portraits.py),
+    else the middle of the tile (``face_box``); ``cut`` says which ("kept" or "middle"); ``tile``
+    and ``moments`` are what it is worked out from (the tile's box at the moment, and the times of
+    the claim's moments at that box). ``resolved`` is ``resolve``'s answer; ``kept`` the
+    recordings whose screen's copy is still kept. A voice has one only where:
+
+    - it has a name, and a claim of the screen's agrees with it (is among its ``evidence``: a
+      name somebody gave that differs from the tile's leaves the tile out);
+    - the tile is its own: the voice isn't one of a room's, the claim doesn't say it is or that
+      other voices speak at that tile (its ``note``), and the tile's name isn't one of the
+      session's rooms in that recording;
+    - that recording's copy is kept, and the claim has a moment with a box (``_good_moment``).
+
+    The moment is the middle one of the claim's. Voices of one name (one person heard as two
+    voices) have the moment of the first of them, by voice id, so that they have one picture.
+    """
+    found_rooms = rooms(resolved)
+    in_room = {voice for room in found_rooms for voice in room["voices"]}
+    by_name: dict[str, dict] = {}
+    out: dict[int, dict] = {}
+    for voice in sorted(resolved):
+        r = resolved[voice]
+        if not r.get("name") or voice in in_room:
+            continue
+        claim = next((c for c in r.get("evidence") or [] if c.get("source") == SCREEN and not c.get("room") and not c.get("note")
+                      and isinstance(c.get("moments"), list) and any(_good_moment(m) for m in c["moments"])
+                      and not any(room["recording"] == c.get("recording") and _key(room["name"]) == _key(c["name"]) for room in found_rooms)),
+                     None)
+        if claim is None or claim.get("recording") not in kept:
+            continue
+        moments = [m for m in claim["moments"] if _good_moment(m)]
+        moment = moments[len(moments) // 2]
+        key = _key(r["name"])
+        if key not in by_name:
+            tile = [_round(v) for v in moment["box"]]
+            times = [_round(m["t"]) for m in moments if [_round(v) for v in m["box"]] == tile]
+            found = next((c for c in ((cuts or {}).get(claim["recording"]) or []) if isinstance(c, dict) and c.get("tile") == tile
+                          and c.get("moments") == times and _square_in(c.get("box"), tile)), None)
+            # ``label``: the name on the tile, and ``whole`` whether it was read so (not filled out
+            # from one the screen showed cut short).
+            by_name[key] = {"recording": claim["recording"], "t": _round(moment["t"]), "box": found["box"] if found else face_box(tile),
+                            "tile": tile, "moments": times, "cut": "kept" if found else "middle",
+                            "label": claim["name"], "whole": "shown" not in claim and CUT not in claim["name"]}
+        out[voice] = copy.deepcopy(by_name[key])
+    return out
+
+
+def _square_in(box: Any, tile: list[int]) -> bool:
+    """Whether a kept cut is a square of whole pixels inside its tile (it may be hand-edited)."""
+    return (isinstance(box, list) and len(box) == 4 and all(isinstance(v, int) and not isinstance(v, bool) for v in box)
+            and box[2] - box[0] == box[3] - box[1] >= 8 and tile[0] <= box[0] and tile[1] <= box[1] and box[2] <= tile[2] and box[3] <= tile[3])

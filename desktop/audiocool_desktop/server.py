@@ -44,9 +44,10 @@ from starlette.requests import ClientDisconnect
 from . import APP_ID, API_VERSION, __version__
 from . import agents, media, models_cache, naming, netinfo, people, screen, screenread
 from . import sessionfmt as fmt
-from .app import App
+from .app import App, Busy
+from .channels import mic_has_meeting
 from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES
-from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Entry, NotFound
+from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Changed, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
 from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_format
@@ -204,6 +205,9 @@ JOB_NAMES = {SCREEN: "Reading the screen", VOICES: "Matching voices", SPEAKERS: 
 #: The width a small picture (a slide's, a moment of the screen) is asked for at (?w=) may be
 #: from 16 to this many pixels.
 SLIDE_WIDTH_MAX = 4096
+#: How wide a speaker's picture cut from their tile is asked for, in the address the session's
+#: detail gives (the page may ask for another width with ``w``).
+FACE_PX = 88
 
 
 def picture_width(w: str | None) -> int | None:
@@ -272,6 +276,16 @@ def small_picture(path: Path, width: int) -> bytes | None:
 PHONE_MODELS = {"parakeet-unified-en-0.6b": "Parakeet 0.6B (phone)"}
 
 
+def mic_has_meeting_of(entry: Entry, rec_id: str) -> bool | None:
+    """Whether a two-channel recording's microphone has the meeting's sound too, from what was
+    measured of its audio as it is now (channels.mic_has_meeting): None if nothing was."""
+    lag = entry.channel_lag(rec_id)
+    if lag is None:
+        return None
+    share = entry.stream_info(rec_id)["lag"].get("copied")
+    return mic_has_meeting(lag["ms"], share if isinstance(share, (int, float)) and not isinstance(share, bool) else None)
+
+
 def recording_info(app: App, entry: Entry, rec: dict) -> dict:
     owned = entry.desktop_transcript(rec["id"])
     phone_model = rec.get("transcriptModel") if isinstance(rec.get("transcriptModel"), str) else None
@@ -310,11 +324,19 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         # {"ms": 480}, how much later the meeting's sound is on its own channel than on the
         # microphone; {"ms": None} where the microphone holds no copy of it; None: not measured yet.
         "channelLag": entry.channel_lag(rec["id"]),
+        # For those, whether the microphone has the meeting's sound too (loudspeakers in the room),
+        # so that the page starts on the meeting's sound alone, or nothing but the person
+        # recording (headphones), so that it starts on both: None where that isn't known.
+        "micHasMeeting": mic_has_meeting_of(entry, rec["id"]),
         # For those, what the models are to hear of it when it is next transcribed ("both", "meeting"
         # or "mic": Entry.models_hear), and what the transcript it has was made of (None: the
         # recording as it is, or a transcript made before there was a choice).
         "hear": entry.models_hear(rec["id"]),
         "heard": owned.get("heard") if owned else None,
+        # Whether who said its lines can be corrected here (None) or why not, and how many lines
+        # a person has said somebody else said.
+        "cannotCorrectSpeakers": entry.cannot_correct_speakers(rec["id"]),
+        "speakersCorrected": len(entry.corrected_lines(rec["id"])),
     }
 
 
@@ -476,6 +498,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     @api.exception_handler(BadInput)
     async def _bad(_: Request, exc: BadInput):
         return error(400, str(exc))
+
+    @api.exception_handler(Changed)
+    async def _changed(_: Request, exc: Changed):
+        return error(409, str(exc))
 
     @api.exception_handler(NotFound)
     async def _missing(_: Request, exc: NotFound):
@@ -828,17 +854,44 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             names.setdefault(name.casefold(), name)
         return sorted(names.values(), key=str.casefold)
 
+    def voice_pictures(entry: Entry, resolved: dict) -> dict[int, dict]:
+        """Each voice's picture, where it has one: ``{"url", "from": "screen"}``, the middle of
+        its own tile in this meeting (App.own_tiles, through the frame route), or else
+        ``{"url", "from": "library"}``, the picture the voice library keeps of the person it
+        stands for (App.person_for). Voices of one name have one picture."""
+        out = {}
+        for voice, tile in app.own_tiles(entry, resolved).items():
+            out[voice] = {"url": f"/ui/api/sessions/{quote(entry.id)}/screen/{quote(tile['recording'])}/frame?t={tile['t']}"
+                                 f"&box={','.join(str(v) for v in tile['box'])}&w={FACE_PX}", "from": "screen"}
+        for voice, found in resolved.items():
+            person = app.person_for(found) if voice not in out else None
+            if person is not None:
+                url = person_picture(person)
+                if url is not None:
+                    out[voice] = {"url": url, "from": "library"}
+        return out
+
+    def person_picture(person: dict) -> str | None:
+        """The address of a person's picture in the voice library (its file's name in it, so
+        that a new picture has a new address), or None if they have none."""
+        path = app.people.picture_file(person["id"])
+        return f"/ui/api/people/{quote(person['id'])}/picture?v={quote(path.stem)}" if path is not None else None
+
     def who_is_who(entry: Entry) -> dict:
         """For the session page: each voice's name with its source, evidence and suggestions
         (naming.resolve), how much it speaks, and what is known of each recording's screen."""
         recs = entry.session.get("recordings", [])
         voices = {}
         remembered = {p["id"] for p in app.people.all()}
-        for voice, found in entry.who().items():
+        resolved = entry.who()
+        pictures = voice_pictures(entry, resolved)
+        for voice, found in resolved.items():
             alone = max((sum(e - s for s, e in people.own_speech(fmt.speaker_turns(r), voice)) for r in recs), default=0)
             speech = sum(e - s for r in recs for s, e, v in fmt.speaker_turns(r) if v == voice)
             # ``remembered``: the name stands for a person of the voice library, who is still there.
-            voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered}
+            # ``picture``: the voice's picture, its own tile's here or its person's (voice_pictures).
+            voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered,
+                                  "picture": pictures.get(voice)}
         screens = {}
         evidence = naming.section(entry.sidecar)["evidence"]
         for r in recs:
@@ -865,7 +918,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # Whether that model can be run on this session for its speaker turns, picture or
                 # not, and whether it has been: {"possible", "done", "automatic", "recordings"}.
                 "tellVoices": app.tell_voices(entry),
-                "people": known_names(), "voiceLibrary": app.config.voice_library, "rememberSeconds": people.MIN_SECONDS}
+                "people": known_names(), "voiceLibrary": app.config.voice_library, "rememberSeconds": people.MIN_SECONDS,
+                # The people of the voice library, for giving a line to one of them.
+                "library": [{"id": p["id"], "name": p["name"]} for p in app.people.all()]}
 
     def ui_detail(entry: Entry) -> dict:
         jobs = app.jobs.for_session(entry.id)
@@ -878,6 +933,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # Who spoke each transcript line (a voice id for each, or null), for the recordings
             # that have speaker turns, and what each voice is called.
             "speakers": {r["id"]: fmt.line_voices(r) for r in recs if r.get("transcript") and fmt.speaker_turns(r)},
+            # The lines a person said somebody else said, by recording: each line's number with the
+            # voice the machine has for it (null: nobody), what giving it back returns it to.
+            "corrected": {r["id"]: {str(i): was for i, was in entry.corrected_lines(r["id"]).items()} for r in recs if entry.corrected_lines(r["id"])},
             "voiceNames": {str(voice): name for voice, name in fmt.voice_names(entry.session).items()},
             # Where each voice's name comes from, the suggestions not applied, and the screen.
             "who": who_is_who(entry),
@@ -904,7 +962,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     agent_tools = agents.Agents(app, agents.Hooks(
         detail=lambda entry: ui_detail(entry),
         search=lambda query, limit: search_entries(lib.entries(), query, limit=limit),
-        name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember),
+        name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember, by_agent=True),
         transcribe=lambda entry, model: submit_jobs(entry, {"model": model} if model else {}),
         tell_voices_apart=lambda entry: tell_voices_apart(entry),
     ))
@@ -983,6 +1041,41 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         seg = await run_in_threadpool(lib.edit_transcript_line, sid, rid, index, body["text"], start)
         return {"segment": seg}
 
+    @api.put("/ui/api/sessions/{sid}/recordings/{rid}/speakers")
+    async def ui_line_speakers(sid: str, rid: str, request: Request):
+        """Says who said lines of a recording's transcript: {"lines": [4, 5], "s": [their start
+        times], "e": [their end times], and "voice": 1002, "person": "<voice library id>", "name":
+        "Ada Lovelace" or "new": true}; or gives them back, {"lines": [...], "s": [...], "e": [...],
+        "back": true}. Only those lines change (Library.set_line_speakers). Returns the session as
+        it then is; 409 if its lines are not those any more."""
+        entry = entry_or_404(sid)
+        if entry.recording(rid) is None:
+            raise NotFound("no such recording in this session")
+        body = await read_json(request)
+        if not isinstance(body, dict):
+            raise BadInput('expected {"lines": [...], "s": [...], and who said them}')
+        if body.get("back") is True:
+            to = None
+        elif "voice" in body:
+            to = {"voice": body["voice"]}
+        elif body.get("new") is True:
+            to = {"new": True}
+        elif "person" in body:
+            found = app.people.get(body["person"]) if isinstance(body["person"], str) else None
+            if found is None:
+                raise BadInput("person must be the id of somebody in the voice library")
+            to = {"name": found["name"], "person": found["id"]}
+        elif isinstance(body.get("name"), str) and naming.clean_name(body["name"]):
+            # Somebody already in the voice library is linked, as when a voice is named.
+            found = app.people.named(naming.clean_name(body["name"]))
+            to = {"name": found["name"], "person": found["id"]} if found else {"name": naming.clean_name(body["name"])}
+        else:
+            raise BadInput('expected "voice", "person", "name", "new": true or "back": true')
+        if not isinstance(body.get("e"), list):
+            raise BadInput('expected the lines\' end times, "e"')
+        await run_in_threadpool(app.correct_speakers, sid, rid, body.get("lines"), body.get("s"), to, body["e"])
+        return ui_detail(entry_or_404(sid))
+
     def voice_of(entry: Entry, voice: str) -> int:
         if not (voice.isascii() and voice.isdigit() and len(voice) <= 10) or int(voice) not in entry.voice_ids():
             raise NotFound("no such voice in this session")
@@ -1003,10 +1096,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         await run_in_threadpool(name_voice, sid, number, name, remember)
         return ui_detail(entry_or_404(sid))
 
-    def name_voice(sid: str, number: int, name: str, remember: bool) -> str:
-        """Names a voice of a session (the page, and the agents' name_speaker), linking it to the
-        person of the voice library of that name, or, ``remember``, adding its voice to the
-        library as that person's; the name as it is spelled then."""
+    def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False) -> str:
+        """Names a voice of a session (the page, and the agents' name_speaker, ``by_agent``),
+        linking it to the person of the voice library of that name, or, ``remember``, adding its
+        voice to the library as that person's; the name as it is spelled then. The people's
+        pictures are seen to afterwards, on the worker (App.queue_pictures): a moment later."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("a name is needed")
@@ -1016,18 +1110,20 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
         if person:
             name = person["name"]  # as that person is spelled
-        lib.name_voice(sid, number, name, person["id"] if person else None)
+        lib.name_voice(sid, number, name, person["id"] if person else None, by=naming.AGENT if by_agent else None)
         if remember:
             # Other voices here may be the same person: match again with the new print.
             for rec in entry_or_404(sid).session.get("recordings", []):
                 if fmt.speaker_turns(rec):
                     app.jobs.submit(sid, rec["id"], VOICES, kind=VOICES)
+        app.queue_pictures(sid)  # the voice may now stand for a person of the voice library, or no longer
         return name
 
     @api.delete("/ui/api/sessions/{sid}/voices/{voice}")
     async def ui_clear_voice(sid: str, voice: str):
         """Takes back the name given to a voice here."""
         await run_in_threadpool(lib.clear_voice_name, sid, voice_of(entry_or_404(sid), voice))
+        app.queue_pictures(sid)
         return ui_detail(entry_or_404(sid))
 
     @api.post("/ui/api/sessions/{sid}/voices/{voice}/suggestion")
@@ -1052,6 +1148,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             await run_in_threadpool(lib.name_voice, sid, number, claim["name"], claim.get("person"), claim["source"])
         else:
             await run_in_threadpool(lib.reject_voice_name, sid, number, name)
+        app.queue_pictures(sid)
         return ui_detail(entry_or_404(sid))
 
     @api.post("/ui/api/sessions/{sid}/who")
@@ -1337,17 +1434,66 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/people")
     def ui_people():
-        """The voice library: everybody in it, each print with where it came from (never its numbers)."""
-        return {"people": app.people.all(), "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS}
+        """The voice library: everybody in it, each print with where it came from (never its
+        numbers), their picture (``{"url", "session", "date", "at"}``, or None) and whether one
+        may be kept (``keepPicture``)."""
+        found = []
+        for p in app.people.all():
+            kept, url = p.pop("picture", None), person_picture(p)
+            p["picture"] = {"url": url, **{k: kept.get(k) for k in ("session", "date", "at")}} if url and isinstance(kept, dict) else None
+            p["keepPicture"] = not p.pop("noPicture", False)
+            p.pop("pictureSources", None)
+            found.append(p)
+        return {"people": found, "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS}
 
     @api.patch("/ui/api/people/{pid}")
     async def ui_person_rename(pid: str, request: Request):
+        """Renames a person (``{"name"}``; the voices given them follow), or says whether a picture
+        of them may be kept (``{"keepPicture": true}``, after it was forgotten), or both."""
         body = await read_json(request)
-        if not isinstance(body, dict) or not naming.clean_name(body.get("name")):
+        if not isinstance(body, dict) or not ("name" in body or "keepPicture" in body):
+            raise BadInput('expected {"name": "..."} or {"keepPicture": true}')
+        if "name" in body and not naming.clean_name(body.get("name")):
             raise BadInput('expected {"name": "..."}')
-        who = app.people.rename(pid, body["name"])
-        await run_in_threadpool(lib.rename_person, pid, who["name"])  # the voices given this person follow
+        if "keepPicture" in body and not isinstance(body["keepPicture"], bool):
+            raise BadInput("keepPicture must be true or false")
+        app.people.get(pid)  # (404 before anything changes)
+        if "name" in body:
+            who = app.people.rename(pid, body["name"])
+            await run_in_threadpool(lib.rename_person, pid, who["name"])  # the voices given this person follow
+        if "keepPicture" in body:
+            app.people.allow_picture(pid, body["keepPicture"])
+            if body["keepPicture"]:
+                # Seen to again in the sessions that last gave them one (people.picture_sources).
+                for source in app.people.picture_sources(pid):
+                    app.queue_pictures(source["session"])
         return ui_people()
+
+    @api.get("/ui/api/people/{pid}/picture")
+    def ui_person_picture(pid: str):
+        """A person's picture, as a JPEG. Its address carries the file's name (``?v=``), which a
+        new picture changes; the browser asks again each time all the same (a small file), so
+        that a picture forgotten is gone from it too."""
+        path = app.people.picture_file(pid)
+        if path is None:
+            raise NotFound("this person has no picture")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+    @api.delete("/ui/api/people/{pid}/picture")
+    def ui_person_picture_delete(pid: str):
+        """Forgets a person's picture; none is kept of them again until ``keepPicture`` allows it."""
+        app.people.forget_picture(pid)
+        return ui_people()
+
+    @api.post("/ui/api/people/pictures")
+    async def ui_people_pictures():
+        """Goes once through every session for pictures of the voice library's people:
+        ``{"kept", "people", "sessions", "skipped"}`` (App.keep_all_pictures). 409 while another
+        call is going through them."""
+        try:
+            return await run_in_threadpool(app.keep_all_pictures)
+        except Busy as e:
+            return error(409, str(e))
 
     @api.delete("/ui/api/people/{pid}")
     async def ui_person_delete(pid: str):

@@ -293,8 +293,9 @@ unticked. The browser's echo cancellation then takes the meeting's sound, which 
 play into the room, out of your microphone again, as the meeting app itself does; the page says
 whether the browser did. What echo cancellation leaves is the meeting once more, fainter, on your
 channel, and not always at the moment the meeting's own channel has it; that is not taken for
-you, the models don't hear it twice, and the session page plays the two channels in step
-([The microphone](#the-microphone)). Headphones are better all the same: none of the others
+you, and the models don't hear it twice. The session page starts such a recording on the meeting's
+sound alone where what is left stands above the room's own noise, and one recorded with headphones
+on both channels ([The microphone](#the-microphone)). Headphones are better all the same: none of the others
 reaches your microphone, and nothing of your voice is lost when you talk over somebody.
 
 **Your name.** Settings › *Your name* is what your voice is called in the meetings you record
@@ -342,9 +343,11 @@ length. `audiocool-desktop.json` keeps what sent it under `streams`:
 after ten minutes without one). The text made while it streams is kept as the recording's
 transcript, marked `"live": true`, until the transcription job's replaces it. A meeting recorded
 on the Record page also says what its channels are, `"channelRoles": ["recorder", "meeting"]`,
-and, once its jobs have measured it, how far apart they are in time, `"lag": {"ms": 480, "bytes":
-2883584}` (`ms` is `null` where the microphone holds no copy of the meeting's sound; `bytes` is
-the size of the audio it was measured on: see [The microphone](#the-microphone)). The pictures of
+and, once its jobs have measured it, how far apart they are in time, `"lag": {"ms": 480, "copied":
+0.9, "bytes": 2883584}` (`ms` is `null` where the microphone holds no copy of the meeting's
+sound; `copied` is how much of the meeting is on the microphone, a share from 0 to 1, which says
+what the session page starts on, and is missing where it couldn't be measured or was measured
+before it was kept; `bytes` is the size of the audio it was measured on: see [The microphone](#the-microphone)). The pictures of
 its screen wait beside the audio in `screen-N.frames` as they arrive, until the job that reads
 the screen makes them into `screen-N.mp4`.
 
@@ -665,6 +668,58 @@ voice is that one any more. As with a title, the phone has the last word if it s
 the sidecar remembers what the phone called the voice when you named it, and a different name
 from the phone after that replaces yours.
 
+### Who said a line
+
+A machine can put two people under one voice, or one line under the wrong one. A line's menu
+in the transcript ("Somebody else said this") gives it to somebody else: one of the meeting's
+speakers, a person of the voice library, a name typed in, or a new speaker nobody has named; for
+that line, or from it to the end of its turn. A name typed in, or a person, goes to the voice of
+this recording that a person has given that name (or that person), or else to a new voice given
+it: a name only a machine gave a voice (the screen's, say) is not taken for it. Only those lines
+change: nothing goes looking for others like them, and a line that overlaps one of them in time
+(two people talking at once) is another line. The turn says "corrected", and the line's menu
+offers it back to whom the machine had ("Give it back"), with the rest of its turn where you
+gave that too; giving a line to the machine's own voice for it gives it back. It can't be done
+where the phone told the speakers apart (its turns follow its own reading of the audio, and the
+desktop leaves them be); transcribed here, the recording's lines can be given to anybody. A
+transcript of the phone's with no speakers is held as the desktop's copy while lines of it are
+given to somebody else; with the last of them given back the copy goes, its words not corrected,
+and the transcript and any speakers the phone tells apart later are the phone's again.
+
+What you said is your word, and outranks the machines. It is kept with the transcript in
+`audiocool-desktop.json` (`corrections`), apart from the speaker turns the machine found: those
+stay as they were, and the session's turns are theirs with your lines laid over them. So:
+
+- **Reading the screen again, matching voices again, naming a voice**: the lines stay as you said.
+- **A corrected line is evidence like any other**: the figures, the screen's and the
+  microphone's evidence (measured again at once) and the voice library's matching (queued again)
+  go by the turns as they are after it. Nothing else is queued: as when a line's words are
+  corrected, the summary isn't written again by itself, and says it was made from another
+  transcript until it is.
+- **The voices told apart afresh** (Tell them apart again) numbers them anew. A line you gave to
+  a voice that is heard again (as names are carried, four fifths of its speech the same) stays
+  with that voice. One you gave to a name typed in or a person stays theirs: if their voice isn't
+  heard again, the line goes to the voice a person has since given that name, or to a new voice
+  given it; so does one given to a voice you named that isn't heard again. One given to a new
+  speaker stays with that speaker. A line given to a voice nobody named that isn't heard again
+  goes back to whoever the model hears. Where the new speakers cut a line in two, both pieces
+  are what you said of it. The page says so before it starts.
+- **Transcribing again** keeps what you said of a line that comes out again with the same times
+  and the same words; the rest goes, as corrected words do, and the page says so first.
+- **A voice that goes**: a line given to a voice the session no longer has (one of a recording
+  the phone has since dropped, or whose audio was replaced by other audio) has the machine's
+  voice again while it lacks it.
+
+The phone gets the turns as you left them, one for each line that is somebody's, in its usual
+shapes; every turn names one of the session's voices. A number a correction made for a new
+speaker is never used again in that session, for anything kept about that voice (what matching
+found of it, a summary's owners) is about that speaker alone. What a person typed for a line is
+kept with the line as well as with its voice, so that a name survives being read and written by
+a version from before this: such a version shows and sends the machine's speakers, and drops the
+names of the voices corrections made, which come back from the lines when this version reads the
+file again (what the screen and the voice library found of the recording, measured against the
+corrected turns, is dropped by it too, and found again when who is who is worked out again).
+
 ### Words by one model, voices by another
 
 Qwen3-ASR's text has capitals, punctuation and the glossary's terms, and doesn't say who spoke.
@@ -767,9 +822,23 @@ each other by their edges, an echo is there all along). It keeps the lag with th
   echo, and lost where you aren't.
 - **The microphone's rule above** is taken with your channel in step.
 - **The session page's player** offers *Both, in step*, *The meeting*, *The microphone* (each
-  in both ears), and *As recorded* (one channel in each ear). It starts on *The meeting*: where
-  the loudspeakers reach your microphone, both together sound like an echo nobody in the meeting
-  heard. A choice made is kept in the browser.
+  in both ears), and *As recorded* (one channel in each ear). A person listening hears what a
+  model reads past: even in step, both together have everything your microphone picked up of the
+  meeting twice, as the sound of loudspeakers reaches it by more than one way, and somebody beside
+  you who is in the meeting on a device of their own reaches the meeting's sound by another delay
+  than the lag. So a recording starts on *Both, in step* only where your microphone has nothing
+  of the meeting (headphones, or a microphone that was silent), and on *The meeting* where it has
+  and wherever that isn't known. That is measured with the lag, from the same levels, and kept
+  beside it (`copied` in `lag`): of the moments the meeting's channel is heard, the share at which
+  your channel is 6 dB or more above its background, at whatever offset of up to 1.5 s gives the
+  most. A lag found, or half of those moments or more, and your microphone has the meeting too
+  (`channels.mic_has_meeting`; the page is told it as `micHasMeeting`). What echo cancellation
+  leaves on your channel counts where it stands above the room's own noise, however much fainter
+  than the meeting it is. A recording measured before the share was kept, or whose share couldn't be
+  measured, starts on *The meeting* until a job adds it. What a recording starts on is settled
+  when it is first played on a visit to its page: a measurement that comes in while it plays takes
+  effect the next time the page is opened, so nothing changes under the person listening. The list of choices is headed by why the recording starts where it
+  does, and so is the box's tooltip. A choice made is kept for that recording, in the browser.
 - **What the models hear can be chosen**, in the session page's menu, *Transcribe again*: *both
   channels, in step* (the default, as above), *the meeting's sound only*, or *the microphone only*
   (moved into step). It is kept with the recording (`hear` under `streams`) and used by every job
@@ -947,6 +1016,52 @@ the voice speaking alone.
   with their prints (names you gave stay as plain names; names only matching gave go) in
   Settings, where a switch turns the whole voice library off: nothing is remembered or matched
   then, and what is in it stays until deleted.
+- **A person's picture.** In a meeting with its screen video, a voice whose name agrees with the
+  tile its speech was marked at, and which shares that tile with nobody, has a picture of its
+  own, cut from the video (the same rule decides it for the page and here, `naming.own_tiles`).
+  The square is put where the person is (`portraits.py`): over a few seconds around the moments
+  the voice spoke alone, what changes in the tile is the person, and where that is one compact
+  part of it (somebody seated in a room the camera shows whole) the square is on the top of it.
+  Where nothing moves (a profile photo, initials) or the tile changes nearly everywhere (a webcam
+  close up), or two parts move (two people on one camera), it is the middle of the tile. The
+  square is kept in the session's sidecar (`portraits`, by recording), so the page shows the same
+  picture each time without the video being read again; until it is worked out, the middle of
+  the tile stands in. How well this finds the person has not been measured on open data.
+- **Kept in the voice library.** Where such a voice is a person of the voice library, the
+  library keeps that picture as theirs, but only on firm ground, as a wrong face kept is worse
+  than none: the voice's name is linked to them by you (a name you gave of somebody in the
+  library, not an agent's) or by a voiceprint, under the name they have now; or the tile's own
+  label, read whole (not filled out from one the screen showed cut short), is the voice's name
+  and the name of exactly one person there, as in a meeting named from its screen before the
+  library had anybody in it. The latest one is kept: a picture from a later meeting replaces
+  it, one from an earlier meeting doesn't, and of two meetings of one date the same one wins
+  each time. A picture whose reason goes (the voice is named otherwise or its name rejected, the
+  tile turns out to be a room, the video is deleted) is taken back, and the latest other meeting
+  that still gives one gives it again (the library remembers the last dozen that did).
+- **When.** Once a meeting's jobs that may change its voices are over (transcribing, reading
+  the screen, telling voices apart, matching them; not the slides or the recap), so that only
+  what its voices end up as is kept; after you name a voice, take a name back, or accept or
+  reject a suggestion, a moment later (it is done between jobs, not in the request); when a
+  picture is allowed again, from the meetings that last gave one; and, for the meetings already
+  there, with `POST /ui/api/people/pictures`, which goes through every session once, newest first,
+  and is refused (409) while it is already doing so. Renaming a person in Settings, or deleting a
+  second person of the same name, keeps nothing new until one of those happens. A meeting
+  whose jobs were still running when the server stopped is seen to at its next job or naming.
+- **Where it shows, and where it is kept.** Every meeting where the person is named and has no
+  tile of their own, one without video and the people of a room among them, shows that picture
+  beside their name. It is a small square JPEG (192 pixels a side at most) in `people-pictures/`
+  beside `people.json`, readable by its owner only, and `people.json` says where it came from
+  (the session and its date, the recording, the moment and the box). Like a voiceprint it is
+  data about a person, kept apart from the sessions: nothing of it goes into a session's files,
+  an export or to the phone. Forgetting it (`DELETE /ui/api/people/{id}/picture`) deletes it, and
+  none is kept of that person again until it is allowed (`PATCH /ui/api/people/{id}` with
+  `{"keepPicture": true}`); the browser is told to ask for it again each time, so that it is gone
+  there too. A meeting where the person has a tile of their own still shows that tile: it is
+  that meeting's picture, not the library's. Deleting a person deletes their picture; renaming
+  keeps it; deleting a session leaves the picture the library took from it, as it leaves the
+  voiceprints. A `people.json` that can't be read is set aside as before, and the pictures no
+  person's record names are deleted then (they can be cut again from the sessions; the prints
+  in the file set aside can't). With the voice library switched off, no picture is kept or shown.
 
 On AMI's 16 test meetings, by one distant microphone, a print of 60 s made in one meeting
 named 95.8 % of another meeting's single-speaker stretches; and given 30 s of a voice's speech,
@@ -1004,6 +1119,15 @@ the model whose turns they are (`"pandemonium"`). Its `speakers` then has a turn
 that is somebody's, in the lines' order, and none for a line that is nobody's. The app ignores
 the three fields, and a name without the mark is a person's.
 
+A transcript in the sidecar whose lines somebody gave to somebody else ([Who said a
+line](#who-said-a-line)) keeps `"corrections": {"lines": [{"s": 13000, "e": 22800, "t": "…",
+"voice": 1003, "name": "Ada Lovelace", "person": "p4f2a9c81d3e", "at": 1790000000000}], "voices":
+[1003]}`: each such line with its times, its words and the voice it was given (with the name
+typed for it, or the person of the voice library), and the voices made for lines given to
+somebody no machine heard. Its own `speakers` and `voices` stay the machine's; `session.json`
+has the two together. The sidecar's `madeVoices` lists every voice a correction has made in the
+session, in use or not: none of those numbers is made again.
+
 Reading a screen, telling voices apart and matching voices are jobs like transcriptions, in the
 same queue (shown on the Jobs page and the session page); the phone is told of transcriptions
 only. So is finding the slides ([Slides](#slides)).
@@ -1023,8 +1147,9 @@ and matched: the job waits until no other job is queued, so it reads what they l
 runs again when a transcription or the telling apart of voices leaves another transcript.
 `"autoRecap": false` in `config.json` (or `PUT /ui/api/settings`) leaves it to
 `POST /ui/api/sessions/{id}/recap`, which writes one on request. A line corrected by hand
-doesn't start it; the recap is then marked as made from another transcript (`stale`). Naming a
-voice needs no model: owners are kept by voice.
+doesn't start it, nor does a line given to somebody else, nor matching voices (which changes
+only what voices are called); the recap is then marked as made from another transcript
+(`stale`). Naming a voice needs no model: owners are kept by voice.
 
 The job unloads the speech model, loads the summary model ("Loading Gemma 4 26B") and then
 says which pass it is at ("Reading the meeting", "Looking for decisions and action items, 3 of
@@ -1545,8 +1670,13 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   seconds of the voice, another moment of it each time, without moving the transcript), with their
   colour down the turn, and the time of each paragraph in the margin. A click on a line or a time
   plays from it; the line and the word being said are marked and followed during playback
-  (scrolling by hand stops following, and "Back to" returns to the playback). Double-click a line,
-  or use its pencil, to correct it (Enter saves, Esc cancels). The player is docked at the bottom
+  (scrolling by hand stops following, and "Back to" returns to the playback). Double-click a line
+  to correct its words (Enter saves, Esc cancels). A line's pencil, in the margin beside the row
+  where it ends, opens its menu: its words, and [who said it](#who-said-a-line). It shows for
+  the line the pointer is on, and stays with it while the pointer crosses other lines on the way
+  to it; on a touch screen, for the line last tapped; and for the keyboard, at each line's pencil
+  in turn (Enter opens the menu, the arrows go through it, Esc puts it away). A right click on a
+  line opens the menu too. The player is docked at the bottom
   of the window: note markers on the seek bar (hover for the note, click to play from just before
   it), speed, Follow, the keyboard (`Space`, `←`/`→`), and for a meeting recorded on the Record
   page what to hear of its two channels ([The microphone](#the-microphone)). Beside the transcript is a panel of
@@ -1650,7 +1780,8 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   against a server with stand-in models and drawn meetings: the transcript and its speakers,
   playing, the panel's tabs against the server's figures, naming speakers and answering a room's
   question, correcting a line, the notices, the keyboard and a narrow window, telling voices
-  apart, the summary (written by a stand-in for the summary model's server: waiting, failing,
+  apart, a line's pencil reached across the next line and who said a line given to somebody
+  else and back, the summary (written by a stand-in for the summary model's server: waiting, failing,
   written, its moments and owners, a rename, an action item ticked off and back, a change after
   it), and the Jobs page's group for
   each meeting. `--shots DIR` saves screenshots. Needs Chrome or Chromium; Chrome is started

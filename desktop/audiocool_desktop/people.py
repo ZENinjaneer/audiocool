@@ -19,6 +19,17 @@ of different models can't be compared), how much speech went into it and where i
 that a print that turns out wrong can be found and removed. A person is matched by all their
 prints of the current model together, each weighted by its seconds.
 
+A person may also have a picture: the latest one of them cut from their own tile in a meeting's
+screen, a small square JPEG in ``people-pictures/`` beside ``people.json``, readable by its owner
+only, and in their record where it came from (``picture``: the file, the session and its date,
+the recording, the moment and the box). ``noPicture`` says somebody asked for none to be kept;
+``pictureSources`` are the sessions that last gave them one, where another is looked for when
+theirs is taken back. A picture no record names (``people.json`` was damaged and set aside) is
+deleted when the library is read.
+
+    "picture": {"file": "p4f2a9c81d3e-1a2b3c4d.jpg", "session": "a1b2c3d4e5f6", "date": 1790000000000,
+                "recording": "r1", "t": 61000, "box": [120, 40, 270, 190], "at": 1790000500000}
+
 The model is the phone's (3D-Speaker's ERes2Net, English; the same file at the same revision
 as ``speakers/VoiceModel.kt`` in the app), run by the same toolkit, sherpa-onnx, so a print made
 here and one made on the phone are of one kind. The rules for trusting a match are in naming.py.
@@ -30,6 +41,7 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 from pathlib import Path
@@ -44,6 +56,15 @@ from .sessionfmt import BadInput, now_ms
 log = logging.getLogger(__name__)
 
 FILE = "people.json"
+#: The folder of the people's pictures, beside ``people.json``, and what a picture is called: a
+#: name made at random for it, so that a new picture never has an old one's name (the record
+#: says whose it is).
+PICTURES = "people-pictures"
+PICTURE_NAME = re.compile(r"p[0-9a-f]{12}-[0-9a-f]{8}\.jpg")
+#: How many of the sessions that gave a person a picture are remembered (``picture_sources``).
+SOURCES = 12
+#: How many pixels a side a person's picture is kept at.
+PICTURE_PX = 192
 RATE = 16_000
 #: A print is made of a voice's speech in pieces this long, their prints averaged.
 PIECE_S = 10.0
@@ -240,7 +261,23 @@ class People:
                 except OSError:
                     pass
             self._people = people
+            self._clear_unnamed_pictures()
         return self._people
+
+    def _clear_unnamed_pictures(self) -> None:
+        """Deletes the pictures in ``people-pictures/`` that no person's record names (theirs was
+        in a ``people.json`` that couldn't be read and was set aside, or a write was cut short):
+        faces nothing in the app could show or delete. A picture is made again from its session
+        (App.keep_all_pictures); a voiceprint isn't, which is why the prints are kept aside."""
+        named = {p["picture"]["file"] for p in self._people if isinstance(p.get("picture"), dict) and isinstance(p["picture"].get("file"), str)}
+        try:
+            found = list(self.pictures.iterdir())
+        except OSError:
+            return
+        for path in found:
+            if (PICTURE_NAME.fullmatch(path.name) and path.name not in named) or path.name.endswith(".jpg.part"):
+                log.info("Removing %s: no person of the voice library has it", path.name)
+                path.unlink(missing_ok=True)
 
     def _save(self) -> None:
         text = json.dumps({"version": 1, "people": self._people}, indent=1, ensure_ascii=False) + "\n"
@@ -271,6 +308,13 @@ class People:
         """The person called ``name``, letter case aside."""
         with self._lock:
             return next((p for p in self._load() if naming.same_name(p["name"], name)), None)
+
+    def only_named(self, name: str | None) -> dict | None:
+        """The one person called ``name``; None if nobody is, or more than one (a library
+        written by hand, or by another version), when the name tells nobody apart."""
+        with self._lock:
+            found = [p for p in self._load() if naming.same_name(p["name"], name)]
+            return found[0] if len(found) == 1 else None
 
     def has_prints(self, embedder: Embedder) -> bool:
         with self._lock:
@@ -349,10 +393,134 @@ class People:
             return who
 
     def delete(self, person: str) -> None:
-        """Forgets a person, with every print of theirs."""
+        """Forgets a person, with every print of theirs and their picture."""
         with self._lock:
-            self._load().remove(self.get(person))
+            who = self.get(person)
+            self._load().remove(who)
             self._save()
+            self._unlink(who.get("picture"))
+
+    # -- a person's picture ---------------------------------------------------------------
+
+    @property
+    def pictures(self) -> Path:
+        return self.path.parent / PICTURES
+
+    def picture_file(self, person: str) -> Path | None:
+        """The file of a person's picture, if they have one and it is there."""
+        with self._lock:
+            kept = self.get(person).get("picture")
+            if not (isinstance(kept, dict) and isinstance(kept.get("file"), str) and PICTURE_NAME.fullmatch(kept["file"])):
+                return None
+            path = self.pictures / kept["file"]
+            return path if path.is_file() else None
+
+    def keep_picture(self, person: str, picture: bytes, about: dict) -> bool:
+        """Makes ``picture`` (a JPEG of the person) theirs, with where it came from (``about``:
+        ``session``, ``date`` (the session's), ``recording``, ``t``, ``box``), unless somebody
+        asked for none to be kept of them, or theirs is from a later session; the same session's
+        replaces it. Returns whether it was kept."""
+        with self._lock:
+            who = self.get(person)
+            kept = who.get("picture") if isinstance(who.get("picture"), dict) else None
+            if who.get("noPicture") or self.has_later_picture(person, about):
+                return False
+            name = f"p{secrets.token_hex(6)}-{secrets.token_hex(4)}.jpg"
+            self.pictures.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = self.pictures / f".{name}.part"
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    out.write(picture)
+                os.replace(tmp, self.pictures / name)
+            finally:
+                tmp.unlink(missing_ok=True)
+            who["picture"] = {"file": name, **{k: about.get(k) for k in ("session", "date", "recording", "t", "box")}, "at": now_ms()}
+            who["updatedAt"] = now_ms()
+            self._save()
+            self._unlink(kept)
+            return True
+
+    def has_later_picture(self, person: str, about: dict) -> bool:
+        """Whether a person's picture, there on disk, is from a later session than ``about``'s: by
+        the sessions' dates, and of one date by their ids, so that two sessions of one date fall
+        the same way whichever is seen to first. The same session's is not later."""
+        with self._lock:
+            kept = self.get(person).get("picture")
+            if not isinstance(kept, dict) or kept.get("session") == about.get("session") or self.picture_file(person) is None:
+                return False
+            return (int(kept.get("date") or 0), str(kept.get("session") or "")) > (int(about.get("date") or 0), str(about.get("session") or ""))
+
+    def note_source(self, person: str, about: dict) -> None:
+        """Remembers that a session gives a person a picture (``picture_sources``), whether or not
+        it is the one kept: where to look for another when theirs is taken back."""
+        with self._lock:
+            who = self.get(person)
+            sources = [s for s in who.get("pictureSources") or [] if isinstance(s, dict) and s.get("session") != about.get("session")]
+            sources.append({"session": about.get("session"), "date": int(about.get("date") or 0)})
+            sources.sort(key=lambda s: (int(s.get("date") or 0), str(s.get("session"))), reverse=True)
+            if sources[:SOURCES] != who.get("pictureSources"):
+                who["pictureSources"] = sources[:SOURCES]
+                self._save()
+
+    def drop_source(self, person: str, session: str) -> None:
+        """Forgets that a session gives a person a picture: it doesn't any more."""
+        with self._lock:
+            who = self.get(person)
+            sources = who.get("pictureSources") or []
+            kept = [s for s in sources if isinstance(s, dict) and s.get("session") != session]
+            if len(kept) != len(sources):
+                who["pictureSources"] = kept
+                self._save()
+
+    def picture_sources(self, person: str) -> list[dict]:
+        """The sessions that last gave a person a picture, the latest first: ``{"session", "date"}``."""
+        with self._lock:
+            return [dict(s) for s in self.get(person).get("pictureSources") or [] if isinstance(s, dict) and isinstance(s.get("session"), str)]
+
+    def take_back_picture(self, person: str) -> None:
+        """Deletes a person's picture because what it came from doesn't give it any more (unlike
+        ``forget_picture``, another may be kept of them)."""
+        with self._lock:
+            who = self.get(person)
+            kept = who.pop("picture", None)
+            if kept is not None:
+                who["updatedAt"] = now_ms()
+                self._save()
+                self._unlink(kept)
+
+    def has_picture_from(self, person: str, about: dict) -> bool:
+        """Whether a person's picture is the one ``about`` would make (the same session,
+        recording, moment and box), so that it needn't be cut again."""
+        with self._lock:
+            kept = self.get(person).get("picture")
+            return (isinstance(kept, dict) and all(kept.get(k) == about.get(k) for k in ("session", "recording", "t", "box"))
+                    and self.picture_file(person) is not None)
+
+    def forget_picture(self, person: str) -> None:
+        """Deletes a person's picture, and keeps none of them again until it is allowed."""
+        with self._lock:
+            who = self.get(person)
+            kept = who.pop("picture", None)
+            who.update(noPicture=True, updatedAt=now_ms())
+            self._save()
+            self._unlink(kept)
+
+    def allow_picture(self, person: str, allowed: bool = True) -> dict:
+        """Lets a picture of the person be kept again (or, ``allowed`` False, as forget_picture)."""
+        if not allowed:
+            self.forget_picture(person)
+            return self.get(person)
+        with self._lock:
+            who = self.get(person)
+            if who.pop("noPicture", None):
+                who["updatedAt"] = now_ms()
+                self._save()
+            return who
+
+    def _unlink(self, kept: Any) -> None:
+        if isinstance(kept, dict) and isinstance(kept.get("file"), str) and PICTURE_NAME.fullmatch(kept["file"]):
+            (self.pictures / kept["file"]).unlink(missing_ok=True)
 
     def delete_print(self, person: str, print_id: str) -> None:
         with self._lock:

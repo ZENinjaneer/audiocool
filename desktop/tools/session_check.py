@@ -41,8 +41,17 @@ recording didn't hear), and goes through the session's page in headless Chrome a
     folded; folded at first on a narrow window), the keyboard, dark and narrow windows, a hit of
     the search on a slide, recordings without slides, finding the slides of a recording from the
     page, and a session of two recordings (the box's shape, a recording's own job);
-17. each speaker's picture, cut from their own tile: who has one and who hasn't, one address,
-    the names lining up, a picture that can't be had, and a deleted video.
+17. each speaker's picture, as the server gives it: cut from their own tile (who has one and who
+    hasn't, pinned against the server's rule, one address, the names lining up), or remembered by
+    the voice library and shown in a meeting without a video; the person's picture in Settings,
+    forgotten there and allowed again; a picture that can't be had, and a deleted video;
+18. a line's controls and who said a line: the pointer moved step by step from a line that ends
+    in the middle of a row to its pencil, with the page's rules of before (the pencil goes) and
+    now (it stays); the line's menu; a line given to another of the meeting's speakers, a line
+    and the rest of its turn to a new speaker, a name typed in, a person of the voice library;
+    given back, one line and the rest of a turn; a reload; the keyboard, a right click, the
+    playback moving on; the warning before the voices are told apart again; a narrow window,
+    with the mouse and with a finger.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -53,6 +62,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -71,6 +81,8 @@ from record_check import Chrome, Tab, free_port, make_wav  # noqa: E402
 
 PEOPLE = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Notetaker Bot"]
 ADA, GRACE, ALAN, BOT = PEOPLE
+#: How long the pointer rests on a speaker's picture before it is shown larger (FACE_REST_MS in app.js), in seconds.
+FACE_REST_S = 0.3
 LIMITATIONS = ("The text is lowercase, with no punctuation.", "Speaker labels are machine guesses.")
 #: What the model that tells voices apart is called: a long name, as a real one's is, for the
 #: narrow panel to cope with.
@@ -379,11 +391,15 @@ def main() -> int:
     def eventually(expression: str, timeout: float = 5.0) -> bool:
         """Whether a script's condition comes true within ``timeout`` seconds: for a check that
         waits (where ``tab.wait`` is a step, and fails the run)."""
-        try:
-            tab.wait(expression, timeout=timeout)
-            return True
-        except TimeoutError:
-            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if tab.js(expression):
+                    return True
+            except RuntimeError:
+                pass  # (an element it reads isn't there: not yet)
+            time.sleep(0.1)
+        return False
 
     def shot(name: str) -> None:
         if shots:
@@ -1392,38 +1408,69 @@ def main() -> int:
         left = min(max(int(x0 + (x1 - x0 - side) / 2 + 0.5), x0), x1 - side)
         top = min(max(int(y0 + (y1 - y0) * 0.45 - side / 2 + 0.5), y0), y1 - side)
         expected = f"/ui/api/sessions/{sid}/screen/{claim['recording']}/frame?t={moment['t']}&box={left},{top},{left + side},{top + side}&w=88"
+
+        def sized(url: str | None, w: int = 80) -> str | None:
+            """A picture's address as the page asks for it: the server's, ``w`` pixels wide (twice the 40 shown)."""
+            if url is None:
+                return None
+            return re.sub(r"([?&]w=)\d+", rf"\g<1>{w}", url) if re.search(r"[?&]w=\d+", url) else f"{url}{'&' if '?' in url else '?'}w={w}"
+
+        asked = sized(expected)
         open_page(f"#/session/{sid}", "#transcript .line")
         tab.js(f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').scrollIntoView({{block: 'center'}})")
         faces = "[...document.querySelectorAll('#transcript .turn')].map(t => [(t.querySelector('.who') || {textContent: ''}).textContent, (t.querySelector('img.face') || {getAttribute: () => null}).getAttribute('src')])"
         turns = tab.js(faces)
-        check([src for name, src in turns if name == GRACE] and all(src == expected for name, src in turns if name == GRACE),
+        check([src for name, src in turns if name == GRACE] and all(src == asked for name, src in turns if name == GRACE),
               f"a voice named from its own tile has its picture at each of its turns, one address for them all ({expected.split('?')[1]})")
         check(all(src is None for name, src in turns if name != GRACE), f"the room's voices, and the words nobody was heard saying, have none ({[n for n, s in turns if s]})")
+        # (Who has one is the server's word: the page draws what it sends, and the rule above is
+        # the one the server follows, so the address is pinned on both.)
+        sent = {v: w.get("picture") for v, w in d["who"]["voices"].items()}
+        check(sent[str(grace)] == {"url": expected, "from": "screen"} and all(p is None for v, p in sent.items() if v != str(grace)),
+              f"the server gives her that picture, from this meeting's screen, and nobody else one ({ {v: (p or {}).get('from') for v, p in sent.items()} })")
+        by_voice = ("[...document.querySelectorAll('#transcript .turn')].map(t => { const w = t.querySelector('.who'), i = t.querySelector('img.face');"
+                    " return [w ? w.dataset.nameVoice : null, i ? i.getAttribute('src') : null, i ? i.closest('.face-btn').getAttribute('aria-label') : null]; })")
+        drawn = tab.js(by_voice)
+        check(all(src == sized((sent.get(v) or {}).get("url")) for v, src, _ in drawn if v is not None) and all(title == f"{GRACE}’s picture, from this meeting’s screen" for v, src, title in drawn if src),
+              "every turn has the picture the server gives its voice, and none other, with where it is from on hover")
+        # The room a voice is in isn't said beside its name in the transcript (it read as if it were
+        # the speaker), but in the Speakers tab, where who is who is sorted out.
+        room = d["who"]["rooms"][0]
+        in_room = [str(v) for v in room["voices"] if (d["voiceNames"].get(str(v)) or "").split(" (")[0] != room["name"]]
+        check(tab.js("document.querySelectorAll('#transcript .turn-head .room-tag').length") == 0 and tab.js("document.querySelectorAll('#transcript .turn .who').length") > 0,
+              "a turn's head in the transcript has the speaker's name alone, without the room their voice is in")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        tags = tab.js("Object.fromEntries([...document.querySelectorAll('#tab-speakers .voice')].map(r => [r.dataset.voice, (r.querySelector('.voice-head .room-tag') || {textContent: null}).textContent]))")
+        check(in_room and all(tags.get(v) == f"in the room at {room['name']}’s tile" for v in in_room) and all(t is None for v, t in tags.items() if v not in in_room),
+              f"the Speakers tab says which room each of its voices is in, as where it is and not as its name ({ {v: t for v, t in tags.items() if t} })")
+        cut = tab.js("[...document.querySelectorAll('#tab-speakers .voice-head')].filter(h => h.querySelector('.room-tag')).map(h => h.querySelector('.who')).filter(w => w.scrollWidth > w.clientWidth + 1).map(w => w.textContent)")
+        check(cut == [], f"with the name whole beside it: the room's words are shortened first ({cut})")
         face = f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').closest('.turn').querySelector('img.face')"
         tab.wait(f"{face}.complete && {face}.naturalWidth > 0", what="the picture to load")
         middle = tab.js(f"(() => {{ const i = {face}, c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d'); g.drawImage(i, 0, 0);"
                         " return [i.naturalWidth, i.naturalHeight, ...g.getImageData(i.naturalWidth >> 1, i.naturalHeight >> 1, 1, 1).data.slice(0, 3)]; })()")
         head = [c + 40 for c in FILLS[PEOPLE.index(GRACE)]]
-        check(middle[0] == middle[1] and middle[0] in (side, min(side, 88)) and all(abs(a - b) < 30 for a, b in zip(middle[2:], head)),
+        check(middle[0] == middle[1] and middle[0] in (side, min(side, 80)) and all(abs(a - b) < 30 for a, b in zip(middle[2:], head)),
               f"cut square from the middle of her tile, where the drawn head is ({middle[0]} px, {middle[2:]} against {head})")
         place = tab.js(f"(() => {{ const f = {face}.getBoundingClientRect(), t = {face}.closest('.turn-head').querySelector('.t').getBoundingClientRect(); return [f.width, f.height, f.left - t.right, getComputedStyle({face}).borderRadius]; }})()")
-        check(place[0] == place[1] == 22 and place[2] >= 1 and place[3] == "50%", f"small and round, in the margin clear of the time ({place})")
+        check(place[0] == place[1] == 40 and place[2] >= 1 and place[3] == "10px", f"a small tile, softly squared, in the margin at the left of the turn, clear of the time ({place})")
         lefts = tab.js("[...new Set([...document.querySelectorAll('#transcript .turn .who')].map(e => Math.round(e.getBoundingClientRect().left)))]")
         paras = tab.js("[...new Set([...document.querySelectorAll('#transcript .turn .para')].map(e => Math.round(e.getBoundingClientRect().left)))]")
         check(len(lefts) == 1 and len(paras) == 1, f"the names, and the words, of turns with a picture and without line up ({lefts}, {paras})")
         tab.js("document.querySelectorAll('#transcript .turn').forEach(t => t.scrollIntoView({block: 'nearest'}))")
         tab.wait(f"document.querySelectorAll('#transcript img.face').length > 0 && [...document.querySelectorAll('#transcript img.face')].every(i => i.complete)", what="the pictures")
-        loads = tab.js(f"performance.getEntriesByType('resource').filter(e => e.name.endsWith({expected!r})).length")
+        loads = tab.js(f"performance.getEntriesByType('resource').filter(e => e.name.endsWith({asked!r})).length")
         check(loads == 1, f"it is fetched once ({loads} time{'s' if loads != 1 else ''})")
         tab.js(f"{face}.scrollIntoView({{block: 'center'}})")
         away()
         shot("17-faces")
         tab.click('#side-tabs .tab[data-side="speakers"]')
         rows = tab.js("[...document.querySelectorAll('#tab-speakers .voice')].map(r => [(r.querySelector('.who') || {}).textContent, (r.querySelector('img.face') || {getAttribute: () => null}).getAttribute('src'), !!r.querySelector('.face-slot')])")
-        check([r for r in rows if r[0] == GRACE] == [[GRACE, expected, True]] and all(r[1] is None and r[2] for r in rows if r[0] != GRACE),
+        check([r for r in rows if r[0] == GRACE] == [[GRACE, asked, True]] and all(r[1] is None and r[2] for r in rows if r[0] != GRACE),
               f"in the Speakers tab, the same picture beside her name, and a place of its size for the others' colours ({[r[0] for r in rows if r[1]]})")
         lefts = tab.js("[...new Set([...document.querySelectorAll('#tab-speakers .voice .who')].map(e => Math.round(e.getBoundingClientRect().left)))]")
         check(len(lefts) == 1 and tab.js(PAST_THE_EDGE) == [], f"where the names line up ({lefts})")
+        speakers_left = lefts[0]
         shot("17-faces-speakers")
         tab.js("localStorage.setItem('ac-theme', 'dark')")
         open_page(f"#/session/{sid}", "#transcript .line")
@@ -1435,13 +1482,196 @@ def main() -> int:
         tab.js(f"{face}.scrollIntoView({{block: 'center'}})")
         tab.wait(f"{face}.complete", what="the picture")
         narrow = tab.js(f"(() => {{ const f = {face}.getBoundingClientRect(), w = {face}.closest('.turn').querySelector('.who').getBoundingClientRect(); return [f.width, f.left >= 0, f.right <= w.left]; }})()")
-        check(narrow == [20, True, True] and tab.js("document.documentElement.scrollWidth") == 390, f"on a narrow window too, a little smaller, in the margin ({narrow})")
+        check(narrow == [32, True, True] and tab.js("document.documentElement.scrollWidth") == 390, f"on a narrow window too, a little smaller, in the margin ({narrow})")
         shot("17-faces-narrow")
+
+        # The larger picture: shown over the page when the pointer rests on the small one, when
+        # the keyboard gets to it, or on a tap; asked for then only, no larger than it is; nothing moves.
+        open_page(f"#/session/{sid}", "#transcript .line")
+        btn = f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').closest('.turn').querySelector('.face-btn')"
+        tab.js(f"{btn}.scrollIntoView({{block: 'center'}})")
+        check(eventually(f"{btn}.querySelector('img').complete"), "the picture beside her turn has loaded")
+        away()
+        shot("pictures-large")
+        big = "document.querySelector('.face-big img')"
+        layout = "[...document.querySelectorAll('#transcript .turn, #tab-panels')].map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left), Math.round(r.height)]; })"
+        still = tab.js(layout)
+        check(tab.js(f"performance.getEntriesByType('resource').filter(e => e.name.includes('w={480}')).length") == 0, "the larger picture isn't fetched until it is wanted")
+        hover(f"(() => {{ const r = {btn}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
+        shown = eventually(f"!!{big} && {big}.complete && {big}.naturalWidth > 0")
+        size = tab.js(f"{big} ? [{big}.getBoundingClientRect().width, {big}.naturalWidth, new URL({big}.src).searchParams.get('w')] : null") if shown else None
+        check(bool(size) and size[0] == min(240, size[1]) and size[0] > 40 and size[2] == "480",
+              f"the pointer resting on it shows it larger over the page, asked for then, no larger than it is ({size})")
+        check(tab.js(layout) == still and tab.js("(() => { const b = document.querySelector('.face-big').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight; })()"),
+              "nothing on the page moves for it, and it is inside the window")
+        check(GRACE in tab.text(".face-big") and "from this meeting’s screen" in tab.text(".face-big"), f"with her name and where it is from under it ({tab.text('.face-big')!r})")
+        shot("pictures-hover")
+        away()
+        check(eventually("!document.querySelector('.face-big')"), "and the pointer leaving takes it away")
+        # The keyboard (the Speakers tab, where the Tab key stops at it), and a tap.
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        before_hers = tab.js(f"(() => {{ const all = [...document.querySelectorAll('#tab-speakers button')], i = all.indexOf(document.querySelector('#tab-speakers .voice[data-voice=\"{grace}\"] .face-btn')); return i > 0 ? i : -1; }})()")
+        tab.js(f"[...document.querySelectorAll('#tab-speakers button')][{before_hers} - 1].focus()")
+        key(tab, "Tab", "Tab", 9)
+        check(tab.js(f"document.activeElement === document.querySelector('#tab-speakers .voice[data-voice=\"{grace}\"] .face-btn')") and eventually(f"!!{big}"),
+              "the Tab key stops at her picture in the Speakers tab, and shows it larger")
+        key(tab, "Escape", "Escape", 27)
+        check(eventually("!document.querySelector('.face-big')"), "Escape takes it away")
+        tab.js(f"document.activeElement.blur()")
+        tap = f"{btn}.dispatchEvent(new PointerEvent('click', {{bubbles: true, cancelable: true, pointerType: 'touch'}}))"
+        tab.js(tap)
+        check(eventually(f"!!{big}"), "a tap on it shows it larger")
+        tab.js(tap)
+        check(eventually("!document.querySelector('.face-big')"), "and a second tap takes it away")
+
+        # A click with the mouse shows it, and a second takes it away; the pointer leaving takes it
+        # away though the click left the keyboard's place on the picture: only the keyboard's own
+        # coming to it holds it open.
+        centre = f"(() => {{ const r = {btn}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()"
+        away()
+        click_at(tab, centre)
+        check(eventually(f"!!{big}"), "a click with the mouse shows it larger")
+        click_at(tab, centre)
+        gone = eventually("!document.querySelector('.face-big')")
+        time.sleep(FACE_REST_S * 2)  # (and the pointer resting there doesn't bring it back by itself)
+        check(gone and tab.js("!document.querySelector('.face-big')"), "and a second click takes it away")
+        click_at(tab, centre)
+        check(eventually(f"!!{big}") and tab.js(f"document.activeElement === {btn}"), "a third shows it again, the keyboard's place now on the picture")
+        away()
+        check(eventually("!document.querySelector('.face-big')"), "the pointer leaving takes it away all the same")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        tab.js(f"[...document.querySelectorAll('#tab-speakers button')][{before_hers} - 1].focus()")
+        key(tab, "Tab", "Tab", 9)
+        theirs_btn = f"document.querySelector('#tab-speakers .voice[data-voice=\"{grace}\"] .face-btn')"
+        check(eventually(f"!!{big}"), "the keyboard coming to it shows it")
+        hover(f"(() => {{ const r = {theirs_btn}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
+        away()
+        time.sleep(FACE_REST_S * 2)
+        check(tab.js(f"!!document.querySelector('.face-big') && document.activeElement === {theirs_btn}"), "and holds it open while the keyboard is there, the pointer coming and going")
+        # The page drawn again under it (a job ends, a rename): with the keyboard's place gone, it goes.
+        ui("PATCH", f"/sessions/{sid}", json={"title": "Weekly sync, renamed"})
+        tab.wait("document.querySelector('#title').textContent === 'Weekly sync, renamed'", what="the page drawn again")
+        check(eventually("!document.querySelector('.face-big')"), "drawn again under it, with nothing to hold it, it goes")
+        # Shown by a tap (nothing holds it: no pointer resting, no keyboard): drawn again under it, it goes.
+        tab.js(tap)
+        check(eventually(f"!!{big}"), "a tap shows it")
+        ui("PATCH", f"/sessions/{sid}", json={"title": "Weekly sync, tapped"})
+        tab.wait("document.querySelector('#title').textContent === 'Weekly sync, tapped'", what="the page drawn again")
+        check(eventually("!document.querySelector('.face-big')"), "and the page drawn again under it takes it away, not leaving it over nothing")
+        # Drawn again while the pointer rests on it: shown again for the same picture, and it still follows the page.
+        hover(centre)
+        check(eventually(f"!!{big}"), "the pointer resting on it again shows it")
+        ui("PATCH", f"/sessions/{sid}", json={"title": "Weekly sync"})
+        tab.wait("document.querySelector('#title').textContent === 'Weekly sync'", what="the page drawn again")
+        tab.js("document.querySelector('#transcript').scrollBy(0, 4)")
+        time.sleep(0.3)
+        follows = tab.js(f"(() => {{ const b = document.querySelector('.face-big'), r = {btn}.getBoundingClientRect(); if (!b) return null; const c = b.getBoundingClientRect(); return Math.abs(c.left - (r.right + 10)) < 2; }})()")
+        check(follows is True, f"drawn again while the pointer is on it, it is shown again beside the new picture, and follows it ({follows})")
+        away()
+        check(eventually("!document.querySelector('.face-big')"), "until the pointer leaves")
+        # Escape: one press, one thing, the topmost: the larger picture over the name field.
+        tab.click(f'#transcript .who[data-name-voice="{grace}"]')
+        tab.wait("!!document.querySelector('#transcript .name-pop')", what="the name field")
+        hover(centre)
+        check(eventually(f"!!{big}"), "the larger picture over the name field")
+        key(tab, "Escape", "Escape", 27)
+        check(eventually("!document.querySelector('.face-big')") and tab.js("!!document.querySelector('#transcript .name-pop')"), "Escape takes the larger picture away, and leaves the name field open")
+        away()
+        key(tab, "Escape", "Escape", 27)
+        check(eventually("!document.querySelector('#transcript .name-pop')"), "a second Escape closes the name field")
+        # The wider margin is for a session where some voice has a picture; elsewhere it is as it was.
+        margin = "getComputedStyle(document.querySelector('#transcript .turn')).paddingLeft"
+        with_faces = tab.js(margin)
+        open_page(f"#/session/{talk_id}", "#transcript .line")
+        check(with_faces == "104px" and tab.js(margin) == "84px", f"the margin is wider only where a voice has a picture ({with_faces} there, {tab.js(margin)} without)")
         # A voice in a meeting with a screen video but nothing for it on the screen, and an audio-only meeting: none.
         open_page(f"#/session/{talk_id}", "#transcript .line")
         check(tab.js("!document.querySelector('img.face') && !document.querySelector('.face-slot')"), "voices the screen says nothing about have no picture, and the Speakers tab is as it was")
         open_page("#/session/c1b2c3d4e5f6", "#transcript .line")
         check(tab.js("!document.querySelector('img.face')"), "nor do the voices of a meeting without a screen video")
+
+        # Remembered: a person of the voice library has their latest picture kept with their voice,
+        # and it is shown wherever they are named, in a meeting without a video too.
+        def kept(name: str, timeout: float = 30.0) -> dict | None:
+            """The person of that name as the library has them once the session's jobs are done
+            (a picture is kept after them, a moment after naming), and their picture has come, or
+            the time is up."""
+            deadline = time.monotonic() + timeout
+            while True:
+                app.jobs.wait_idle(max(0.1, deadline - time.monotonic()))
+                found = next((p for p in ui("GET", "/people")["people"] if p["name"] == name), None)
+                if (found and found["picture"]) or time.monotonic() > deadline:
+                    return found
+                time.sleep(0.2)
+
+        ui("PUT", f"/sessions/{sid}/voices/{grace}", json={"name": GRACE, "remember": True})
+        person = kept(GRACE)
+        check(bool(person and person["picture"] and person["keepPicture"]), f"naming her with “Remember this voice” keeps her in the voice library, with her picture ({person and person['picture']})")
+        audio_only = "c1b2c3d4e5f6"
+        heard = sorted(ui("GET", f"/sessions/{audio_only}")["voiceNames"], key=int)
+        hers = heard[1]
+        ui("PUT", f"/sessions/{audio_only}/voices/{hers}", json={"name": GRACE, "remember": False})
+        sent = {v: w.get("picture") for v, w in ui("GET", f"/sessions/{audio_only}")["who"]["voices"].items()}
+        remembered = sent[hers]
+        check(bool(remembered) and remembered["from"] == "library" and remembered["url"].startswith(f"/ui/api/people/{person['id']}/picture") and all(p is None for v, p in sent.items() if v != hers),
+              f"in a meeting without a video, the voice named {GRACE} has her remembered picture, and nobody else has one ({remembered})")
+        open_page(f"#/session/{audio_only}", "#transcript .line")
+        drawn = tab.js(by_voice)
+        check([src for v, src, _ in drawn if v == hers] and all(src == sized(remembered["url"]) and title == f"{GRACE}’s picture, remembered from another meeting" for v, src, title in drawn if v == hers)
+              and all(src is None for v, src, _ in drawn if v != hers),
+              "the page shows it at each of her turns, as a picture of the meeting's own is shown, saying on hover that it is remembered")
+        theirs = f"document.querySelector('#transcript .who[data-name-voice=\"{hers}\"]').closest('.turn').querySelector('img.face')"
+        tab.js(f"{theirs}?.scrollIntoView({{block: 'center'}})")
+        check(eventually(f"{theirs}.complete && {theirs}.naturalWidth > 0"), "and it loads")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        check(tab.js(f"(document.querySelector('#tab-speakers .voice[data-voice=\"{hers}\"] img.face') || {{getAttribute: () => null}}).getAttribute('src')") == sized(remembered["url"])
+              and tab.js("document.querySelectorAll('#tab-speakers img.face').length") == 1, "and beside her name in the Speakers tab, nobody else's")
+        tab.js(f"{theirs}?.scrollIntoView({{block: 'center'}})")
+        away()
+        shot("pictures-session")
+        open_page(f"#/session/{audio_only}", "#transcript .line", 390, 844, True)
+        tab.js(f"{theirs}?.scrollIntoView({{block: 'center'}})")
+        check(eventually(f"{theirs}.complete && {theirs}.naturalWidth > 0") and tab.js("document.documentElement.scrollWidth") == 390, "on a narrow window too")
+        shot("pictures-narrow")
+        # Settings: the person's picture beside their name, and the way to forget it.
+        row = f".person[data-person=\"{person['id']}\"]"
+        open_page("#/settings", f"#who {row}")
+        check(eventually(f"(() => {{ const i = document.querySelector('{row} img.person-face'); return !!i && i.complete && i.naturalWidth > 0; }})()")
+              and tab.js(f"document.querySelector('{row} img.person-face').getAttribute('src')") == person["picture"]["url"]
+              and "Picture from Weekly sync" in tab.text(f"{row} .person-picture") and tab.text(f"{row} [data-forget-picture]") == "Forget the picture" and "none is kept again until you allow it" in tab.text(f"{row} .person-picture"),
+              f"Settings shows her picture beside her name, where it is from, and a way to forget it ({tab.text(row + ' .person-picture')[:70]!r})")
+        tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
+        shot("pictures-settings")
+        tab.js("localStorage.setItem('ac-theme', 'dark')")
+        open_page("#/settings", f"#who {row}")
+        eventually(f"document.querySelector('{row} img.person-face').complete")
+        tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
+        shot("pictures-settings-dark")
+        tab.js("localStorage.setItem('ac-theme', 'light')")
+        open_page("#/settings", f"#who {row}")
+        tab.js("window.confirm = () => true")
+        tab.click(f"{row} [data-forget-picture]")
+        check(eventually(f"!!document.querySelector('{row} .person-face.none') && !!document.querySelector('{row} [data-allow-picture]')"),
+              f"forgetting it leaves her row without one, and a way to allow one again ({tab.text(row + ' .person-picture')!r})")
+        person = next(p for p in ui("GET", "/people")["people"] if p["id"] == person["id"])
+        check(person["picture"] is None and person["keepPicture"] is False, "the library has forgotten it, and keeps none")
+        open_page(f"#/session/{audio_only}", "#transcript .line")
+        check(tab.js("!document.querySelector('img.face')") and ui("GET", f"/sessions/{audio_only}")["who"]["voices"][hers]["picture"] is None,
+              "opened again, the meeting without a video shows it no more")
+        ui("PUT", f"/sessions/{sid}/voices/{grace}", json={"name": GRACE, "remember": False})
+        check(kept(GRACE, timeout=3)["picture"] is None, "and naming her again in a meeting with her tile keeps none")
+        open_page("#/settings", f"#who {row}")
+        tab.click(f"{row} [data-allow-picture]")
+        # (A server may look for one again by itself as it is allowed: the row says none is kept yet, or shows it.)
+        check(eventually(f"!document.querySelector('{row} [data-allow-picture]') && /No picture yet|Picture from/.test(document.querySelector('{row} .person-picture').textContent)"),
+              "allowing one again takes away the way to allow it, and says that none is kept yet (or shows the one found)")
+        ui("PUT", f"/sessions/{sid}/voices/{grace}", json={"name": GRACE, "remember": False})
+        person = kept(GRACE)
+        check(bool(person["picture"]) and person["keepPicture"] is True, "named again in a meeting with her tile, she has a picture again")
+        open_page(f"#/session/{audio_only}", "#transcript .line")
+        again = ui("GET", f"/sessions/{audio_only}")["who"]["voices"][hers]["picture"]
+        check(bool(again) and again["from"] == "library" and tab.js(f"(document.querySelector('#transcript .who[data-name-voice=\"{hers}\"]').closest('.turn').querySelector('img.face') || {{}}).src || ''").endswith(sized(again["url"])),
+              "and the meeting without a video shows it again")
         # A picture that can't be had while the video is kept (its moment past the video's end,
         # where the frame route has nothing) hides itself; the name stands where it was.
         screen_found = copy.deepcopy(naming.section(app.library.get(sid).sidecar)["evidence"][rid][naming.SCREEN])
@@ -1463,11 +1693,277 @@ def main() -> int:
         check(eventually("[...document.querySelectorAll('#tab-speakers img.face')].every(i => i.hidden)", 10)
               and tab.js(f"!!document.querySelector('#tab-speakers .voice[data-voice=\"{grace}\"] .swatch').offsetParent"),
               "in the Speakers tab too, where her colour shows in its place")
-        # The kept video deleted: no picture is drawn at all.
+        # Drawn again (a rename), the rows keep their places: they are laid out by what the server sent, not by what loaded.
+        ui("PATCH", f"/sessions/{sid}", json={"title": "Weekly sync, again"})
+        tab.wait("document.querySelector('#title').textContent === 'Weekly sync, again'", what="the page drawn again")
+        rows_now = tab.js("[[...document.querySelectorAll('#tab-speakers .voice')].length, document.querySelectorAll('#tab-speakers .voice .face-slot').length,"
+                          " [...new Set([...document.querySelectorAll('#tab-speakers .voice .who')].map(e => Math.round(e.getBoundingClientRect().left)))]]")
+        check(rows_now[0] == rows_now[1] and rows_now[2] == [speakers_left], f"drawn again with the picture failed, the Speakers tab's rows don't move ({rows_now}, {speakers_left} before)")
+        ui("PATCH", f"/sessions/{sid}", json={"title": "Weekly sync"})
+        # The kept video deleted: nothing is cut from it. She, being remembered, has her library picture, or
+        # none where the library gave it back with the video it came from; the others none.
         app.library.get(sid).screen_file(rid).unlink()
         open_page(f"#/session/{sid}", "#transcript .line")
-        check(tab.js("!document.querySelector('img.face')") and tab.js(f"!!document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]')"),
-              "where the kept video has been deleted, no picture is drawn, and the names are as they were")
+        sent = {v: w.get("picture") for v, w in detail()["who"]["voices"].items()}
+        drawn = tab.js(by_voice)
+        check((sent[str(grace)] is None or sent[str(grace)].get("from") == "library") and all(p is None for v, p in sent.items() if v != str(grace))
+              and all(src == sized((sent.get(v) or {}).get("url")) for v, src, _ in drawn if v is not None) and "/screen/" not in "".join(src or "" for _, src, _ in drawn),
+              f"where the kept video has been deleted, nothing is cut from it: she has her remembered picture or none, the others none ({sent[str(grace)]})")
+
+        print("18. A line's controls, and who said a line")
+        # A meeting of its own: a minute of sound, its words by one model and its voices by the
+        # other, so three voices, the first with three short lines one after another in a row.
+        audio.encode_aac(tone(60, 440, 44_100), work / "Line speakers.m4a")
+        mine = ui("POST", "/import/path", json={"path": str(work / "Line speakers.m4a")})["id"]
+        assert app.jobs.wait_idle(60), "the meeting's jobs didn't finish"
+        mine_rec = app.library.get(mine).session["recordings"][0]["id"]
+        alan = app.people.remember(ALAN, app.embedder.embed(tone(3, 500, 16_000)), 40, app.embedder, session="elsewhere", recording="r1", voice=0)
+
+        def said() -> list:
+            return ui("GET", f"/sessions/{mine}")["speakers"][mine_rec]
+
+        machine = said()
+        check(machine[:3] == [1000, 1000, 1000] and len(set(v for v in machine if v is not None)) == 3, f"the meeting has three voices, the first with three lines ({machine})")
+
+        def pencil_path(i: int, steps: int = 14) -> list:
+            """Points from the middle of the last row of line ``i`` to the middle of its pencil."""
+            return tab.js(f"(() => {{ const l = document.querySelector('#transcript .line[data-i=\"{i}\"]'); l.scrollIntoView({{block: 'center'}});"
+                          " const rows = l.querySelector('.line-text').getClientRects(), last = rows[rows.length - 1], b = l.querySelector('.edit-btn').getBoundingClientRect();"
+                          " const x0 = last.left + Math.min(last.width / 2, 40), y0 = last.top + last.height / 2, x1 = b.left + b.width / 2, y1 = b.top + b.height / 2;"
+                          f" return Array.from({{length: {steps} + 1}}, (_, k) => ({{x: x0 + (x1 - x0) * k / {steps}, y: y0 + (y1 - y0) * k / {steps}}})); }})()")
+
+        def walk(path: list, i: int) -> list:
+            """Moves the pointer along ``path`` a step at a time, as a hand does, and says at each
+            step which line is under it, whether line ``i``'s pencil is shown and takes clicks,
+            and whether the pointer is on it."""
+            seen = []
+            for p in path:
+                tab.call("Input.dispatchMouseEvent", type="mouseMoved", x=p["x"], y=p["y"], button="none")
+                time.sleep(0.025)
+                seen.append(tab.js(f"(() => {{ const at = document.elementFromPoint({p['x']}, {p['y']}), l = at && at.closest('#transcript .line'), b = document.querySelector('#transcript .line[data-i=\"{i}\"] > .edit-btn');"
+                                   " const s = getComputedStyle(b); return [l ? Number(l.dataset.i) : null, s.opacity === '1' && s.pointerEvents !== 'none', !!at && (at === b || b.contains(at))]; })()"))
+            return seen
+
+        def press(p: dict) -> None:
+            for kind in ("mousePressed", "mouseReleased"):
+                tab.call("Input.dispatchMouseEvent", type=kind, x=p["x"], y=p["y"], button="left", clickCount=1)
+
+        def open_menu(i: int) -> None:
+            """Line ``i``'s menu, opened with its pencil, reached by the pointer from its words."""
+            away()
+            # (Once what was said of the last change has gone, a toast standing over the foot of the
+            # transcript, and the matching of voices a change queues is done and the page drawn
+            # again for it: drawn again, the page may scroll to the line being played.)
+            assert app.jobs.wait_idle(30), "the voices weren't matched"
+            time.sleep(1.5)
+            tab.wait("!document.querySelector('.toast')", what="the toasts to go")
+            path = pencil_path(i, 6)
+            went = walk(path, i)
+            press(path[-1])
+            in_hand = "(document.querySelector('#transcript .line.hand') || {dataset: {}}).dataset.i"
+            if not eventually(f"!!document.querySelector('.line-pop') && {in_hand} === '{i}'"):
+                raise TimeoutError(f"line {i}'s menu didn't open: the way there {went}, in hand {tab.js(in_hand)}")
+
+        # As it was: the pencil shown only while its line is hovered. (The page's rules of before, put back over its own.)
+        old = (".line.hand .edit-btn { opacity: 0 !important; pointer-events: none !important; }"
+               " .line:hover .edit-btn, .line .edit-btn:focus-visible { opacity: 1 !important; pointer-events: auto !important; }")
+        open_page(f"#/session/{mine}", "#transcript .line")
+        away()
+        tab.js(f"(() => {{ const s = document.createElement('style'); s.id = 'old-pencil'; s.textContent = {old!r}; document.head.appendChild(s); }})()")
+        path = pencil_path(0)
+        rows = tab.js("(() => { const a = document.querySelector('#transcript .line[data-i=\"0\"] .line-text').getClientRects(), b = document.querySelector('#transcript .line[data-i=\"1\"] .line-text').getClientRects();"
+                      " const end = a[a.length - 1], para = document.querySelector('#transcript .line[data-i=\"0\"]').closest('.para').getBoundingClientRect();"
+                      " return [Math.abs(b[0].top - end.top) < 2, Math.round(para.right - end.right)]; })()")
+        check(rows[0] and rows[1] > 200, f"the first line ends in the middle of a row, the next one going on in it ({rows[1]} px short of the row's end)")
+        before = walk(path, 0)
+        press(path[-1])
+        time.sleep(0.3)
+        # (The lines that end in that row have their pencils in one place: the one shown is the hovered line's.)
+        wrong = tab.js("(() => { const l = document.querySelector('#transcript .line.hand'), p = document.querySelector('.line-pop'); return p && l ? Number(l.dataset.i) : null; })()")
+        check(any(at not in (0, None) for at, _, _ in before) and not all(shown for _, shown, _ in before) and not before[-1][2] and wrong not in (None, 0),
+              f"before: on the way to the pencil the pointer crosses the next line and the pencil goes; there, the next line's is hit ({[s[:2] for s in before]}, line {wrong})")
+        key(tab, "Escape", "Escape", 27)
+        tab.js("document.getElementById('old-pencil').remove()")
+        # Now: the pencil stays with its line while the pointer heads for it, and is there to click.
+        away()
+        path = pencil_path(0)  # (where it is now: the menu may have scrolled the transcript)
+        after = walk(path, 0)
+        check(any(at not in (0, None) for at, _, _ in after) and all(shown for _, shown, _ in after) and after[-1][2]
+              and tab.js("document.querySelector('#transcript .line.hand').dataset.i") == "0",
+              f"now: across the next line to the margin, step by step, the first line keeps its pencil, and the pointer ends on it ({[s[:2] for s in after]})")
+        shot("line-controls")
+        press(path[-1])
+        tab.wait("!!document.querySelector('.line-pop [data-line-act=\"who\"]')", what="the line's menu")
+        items = tab.js("[...document.querySelectorAll('.line-pop > button')].map(b => b.textContent.trim())")
+        check(items == ["Correct the wordsOr double-click the line", "Somebody else said thisNow Speaker 1"], f"its pencil opens the line's menu: its words, and who said it ({items})")
+        key(tab, "Escape", "Escape", 27)
+        # A pointer that stays on the line it crossed gives that line the pencil.
+        away()
+        walk(path[:1], 0)
+        walk([path[len(path) // 2]], 0)
+        check(eventually("document.querySelector('#transcript .line.hand').dataset.i !== '0'", 2), "a pointer that stays on the line it crossed gives that line the pencil")
+        open_menu(0)
+        tab.click('.line-pop [data-line-act="who"]')
+        tab.wait("!!document.querySelector('.who-pop')", what="who said it")
+        choices = tab.js("[...document.querySelectorAll('.who-pop .pick-list button')].map(b => [b.textContent.trim(), b.disabled])")
+        check(choices[:3] == [["Speaker 1now", True], ["Speaker 2", False], ["Speaker 3", False]] and [f"{ALAN}voice library", False] in choices[3:]
+              and tab.js("!!document.querySelector('.who-pop .pick-name input') && !!document.querySelector('.who-pop [data-to-new]')"),
+              f"who said it: the meeting's speakers (the one it is now can't be picked), the voice library, a name, a new speaker ({choices})")
+        check(tab.js("[...document.querySelectorAll('.who-pop .scope button')].map(b => b.textContent.trim())") == ["This line", "To the turn’s end (3)"],
+              "for the line, or to the end of its turn")
+        pop = tab.js("(() => { const r = document.querySelector('.who-pop').getBoundingClientRect(), t = document.querySelector('#transcript').getBoundingClientRect(); return [r.left >= t.left, r.right <= t.right + 0.5, r.bottom <= innerHeight - 60]; })()")
+        check(pop == [True, True, True], f"inside the transcript, clear of the player ({pop})")
+        shot("line-speaker-menu")
+        # The first line alone, to the second speaker.
+        tab.click('.who-pop [data-to-voice="1001"]')
+        tab.wait("(document.querySelector('#transcript .line[data-i=\"0\"]').closest('.turn').querySelector('.who') || {}).textContent === 'Speaker 2'", what="the line in Speaker 2's turn")
+        check(said()[:3] == [1001, 1000, 1000] and said()[3:] == machine[3:], f"one line given to another of the meeting's speakers: that line alone ({said()[:4]})")
+        check(tab.js("!!document.querySelector('#transcript .line[data-i=\"0\"]').closest('.turn').querySelector('.said-tag')") and tab.js("!document.querySelector('.line-pop')"),
+              "its turn says, quietly, that it was corrected, and the menu is put away")
+        # The second line and the rest of its turn, to a new speaker.
+        open_menu(1)
+        tab.click('.line-pop [data-line-act="who"]')
+        tab.click('.who-pop [data-line-scope="rest"]')
+        check(tab.js("document.querySelector('.who-pop [data-line-scope=\"rest\"]').getAttribute('aria-checked')") == "true", "to the end of the turn, picked")
+        tab.click(".who-pop [data-to-new]")
+        tab.wait("Object.values(document.querySelectorAll('#transcript .who')).some(e => e.textContent === 'Speaker 4')", what="a new speaker")
+        d = ui("GET", f"/sessions/{mine}")
+        check(said()[1:3] == [1003, 1003] and d["voiceNames"]["1003"] == "Speaker 4" and said()[3:] == machine[3:], f"the line and the rest of its turn to a new speaker, nobody else's ({said()[:4]})")
+        # A name typed in (to the first line of the third voice), and a person of the voice library (the second's).
+        third = machine.index(machine[-1])
+        second = next(i for i, v in enumerate(machine) if v not in (None, machine[0]))
+        open_menu(third)
+        tab.click('.line-pop [data-line-act="who"]')
+        tab.js("document.querySelector('.who-pop .pick-name input').focus()")
+        tab.type("Edsger Dijkstra")
+        tab.press_enter()
+        tab.wait("[...document.querySelectorAll('#transcript .who')].some(e => e.textContent === 'Edsger Dijkstra')", what="the name typed")
+        open_menu(second)
+        tab.click('.line-pop [data-line-act="who"]')
+        tab.click(f'.who-pop [data-to-person="{alan["id"]}"]')
+        tab.wait(f"[...document.querySelectorAll('#transcript .who')].some(e => e.textContent === {ALAN!r})", what="the person of the voice library")
+        d = ui("GET", f"/sessions/{mine}")
+        check(d["voiceNames"][str(said()[third])] == "Edsger Dijkstra" and d["voiceNames"][str(said()[second])] == ALAN
+              and d["who"]["voices"][str(said()[second])]["person"] == alan["id"] and said()[third + 1:] == machine[third + 1:],
+              f"a name typed in and a person of the voice library, each a speaker of their own, for those lines alone ({said()})")
+        assert app.jobs.wait_idle(30), "the voices weren't matched"
+        tab.js("document.activeElement.blur()")
+        away()
+        tab.wait("!document.querySelector('.toast') && !document.querySelector('#banner .job-banner')", what="the page at rest")
+        tab.js("document.querySelector('#transcript .line[data-i=\"0\"]').scrollIntoView({block: 'start'})")
+        shot("line-speaker-changed")
+        # Given back.
+        open_menu(0)
+        check(tab.text('.line-pop [data-line-act="back"]').startswith("Give it back to Speaker 1"), "a corrected line's menu offers it back to whom the machine had")
+        tab.click('.line-pop [data-line-act="back"]')
+        tab.wait("(document.querySelector('#transcript .line[data-i=\"0\"]').closest('.turn').querySelector('.who') || {}).textContent === 'Speaker 1'", what="the line given back")
+        check(said()[0] == 1000, "given back, the line is the machine's again")
+        # After a reload, as it was left; the rest of a turn given back at once.
+        open_page(f"#/session/{mine}", "#transcript .line")
+        check(tab.js("[...document.querySelectorAll('#transcript .line.said')].map(l => Number(l.dataset.i))") == [i for i, v in enumerate(said()) if v != machine[i]],
+              "after a reload the lines given to somebody else are as they were left")
+        open_menu(1)
+        check(tab.text('.line-pop [data-line-act="back-rest"]') == "Give back the rest of the turn too2 lines you gave", "and the rest of a turn can be given back at once")
+        tab.click('.line-pop [data-line-act="back-rest"]')
+        tab.wait("!document.querySelector('#transcript .line[data-i=\"1\"]').classList.contains('said')", what="the turn given back")
+        check(said()[:3] == machine[:3] and "1003" not in ui("GET", f"/sessions/{mine}")["voiceNames"], "the new speaker goes with its last line")
+        # The keyboard: a line's pencil, its menu, the arrows, Escape.
+        tab.js("document.querySelector('#transcript .line[data-i=\"2\"] > .edit-btn').focus()")
+        check(tab.js("document.querySelector('#transcript .line.hand').dataset.i") == "2", "the keyboard at a line's pencil shows it")
+        key(tab, "Enter", "Enter", 13, "\r")
+        tab.wait("!!(document.activeElement && document.activeElement.closest('.line-pop'))", what="the menu, with the keyboard in it")
+        key(tab, "ArrowDown", "ArrowDown", 40)
+        check(tab.js("document.activeElement.dataset.lineAct") == "who", "the arrows go from one choice to the next")
+        key(tab, "Escape", "Escape", 27)
+        check(tab.js("!document.querySelector('.line-pop') && document.activeElement === document.querySelector('#transcript .line[data-i=\"2\"] > .edit-btn')"),
+              "Escape puts it away, back at the line's pencil")
+        # A menu opened with the mouse: Space there chooses, and the audio is left alone.
+        open_menu(2)
+        at = tab.js(now)
+        key(tab, "ArrowRight", "ArrowRight", 39)
+        check(tab.js(now) == at and tab.js("!!document.querySelector('.line-pop')"), "the arrow keys in it don't move the playback")
+        key(tab, " ", "Space", 32, " ")
+        check(eventually("document.querySelector('#transcript .line[data-i=\"2\"] .line-text').isContentEditable", 3) and tab.js("document.getElementById('audio').paused"),
+              "in a menu opened with the mouse, Space chooses what is picked (correcting the words), and doesn't play")
+        key(tab, "Escape", "Escape", 27)
+        # A right click anywhere on a line's words opens its menu there.
+        point = tab.js(line_point(4))
+        for kind in ("mousePressed", "mouseReleased"):
+            tab.call("Input.dispatchMouseEvent", type=kind, x=point["x"], y=point["y"], button="right", clickCount=1)
+        check(eventually("!!document.querySelector('.line-pop') && document.querySelector('#transcript .line.hand').dataset.i === '4'", 3), "a right click on a line opens its menu")
+        key(tab, "Escape", "Escape", 27)
+        # Playing: the pencil stays with the line it is at while the line being played moves on.
+        click_at(tab, line_point(0))
+        tab.wait("!document.getElementById('audio').paused", what="the playback")
+        tab.js("document.getElementById('audio').currentTime = 9.6")
+        tab.wait("(document.querySelector('#transcript .line.active') || {dataset: {}}).dataset.i === '1'", timeout=15, what="the playback to reach the next line")
+        check(tab.js("document.querySelector('#transcript .line.hand').dataset.i") == "0", "while the audio plays, the pencil stays where it is")
+        tab.js("document.getElementById('audio').pause()")
+        # Telling the voices apart again says first what becomes of the lines given to somebody else.
+        tab.js("window.asked = null; window.confirm = (m) => { window.asked = m; return false; }")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        jobs = len(ui("GET", f"/sessions/{mine}")["jobs"])
+        tab.click("#tab-speakers [data-tell-voices]")
+        check("numbers them afresh" in (tab.js("window.asked") or "") and len(ui("GET", f"/sessions/{mine}")["jobs"]) == jobs,
+              f"telling the voices apart again asks first, and saying no does nothing ({(tab.js('window.asked') or '')[:60]!r})")
+        # The transcript changed under an open menu (its first line cut in two, as the voices told
+        # apart afresh can): the change is refused, and the page shows the transcript as it is now.
+        open_menu(0)
+        tab.click('.line-pop [data-line-act="who"]')
+        record = app.library.get(mine).desktop_transcript(mine_rec)
+        lines_before = len(record["segments"])
+        first, half = record["segments"][0], len(record["segments"][0]["t"].split()) // 2
+        words, at = first["t"].split(), first["w"][half]
+        cut = [{"s": first["s"], "e": first["s"] + first["we"][half - 1], "t": " ".join(words[:half]), "w": first["w"][:half], "we": first["we"][:half]},
+               {"s": first["s"] + at, "e": first["e"], "t": " ".join(words[half:]), "w": [x - at for x in first["w"][half:]], "we": [x - at for x in first["we"][half:]]}]
+        from audiocool_desktop import sessionfmt
+        own = sessionfmt.own_turns({"transcript": record["segments"], "speakers": record["speakers"]})  # (the machine's, as numbered)
+        assert app.library.set_speakers(mine, mine_rec, cut + record["segments"][1:], [own[0]] * 2 + own[1:], record["speakersFrom"], record["createdAt"])
+        tab.click('.who-pop [data-to-voice="1001"]')
+        check(eventually(f"document.querySelectorAll('#transcript .line').length === {lines_before + 1} && !document.querySelector('.line-pop')", 5)
+              and said()[0] == said()[1] == own[0], "a line cut in two since the page had it is not given away: the page says so and shows it as it is now")
+        # The dark theme.
+        tab.js("localStorage.setItem('ac-theme', 'dark')")
+        open_page(f"#/session/{mine}", "#transcript .line")
+        open_menu(0)
+        tab.click('.line-pop [data-line-act="who"]')
+        colours = tab.js("[getComputedStyle(document.querySelector('.who-pop')).backgroundColor, getComputedStyle(document.querySelector('.who-pop .pick-list button')).color]")
+        check(colours[0] != "rgb(255, 255, 255)" and colours[1] != "rgb(0, 0, 0)", f"its menu in the dark colours ({colours})")
+        shot("line-dark")
+        tab.js("localStorage.setItem('ac-theme', 'light')")
+        # A narrow window: with the mouse, and with a finger.
+        open_page(f"#/session/{mine}", "#transcript .line", 390, 844, True)
+        path = pencil_path(0)
+        after = walk(path, 0)
+        check(all(shown for _, shown, _ in after) and after[-1][2], f"on a narrow window the pencil is in reach too ({[s[:2] for s in after]})")
+        away()
+        tab.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+
+        def tap(p: dict) -> None:
+            tab.wait("!document.querySelector('.toast')", what="the toasts to go")  # (the playback stopped at once says to press play)
+            for kind in ("touchStart", "touchEnd"):
+                tab.call("Input.dispatchTouchEvent", type=kind, touchPoints=[{"x": p["x"], "y": p["y"]}] if kind == "touchStart" else [])
+
+        middle = "(() => {{ const e = document.querySelector({!r}); e.scrollIntoView({{block: 'nearest'}}); const r = e.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2, right: r.right}}; }})()"
+        try:
+            tap(tab.js(line_point(4)))
+            tab.wait("(document.querySelector('#transcript .line.hand') || {dataset: {}}).dataset.i === '4' && !document.getElementById('audio').paused", what="the line tapped")
+            tab.js("document.getElementById('audio').pause()")
+            b = tab.js(middle.format('#transcript .line[data-i="4"] > .edit-btn'))
+            check(tab.js("getComputedStyle(document.querySelector('#transcript .line[data-i=\"4\"] > .edit-btn')).opacity") == "1" and b["right"] <= 390,
+                  "a tap on a line plays from it and shows its pencil, inside the window")
+            tap(b)
+            tab.wait("!!document.querySelector('.line-pop')", what="the menu, tapped open")
+            tap(tab.js(middle.format('.line-pop [data-line-act="who"]')))
+            tab.wait("!!document.querySelector('.who-pop')", what="who said it, on a narrow window")
+            time.sleep(0.3)
+            box = tab.js("(() => { const r = document.querySelector('.who-pop').getBoundingClientRect(), p = document.querySelector('#player').getBoundingClientRect();"
+                         " return [Math.round(r.left), Math.round(r.right), Math.round(r.top), Math.round(r.bottom), Math.round(p.top)]; })()")
+            check(box[0] >= 0 and box[1] <= 390 and box[2] >= 0 and box[3] <= box[4] and tab.js("document.documentElement.scrollWidth") == 390,
+                  f"its menu fits the window, all of it clear of the player ({box})")
+            shot("line-narrow")
+        finally:
+            tab.call("Emulation.setTouchEmulationEnabled", enabled=False)
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

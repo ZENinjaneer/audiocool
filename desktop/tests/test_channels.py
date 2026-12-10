@@ -372,3 +372,107 @@ def test_a_copy_left_by_an_app_stopped_mid_job_goes_when_the_next_starts(tmp_pat
         env.close()
         new.unlink(missing_ok=True)
         old.unlink(missing_ok=True)
+
+
+# ---- What the session page starts on --------------------------------------------------------
+# Both channels where the microphone has nothing of the meeting (headphones), and the meeting's
+# sound alone where it has (loudspeakers), or where that isn't known. The page's part of it is
+# checked in tools/meeting_check.py.
+
+
+def test_how_much_of_the_meeting_is_on_the_microphone(tmp_path):
+    def share(pcm: np.ndarray) -> float:
+        path = tmp_path / "two.wav"
+        write(path, pcm)
+        return channels.copied(channels.levels(path), ROLES)
+
+    loudspeakers, headphones = meeting(64, OTHERS, MINE), meeting(64, OTHERS, MINE, echo=False)
+    echo = loudspeakers[:, 0] - headphones[:, 0]  # (the same voices and room: only the echo differs)
+    # Through the loudspeakers the microphone has the meeting all the time the meeting is heard;
+    # with headphones only where the person recording talks over somebody or answers at once.
+    assert share(loudspeakers) >= 0.9 and share(headphones) < 0.2
+    # A microphone that was silent has nothing of it.
+    silent = loudspeakers.copy()
+    silent[:, 0] = 0
+    assert share(silent) == 0
+    # What echo cancellation leaves: under the room's own noise it is nothing to tell by; above
+    # it, the meeting is on the microphone, however much fainter than in the meeting's channel.
+    for left, more in ((0.01, False), (0.1, True)):
+        pcm = headphones.copy()
+        pcm[:, 0] += left * echo
+        assert (share(pcm) >= channels.ECHO_HEARD) is more, left
+
+
+def test_whether_the_microphone_has_the_meeting():
+    assert channels.mic_has_meeting(480, None) is True  # a lag is found only in a copy of the meeting
+    assert channels.mic_has_meeting(-200, 0.1) is True
+    assert channels.mic_has_meeting(None, 0.9) is True  # a copy that couldn't be placed
+    assert channels.mic_has_meeting(None, 0.1) is False
+    assert channels.mic_has_meeting(None, None) is None  # measured before the share was kept
+
+
+def test_the_page_is_told_the_microphone_has_the_meeting_on_loudspeakers(tmp_path, short_stretches):
+    env, _, sid, rid = recorded(tmp_path, meeting(64, OTHERS, MINE))
+    try:
+        kept = on_disk(env, sid)[1]["streams"][rid]["lag"]
+        assert kept["copied"] >= 0.9 and kept["ms"] is not None
+        info = info_of(env, sid, rid)
+        assert info["micHasMeeting"] is True and info["channelLag"] == {"ms": kept["ms"]}
+    finally:
+        env.close()
+
+
+def test_the_page_is_told_the_microphone_has_only_the_person_recording_with_headphones(tmp_path, short_stretches):
+    env, _, sid, rid = recorded(tmp_path, meeting(64, OTHERS, MINE, echo=False))
+    try:
+        kept = on_disk(env, sid)[1]["streams"][rid]["lag"]
+        assert kept["copied"] < 0.2 and kept["ms"] is None
+        assert info_of(env, sid, rid)["micHasMeeting"] is False
+    finally:
+        env.close()
+
+
+def test_an_echo_that_cant_be_placed_still_has_the_meeting_on_the_microphone(tmp_path, short_stretches, monkeypatch):
+    monkeypatch.setattr(channels, "lag_ms", lambda path, roles, db=None: None)
+    env, _, sid, rid = recorded(tmp_path, meeting(64, OTHERS, MINE))
+    try:
+        assert on_disk(env, sid)[1]["streams"][rid]["lag"]["ms"] is None
+        assert info_of(env, sid, rid)["micHasMeeting"] is True
+    finally:
+        env.close()
+
+
+def test_a_recording_measured_before_the_share_was_kept_isnt_known_until_its_next_job(tmp_path, short_stretches):
+    env, _, sid, rid = recorded(tmp_path, meeting(64, OTHERS, MINE, echo=False))
+    try:
+        lag = on_disk(env, sid)[1]["streams"][rid]["lag"]
+        env.app.library.update_stream(sid, rid, lag={"ms": lag["ms"], "bytes": lag["bytes"]})  # as an older app kept it
+        assert info_of(env, sid, rid)["micHasMeeting"] is None and info_of(env, sid, rid)["channelLag"] == {"ms": None}
+        entry = env.app.library.get(sid)
+        env.app.channels_of(entry, entry.recording(rid))  # as each of its jobs does
+        again = on_disk(env, sid)[1]["streams"][rid]["lag"]
+        assert again["ms"] is None and again["bytes"] == lag["bytes"] and again["copied"] == lag["copied"]
+        assert info_of(env, sid, rid)["micHasMeeting"] is False
+    finally:
+        env.close()
+
+
+def test_a_share_that_cant_be_measured_is_left_unknown_and_takes_nothing_with_it(tmp_path, short_stretches, monkeypatch):
+    def broken(db, roles):
+        raise ValueError("can't be measured")
+
+    monkeypatch.setattr(channels, "copied", broken)
+    env, _, sid, rid = recorded(tmp_path, meeting(64, OTHERS, MINE, echo=False))
+    try:
+        kept = on_disk(env, sid)[1]["streams"][rid]["lag"]
+        assert "copied" not in kept and kept["ms"] is None and kept["bytes"] > 0  # the lag is kept all the same
+        assert info_of(env, sid, rid)["micHasMeeting"] is None  # so the page starts on the meeting's sound alone
+        entry = env.app.library.get(sid)
+        rec = entry.recording(rid)
+        # The channels are still there for everything else: telling the person recording by the
+        # microphone, and the moments that are theirs. Again on a later job, which tries the share again.
+        for _ in range(2):
+            found = env.app.channels_of(entry, rec)
+            assert found is not None and found[2] is None and env.app.moments_of(entry, rec).mine.any()
+    finally:
+        env.close()

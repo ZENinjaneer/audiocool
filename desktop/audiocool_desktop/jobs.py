@@ -40,12 +40,17 @@ Runner = Callable[[dict, Callable[[float], None], Callable[[], bool]], dict | No
 
 class JobQueue:
     def __init__(self, db_path: Path, runner: Runner, idle_callback: Callable[[], None] | None = None, idle_every_s: float = 30.0,
-                 hold: Callable[[], bool] | None = None):
+                 hold: Callable[[], bool] | None = None, between: Callable[[], None] | None = None,
+                 waiting: Callable[[], bool] | None = None):
+        """``between`` is done on the worker between jobs and when there are none, unless held:
+        small work that waits for a session's jobs to be over (App.keep_pictures). ``waiting``
+        says whether it has any left, which ``wait_idle`` waits for too."""
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runner = runner
         self.idle_callback = idle_callback
         self.idle_every_s = idle_every_s
+        self.between, self.waiting = between, waiting
         #: While this says so, no job is started (one that is running goes on): a recording is
         #: streaming in, and its live text has the machine, as on the phone while it records.
         self.hold = hold
@@ -233,10 +238,20 @@ class JobQueue:
         """For tests: waits until nothing is queued or running."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.active_count() == 0 and self._idle.is_set():
+            if self.active_count() == 0 and self._idle.is_set() and not (self.waiting is not None and self.waiting()):
                 return True
             time.sleep(0.02)
         return False
+
+    def active_for(self, session_id: str, kinds: tuple[str, ...] | None = None) -> bool:
+        """Whether a session has a job queued or running (of one of ``kinds``, if given)."""
+        with self._lock:
+            rows = self._db.execute("SELECT kind FROM jobs WHERE session_id=? AND status IN ('queued','running')", (session_id,)).fetchall()
+        return any(kinds is None or r["kind"] in kinds for r in rows)
+
+    def nudge(self) -> None:
+        """Has the worker look for work now (``between``'s, say)."""
+        self._wake.set()
 
     def _next(self) -> dict | None:
         with self._lock:
@@ -256,6 +271,11 @@ class JobQueue:
         last_idle_check = time.monotonic()
         while not self._stop.is_set():
             held = self.hold is not None and self.hold()
+            if not held and self.between is not None:
+                try:
+                    self.between()
+                except Exception:  # noqa: BLE001 - the queue goes on
+                    log.exception("Work between jobs failed")
             job = None if held else self._next()
             if job is None:
                 self._idle.set()

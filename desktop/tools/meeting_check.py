@@ -21,7 +21,11 @@ generated WAV in which "you" speak for a while. Then the page is used as a perso
 4. the tab that is shared is closed in the middle of a recording;
 5. the server is killed and started again in the middle of a recording;
 6. the meeting's sound alone: the microphone isn't asked for, and the recording is one channel;
-7. the microphone alone, with the picture: the share's sound isn't asked for or recorded.
+7. the microphone alone, with the picture: the share's sound isn't asked for or recorded;
+8. what the session page's player starts on for a meeting on two channels (``check_playback``):
+   the meeting's sound alone where the microphone has it too, or where that isn't known, both
+   where the microphone has only you, what the page says of it, and a choice kept for its
+   recording alone.
 
 What it can't do: play sound. Chrome runs muted here, so that nothing comes out of this
 computer's loudspeakers, and a muted Chrome hands a page that shares a tab silence in place of
@@ -134,6 +138,106 @@ def make_wav(path: Path, seconds: float) -> None:
         w.setsampwidth(2)
         w.setframerate(RATE)
         w.writeframes(samples.tobytes())
+
+
+def check_playback(app, tab, origin: str, check, shot) -> None:
+    """8. What a meeting recorded on two channels starts on in the session page's player, and a
+    choice kept for its recording alone. The recordings are streamed into the app as the Record
+    page streams them, with the voices of tests/test_channels.py: one whose microphone has the
+    meeting's sound too (loudspeakers in the room), one whose microphone has only the person
+    recording (headphones), and that one again as an app measured it before it kept how much of
+    the meeting is on the microphone."""
+    from test_channels import MINE, OTHERS, RATE as STREAM_RATE, meeting as two_channels
+
+    roles = ["recorder", "meeting"]
+
+    def stream(title: str, pcm: np.ndarray) -> tuple[str, str]:
+        s = app.streams.create(STREAM_RATE, 2, "Generated meeting", None, title, roles)
+        data, step, offset = (np.clip(pcm, -1, 1) * 32767).astype("<i2").tobytes(), STREAM_RATE * 4 * 10, 0
+        for i in range(0, len(data), step):
+            s.append(offset, data[i:i + step])
+            offset += len(data[i:i + step])
+        app.streams.end(s.id)
+        return s.session_id, s.rec_id
+
+    loudspeakers = stream("On loudspeakers", two_channels(64, OTHERS, MINE))
+    headphones = stream("With headphones", two_channels(64, OTHERS, MINE, echo=False))
+    older = stream("Measured before", two_channels(64, OTHERS, MINE, echo=False))
+    app.jobs.wait_idle(120)
+    lag = app.library.get(older[0]).sidecar["streams"][older[1]]["lag"]
+    app.library.update_stream(*older, lag={"ms": lag["ms"], "bytes": lag["bytes"]})  # as an older app kept it
+
+    def info(where: tuple[str, str]) -> dict:
+        with urllib.request.urlopen(f"{origin}/ui/api/sessions/{where[0]}", timeout=30) as answer:
+            return next(r for r in json.loads(answer.read())["summary"]["recordings"] if r["id"] == where[1])
+
+    told = {name: info(where)["micHasMeeting"] for name, where in (("loudspeakers", loudspeakers), ("headphones", headphones), ("older", older))}
+    check(told == {"loudspeakers": True, "headphones": False, "older": None},
+          f"the server says whose microphone has the meeting too, and where that isn't known ({told})")
+    picked = "(() => { const s = document.querySelector('#hear'); return s && [s.value, s.querySelector('optgroup').label, s.title]; })()"
+
+    def open_session(where: tuple[str, str], reload: bool = False) -> list:
+        tab.js(f"location.hash = '#/session/{where[0]}'")
+        if reload:
+            tab.js("window.__left = true; location.reload()")
+        # (The player is drawn as soon as the audio element is given the recording.)
+        tab.wait(f"!window.__left && (document.querySelector('#audio')?.dataset.src || '').endsWith('/{where[1]}') && !!document.querySelector('#hear')",
+                 what="the session's choice of what to hear")
+        return tab.js(picked)
+
+    def choose(value: str) -> None:
+        tab.js(f"(() => {{ const s = document.querySelector('#hear'); s.value = {value!r}; s.dispatchEvent(new Event('change')); }})()")
+
+    tab.js("localStorage.removeItem('ac-hear-by')")
+    # A page of its own, so that the audio graph it builds is the one looked at below.
+    value, heading, title = open_session(loudspeakers, reload=True)
+    check(value == "meeting" and "picked it up too" in heading and "would echo" in title,
+          f"on loudspeakers it starts on the meeting's sound alone, and says why ({value}; {heading!r}; {title!r})")
+    # Played, the microphone's way is closed and the meeting's open.
+    tab.js("document.querySelector('#audio').currentTime = 5")
+    tab.click("#play")
+    tab.wait("!document.querySelector('#audio').paused && window.__hearing.ctx && window.__hearing.ctx.state === 'running'", what="the recording playing")
+    gains = tab.js("window.__hearing.gains.map((g) => Math.round(g.gain.value * 100) / 100)")
+    tab.click("#play")
+    check(gains == [0, 1], f"and plays it so: the microphone's way closed, the meeting's open ({gains})")
+    shot("8-loudspeakers")
+    value, heading, title = open_session(headphones)
+    check(value == "both" and "only you" in heading and "heard once" in title, f"with headphones it starts on both, and says why ({value}; {heading!r}; {title!r})")
+    value, heading, title = open_session(older)
+    check(value == "meeting" and "not known" in heading and "isn't known" in title,
+          f"measured before that was kept, it starts on the meeting's sound alone, and says so ({value}; {heading!r}; {title!r})")
+    # A choice is kept for its recording, and for no other.
+    open_session(loudspeakers)
+    choose("both")
+    check(tab.js(picked)[1:] == ["Chosen. Your microphone picked up the meeting too: it echoes",
+                                 "Both, as chosen for this recording. Your microphone also picked up the meeting, so what it picked up is heard twice."],
+          f"both, chosen on loudspeakers, is said to have what the microphone picked up twice ({tab.js(picked)})")
+    check(open_session(loudspeakers, reload=True)[0] == "both", "the choice is kept for that recording")
+    value, heading, _ = open_session(headphones)
+    check(value == "both" and "only you" in heading, f"another recording starts where it would have ({value})")
+    choose("meeting")
+    check(open_session(older)[0] == "meeting" and open_session(loudspeakers)[0] == "both" and open_session(headphones)[0] == "meeting",
+          "each recording keeps its own choice, and one not chosen for starts on its own")
+    kept = tab.js("JSON.parse(localStorage.getItem('ac-hear-by'))")
+    check(kept == {f"{loudspeakers[0]}/{loudspeakers[1]}": "both", f"{headphones[0]}/{headphones[1]}": "meeting"}, f"kept by recording in this browser ({kept})")
+    # A measurement that arrives while the recording plays (as its next job adds it) doesn't
+    # change what is heard under the person listening; the next visit to its page starts by it.
+    first = open_session(older)
+    tab.js("document.querySelector('#audio').currentTime = 5")
+    tab.click("#play")
+    tab.wait("!document.querySelector('#audio').paused && window.__hearing.ctx && window.__hearing.ctx.state === 'running'", what="the recording playing")
+    entry = app.library.get(older[0])
+    app.channels_of(entry, entry.recording(older[1]))
+    tab.wait(f"document.querySelector('#hear optgroup').label !== {first[1]!r}", timeout=20, what="the page told of the measurement")
+    value, heading, title = tab.js(picked)
+    gains = tab.js("window.__hearing.gains.map((g) => Math.round(g.gain.value * 100) / 100)")
+    tab.click("#play")
+    check(first[0] == "meeting" and value == "meeting" and gains == [0, 1] and "until opened again" in heading and "the next time it starts on both" in title,
+          f"measured while it plays, it goes on with the meeting's sound alone, and says it starts on both next time ({value}, {gains}; {heading!r})")
+    open_session(headphones)
+    value, heading, _ = open_session(older)
+    check(value == "both" and "only you" in heading, f"and the next visit to its page starts on both ({value}; {heading!r})")
+    check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
 
 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
@@ -497,10 +601,11 @@ def main() -> int:
         # What is heard of it: both channels together, one of them in both ears, or as recorded.
         tab.wait("!!document.querySelector('#hear')", what="the choice of what to hear")
         offered = tab.js("[...document.querySelectorAll('#hear option')].map((o) => [o.value, o.textContent])")
-        lag = next(r for r in detail["summary"]["recordings"] if r["id"] == rid)["channelLag"]
+        about = next(r for r in ui_get(f"/sessions/{sid}")["summary"]["recordings"] if r["id"] == rid)
+        lag, has = about["channelLag"], about["micHasMeeting"]
         check(offered == [["both", "Both, in step"], ["meeting", "The meeting"], ["mic", "The microphone"], ["recorded", "As recorded"]]
-              and tab.js("document.querySelector('#hear').value") == "meeting" and lag == {"ms": None},
-              f"the player offers both channels, each alone, or as recorded; the meeting's sound to begin with, nothing to put in step ({lag})")
+              and tab.js("document.querySelector('#hear').value") == "both" and lag == {"ms": None} and has is False,
+              f"the player offers both channels, each alone, or as recorded; both to begin with, as the microphone has only you ({lag}, {has})")
 
         def hear(choice: str, at: float) -> list[float]:
             """Chooses what to hear, plays a second from ``at`` s, and says how loud each channel's way was."""
@@ -524,7 +629,7 @@ def main() -> int:
               "both are heard together, and as recorded the two go by the browser's own way, one in each ear")
         tab.js("location.reload()")
         tab.wait("!!document.querySelector('#hear')", what="the session page again")
-        check(tab.js("document.querySelector('#hear').value") == "recorded", "the choice is kept for the next recording played")
+        check(tab.js("document.querySelector('#hear').value") == "recorded", "the choice is kept for that recording")
         tab.js("(() => { const s = document.querySelector('#hear'); s.value = 'both'; s.dispatchEvent(new Event('change')); })()")
         # A name set in Settings is used from then on, here too.
         ui_put("/settings", {"yourName": "Sam Osei"})
@@ -678,6 +783,9 @@ def main() -> int:
         kept = entry.screen_info(rec["id"])
         check(kept is not None and kept["frames"] >= 6, f"with its picture ({kept and kept['frames']} frames)")
         check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
+
+        print("8. What a meeting on two channels starts on, and a choice kept for its recording")
+        check_playback(running["app"], tab, origin, check, shot)
     finally:
         chrome.close()
         pages.shutdown()

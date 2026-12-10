@@ -41,6 +41,16 @@ moments above are then taken with the microphone moved into step; a model is giv
 (``heard``), the meeting's sound as it is and the microphone only where it has the person
 recording (``own_voice``); and the session page plays the two in step. Where the microphone
 holds no copy of the meeting's sound (headphones), nothing of this changes anything.
+
+A person listening is another matter. Even in step, the two channels played together have
+everybody the microphone picked up twice: the loudspeakers' sound reaches it by many paths at
+once, off the walls of the room, and somebody beside the person recording who is in the meeting
+on a device of their own is on the microphone first and in the meeting's sound later, by another
+delay than the lag. So the session page starts on both channels only for a recording whose
+microphone has nothing of the meeting (``mic_has_meeting``: headphones, say), and on the
+meeting's sound alone for any other, and wherever that isn't known. How much of the meeting's
+sound is on the microphone (``copied``) is measured with the lag, from the same levels, and kept
+beside it.
 """
 
 from __future__ import annotations
@@ -80,7 +90,9 @@ LAG_AGREEING, LAG_AGREE_MS = 0.6, 100
 #: microphone, moved into step by it, is ``ECHO_ABOVE_DB`` or more above its background through at
 #: least ``ECHO_HEARD`` of the moments the meeting's channel is heard. (Two unrelated sounds can
 #: fit each other too, by their edges.) A microphone in a noisy room has its echo little above
-#: its background: less than ``HEARD_DB``.
+#: its background: less than ``HEARD_DB``. The same terms tell whether a microphone has the
+#: meeting's sound at all, for the session page (``copied``); there they were chosen by reasoning,
+#: and have not been measured on open data.
 ECHO_HEARD, ECHO_ABOVE_DB = 0.5, 6.0
 #: In step, the microphone's echo of the meeting's sound may come this long before it (ms: the
 #: lag is one figure for a whole recording) and goes on this long after it, in the room...
@@ -303,6 +315,44 @@ def lag_ms(path: str | Path, roles: list[str], db: np.ndarray | None = None) -> 
     meeting_heard = meeting[:cells] - background(meeting) >= HEARD_DB
     echoed = meeting_heard & (mic[:cells] - background(mic) >= ECHO_ABOVE_DB)
     return lag if meeting_heard.any() and echoed.sum() >= ECHO_HEARD * meeting_heard.sum() else None
+
+
+def copied(db: np.ndarray, roles: list[str]) -> float:
+    """How much of the meeting's sound is on the microphone too, from the recording's levels: of
+    the moments the meeting's channel is heard, the share at which the microphone is
+    ``ECHO_ABOVE_DB`` or more above its background, with the microphone moved by whatever
+    whole number of tenths of a second, up to ``LAG_MOST_MS`` either way, makes that share
+    greatest. It needs no lag: an echo that ``lag_ms`` can't place, or that is too blurred by the
+    room to be placed, still keeps the microphone above its background while the meeting is heard.
+
+    Through loudspeakers that is most of those moments, which is what ``lag_ms`` asks of an echo
+    (``ECHO_HEARD``). With headphones it is the moments the person recording talks over the
+    meeting, or answers so soon after it that the two meet at some offset: far fewer. A
+    microphone that was silent, or that echo cancellation left only the faintest copy on, gives
+    next to nothing, and playing it beside the meeting adds nothing that can be heard twice. 0
+    where the meeting's channel is never heard."""
+    mic, meeting = db[roles.index(RECORDER)], db[roles.index(MEETING)]
+    cells = min(len(mic), len(meeting))
+    mic, meeting = mic[:cells], meeting[:cells]
+    meeting_heard = meeting - background(meeting) >= HEARD_DB
+    if not meeting_heard.any():
+        return 0.0
+    floor, most = background(mic), LAG_MOST_MS // GRID_MS
+    best = max(int((meeting_heard & (_in_step(mic, shift * GRID_MS) - floor >= ECHO_ABOVE_DB)).sum()) for shift in range(-most, most + 1))
+    return round(best / int(meeting_heard.sum()), 3)
+
+
+def mic_has_meeting(lag: int | None, share: float | None) -> bool | None:
+    """Whether a recording's microphone has the meeting's sound too, from what is kept of its
+    channels: how far apart they are (``lag_ms``) and how much of the meeting is on the
+    microphone (``copied``). A lag is found only where the microphone has that sound; where none
+    was, the share decides, by the terms ``lag_ms`` holds an echo to (``ECHO_HEARD``). None where
+    it can't be told: the share wasn't measured (a recording measured before it was kept)."""
+    if lag is not None:
+        return True
+    if share is None:
+        return None
+    return share >= ECHO_HEARD
 
 
 def _runs(flags: np.ndarray) -> list[tuple[int, int]]:

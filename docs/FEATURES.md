@@ -228,6 +228,18 @@ the slide that was up shows beside the transcript as the recording plays, and th
 searched. They stay on the desktop ([Slides](../desktop/README.md#slides)); the phone doesn't get
 them.
 
+On the desktop's session page each speaker of such a meeting has their picture beside their name,
+cut from their own tile where they have one; a person of the voice library keeps the latest of
+theirs, which is then shown wherever they are named, in meetings without a picture too, and can be
+forgotten in Settings ([The voice library](../desktop/README.md#the-voice-library)). A line of the
+transcript has a menu to correct its words or to say that somebody else said it: another of the
+meeting's speakers, a person of the voice library, a name typed in or a new speaker, for that line
+or to the end of its turn; it can be given back
+([Who said a line](../desktop/README.md#who-said-a-line)). A meeting recorded on two channels
+starts playing on both only where your microphone has nothing of the meeting on it, and on the
+meeting's sound alone otherwise, so that it doesn't echo
+([The microphone](../desktop/README.md#the-microphone)).
+
 ## Backup and sharing
 
 - **Backup:** pick a folder (⋮ › Backup & restore) and every session (audio, notes, transcript) is

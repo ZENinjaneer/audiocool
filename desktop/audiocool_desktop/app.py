@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, recap, screen, screenread, slides, slidetext, turns
+from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure
@@ -46,6 +46,10 @@ _UNREADABLE = ("The kept copy of this recording's picture couldn't be read ({}):
 def _first_line(e: BaseException) -> str:
     """What an exception says, on one line and not too long."""
     return (str(e).splitlines() or [type(e).__name__])[0][:300]
+
+
+class Busy(Exception):
+    """What was asked is being done already; the API turns it into a 409 response."""
 
 
 def _clear_stale_tracks() -> None:
@@ -84,11 +88,18 @@ class App:
         if config.default_model and registry.get(config.default_model):
             registry.preferred_default = config.default_model
         self.library = Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen)
+        # Sessions whose people's pictures are to be kept once their jobs are over (queue_pictures).
+        self._pictures_due: dict[str, int] = {}  # session -> how many times asked
+        self._due_lock = threading.Lock()
+        self._pictures_lock = threading.RLock()  # keep_pictures, one session at a time
+        self._going_through = threading.Lock()  # keep_all_pictures, one at a time
         self.jobs = JobQueue(
             config.home / "jobs.db",
             runner=self.run_job,
             idle_callback=lambda: registry.unload_if_idle(UNLOAD_AFTER_S),
             hold=lambda: self.streams.busy,
+            between=self._keep_due_pictures,
+            waiting=lambda: bool(self._pictures_due),
         )
         # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
         # stream that ends queues its recording for the default model, like an import, and the
@@ -140,25 +151,65 @@ class App:
     def run_job(self, job: dict, progress, cancelled) -> dict:
         """Does one job, by its kind (called on the worker thread). A job that may have left a
         session with another transcript, or other speakers, has its recap queued to be written
-        again; that waits until no other job does. Finding slides changes neither."""
+        again; that waits until no other job does. Finding slides changes neither, and nor does
+        matching voices, which changes only what voices are called (a recap keeps them by
+        voice): so a match queued after a person corrects who said a line doesn't start the
+        summary model, as a line's words corrected don't. A job may also have given a voice its own
+        tile, or a name of a person of the voice library, or taken one away: the people's
+        pictures are seen to once the session's jobs are over (``queue_pictures``)."""
         if job.get("kind") == RECAP:
             return self.write_recap(job, progress, cancelled)
         if job.get("kind") == SLIDES:
             return self.find_slides(job, progress, cancelled)
+        if job.get("kind") == VOICES:
+            # No recap for it; but a match may have linked a voice to a person, whose picture follows.
+            outcome = self.match_voices(job, progress, cancelled)
+            self.queue_pictures(job["sessionId"])
+            return outcome
         outcome = self._run_job(job, progress, cancelled)
         try:
             self.queue_recap(job["sessionId"])
         except Exception:  # noqa: BLE001 - the job itself is done: it doesn't fail for this
             log.exception("The recap of session %s could not be queued", job["sessionId"])
+        self.queue_pictures(job["sessionId"])
         return outcome
+
+    #: The jobs a session's pictures wait for: those that may change who its voices are (not the
+    #: slides, nor the recap).
+    PICTURES_WAIT_FOR = (TRANSCRIBE, SCREEN, SPEAKERS, VOICES)
+
+    def queue_pictures(self, session_id: str) -> None:
+        """Has the people's pictures of a session seen to (``keep_pictures``) on the worker, once
+        none of the session's jobs that may change its voices is queued or running: a session's
+        voices are told apart, named and matched by several jobs one after another, and only
+        what they end up as is to be kept. Not a job of its own (the queue and the page show
+        none): it is done between jobs, and is lost if the server stops first, until the next
+        job or naming of that session (or ``keep_all_pictures``)."""
+        with self._due_lock:
+            self._pictures_due[session_id] = self._pictures_due.get(session_id, 0) + 1
+        self.jobs.nudge()
+
+    def _keep_due_pictures(self) -> None:
+        """On the worker, between jobs: the pictures of each session that is due and whose jobs
+        are over. Asked for again meanwhile, it stays due."""
+        with self._due_lock:
+            due = dict(self._pictures_due)
+        for session_id, asked in due.items():
+            if self.jobs.active_for(session_id, self.PICTURES_WAIT_FOR):
+                continue
+            try:
+                self.keep_pictures(session_id)
+            except Exception:  # noqa: BLE001 - the others are seen to all the same
+                log.exception("The pictures of the people of session %s could not be kept", session_id)
+            with self._due_lock:
+                if self._pictures_due.get(session_id) == asked:
+                    del self._pictures_due[session_id]
 
     def _run_job(self, job: dict, progress, cancelled) -> dict:
         if job.get("kind", TRANSCRIBE) == SCREEN:
             return self.read_screen(job, progress, cancelled)
         if job.get("kind") == SPEAKERS:
             return self.find_speakers(job, progress, cancelled)
-        if job.get("kind") == VOICES:
-            return self.match_voices(job, progress, cancelled)
         return self.transcribe(job, progress, cancelled)
 
     # -- who is who --------------------------------------------------------------------------
@@ -402,7 +453,9 @@ class App:
         microphone has it too (channels.py). None for any other recording, one that is still
         being made, and one whose audio isn't here, hasn't two channels or can't be read. The
         levels of the last few recordings are kept, so that a recording is decoded once for all
-        of its jobs; the lag is measured once and kept with the recording's stream."""
+        of its jobs; the lag is measured once and kept with the recording's stream, and so is how
+        much of the meeting's sound is on the microphone (``channels.copied``), which tells the
+        session page what to play."""
         roles = entry.channel_roles(rec["id"]) if rec is not None else None
         path = entry.audio_file(rec) if roles is not None else None
         if path is None or (entry.stream_info(rec["id"]) or {}).get("state") == "live":
@@ -423,11 +476,29 @@ class App:
             kept = entry.channel_lag(rec["id"])
             if kept is None:
                 kept = {"ms": channels.lag_ms(path, roles, db)}
-                self.library.update_stream(entry.id, rec["id"], lag={**kept, "bytes": stat.st_size})
+                share = self._copied(entry, rec, db, roles)
+                self.library.update_stream(entry.id, rec["id"], lag={**kept, **({"copied": share} if share is not None else {}), "bytes": stat.st_size})
+            elif not isinstance(entry.stream_info(rec["id"])["lag"].get("copied"), (int, float)):
+                # Measured before how much of the meeting is on the microphone was kept beside the
+                # lag: that is added from the levels in hand, and the lag left as it was found.
+                share = self._copied(entry, rec, db, roles)
+                if share is not None:
+                    self.library.update_stream(entry.id, rec["id"], lag={**entry.stream_info(rec["id"])["lag"], "copied": share})
         except Exception as e:  # noqa: BLE001 - the voices are named by the other sources all the same
             log.warning("The channels of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
             return None
         return roles, db, kept["ms"]
+
+    @staticmethod
+    def _copied(entry, rec: dict, db: np.ndarray, roles: list[str]) -> float | None:
+        """How much of the meeting's sound is on the microphone (channels.copied), or None where
+        it can't be measured: it only tells the session page what to start on, and is left
+        unknown (the meeting's sound alone) rather than take the lag and the moments with it."""
+        try:
+            return channels.copied(db, roles)
+        except Exception as e:  # noqa: BLE001 - see above
+            log.warning("How much of the meeting is on the microphone of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
+            return None
 
     def moments_of(self, entry, rec: dict | None, in_step: bool | None = None) -> channels.Moments | None:
         """Which moments of such a recording something is heard, and which are the
@@ -570,6 +641,213 @@ class App:
         strong = sum(1 for found_for in claims.values() for claim in found_for if claim["strong"])
         return {"device": "cpu", "info": f"{strong} of {len(found['voices'])} voices matched a remembered person"
                                          + (f", {len(claims) - strong} more as a suggestion." if len(claims) > strong else ".")}
+
+    # -- people's pictures ----------------------------------------------------------------
+
+    def own_tiles(self, entry, resolved: dict | None = None) -> dict[int, dict]:
+        """The voices of a session with a tile of their own on a kept screen, and the moment and
+        square their picture is cut from (naming.own_tiles): the square worked out for it where
+        the session keeps one (``portraits``), else the middle of the tile. Nothing is decoded."""
+        kept = {rec["id"] for rec in entry.session.get("recordings", []) if entry.screen_info(rec["id"]) is not None}
+        return naming.own_tiles(entry.who() if resolved is None else resolved, kept, entry.portraits())
+
+    def work_out_portraits(self, entry, resolved: dict | None = None) -> dict[int, dict]:
+        """Works out where in their tile the pictured voices of a session are (portraits.py), for
+        those whose square isn't kept yet, keeps the squares in the session, and returns the
+        voices' tiles with them (``own_tiles``)."""
+        tiles = self.own_tiles(entry, resolved)
+        missing = [tile for tile in tiles.values() if tile["cut"] != "kept"]
+        if not missing:
+            return tiles
+        by_recording: dict[str, dict[tuple, dict]] = {}
+        stored = entry.portraits()
+        for tile in tiles.values():
+            key = (tuple(tile["tile"]), tuple(tile["moments"]))
+            cuts = by_recording.setdefault(tile["recording"], {})
+            if key in cuts:
+                continue
+            if tile["cut"] == "kept":  # what is kept for the tiles in use stays; the rest goes
+                cuts[key] = next(c for c in stored.get(tile["recording"], []) if c.get("tile") == tile["tile"] and c.get("moments") == tile["moments"])
+                continue
+            try:
+                found = portraits.portrait(entry.screen_file(tile["recording"]), tile["tile"], tile["moments"])
+            except Exception as e:  # noqa: BLE001 - the picture is the middle of the tile until it can be worked out
+                log.warning("Where the person is in a tile of %s couldn't be worked out: %s", entry.folder.name, e)
+                continue
+            cuts[key] = {"tile": tile["tile"], "moments": tile["moments"], **found, "at": fmt.now_ms()}
+        for rec_id, cuts in by_recording.items():
+            if any(tile["recording"] == rec_id and tile["cut"] != "kept" for tile in missing):
+                self.library.set_portraits(entry.id, rec_id, list(cuts.values()))
+        return self.own_tiles(self.library.require(entry.id), resolved)
+
+    def _linked(self, found: dict) -> dict | None:
+        """The person of the voice library a resolved voice's name is linked to (a name given
+        with its link, or applied from a voiceprint), if they are still there and are still
+        called that: a link made before the person was renamed is no link to this name."""
+        if not found.get("person"):
+            return None
+        try:
+            person = self.people.get(found["person"])
+        except people.NotKnown:
+            return None
+        return person if naming.same_name(person["name"], found.get("name")) else None
+
+    def person_for(self, found: dict) -> dict | None:
+        """The person of the voice library a resolved voice stands for, for showing their
+        picture: the one its name is linked to (``_linked``), or else the one person of the
+        library with the name it goes by (a name from the screen or the phone is linked to
+        nobody). None while the voice library is switched off."""
+        if not self.config.voice_library or not found.get("name"):
+            return None
+        return self._linked(found) or self.people.only_named(found["name"])
+
+    def _keeper(self, found: dict, tile: dict) -> dict | None:
+        """The person of the voice library a voice's own tile is a picture of, for keeping it:
+        stricter than ``person_for``, as a wrong face kept is worse than none. The voice's name
+        is linked to them by a person (not an agent's word) or by a voiceprint (``_linked``), or
+        else the tile's own label, read whole and not filled out from one the screen cut short,
+        is the name the voice has and the name of exactly one person of the library (a meeting
+        named from its screen before the library had anybody in it)."""
+        if found.get("by") != naming.AGENT:
+            linked = self._linked(found)
+            if linked is not None:
+                return linked
+        if tile.get("whole") and naming.same_name(tile.get("label"), found.get("name")):
+            return self.people.only_named(found["name"])
+        return None
+
+    def keep_pictures(self, session_id: str) -> int:
+        """Works out where the session's pictured voices are in their tiles, where that isn't
+        kept yet (``work_out_portraits``: their pictures in the meeting, whether or not the voice
+        library is on), and sees to the voice library's pictures, while it is switched on:
+
+        - each person of it that a voice of this session has its own tile for (``_keeper``) gets
+          that square of the tile at the moment the session page shows (``people.PICTURE_PX`` a
+          side at most), unless they have one from a later session (by date, then by session id,
+          so that two of one date fall the same way each time), or somebody asked to keep none;
+        - a person whose picture came from this session, which no longer gives them that one
+          (the voice was named otherwise, the tile turned out to be a room, the video went), has
+          it taken back, and the latest of the other sessions that gave them one gives it again
+          (``people.picture_sources``: those sessions are remembered, so the library isn't gone
+          through for it).
+
+        Done on the worker once the session's jobs are over (``queue_pictures``), and by
+        ``keep_all_pictures``. Returns how many pictures were kept."""
+        with self._pictures_lock:
+            entry = self.library.get(session_id)
+            if entry is None:
+                return 0
+            resolved = entry.who()
+            tiles = self.work_out_portraits(entry, resolved)
+            if not self.config.voice_library:
+                return 0
+            entry = self.library.require(session_id)
+            gives = self._gives(entry, resolved, tiles)
+            count = 0
+            for person_id, (tile, about) in gives.items():
+                self.people.note_source(person_id, about)
+                count += self._keep_one(entry, person_id, tile, about)
+            for person in self.people.all():
+                if person["id"] in gives:
+                    continue
+                self.people.drop_source(person["id"], entry.id)
+                kept = person.get("picture") if isinstance(person.get("picture"), dict) else None
+                if kept is not None and kept.get("session") == entry.id:
+                    self.people.take_back_picture(person["id"])
+                    count += self._picture_again(person["id"])
+            return count
+
+    def _gives(self, entry, resolved: dict, tiles: dict) -> dict[str, tuple[dict, dict]]:
+        """The pictures a session gives the voice library's people: person id -> (the voice's
+        tile, where the picture is from), the first voice's for a person of several voices."""
+        out: dict[str, tuple[dict, dict]] = {}
+        for voice, tile in tiles.items():
+            person = self._keeper(resolved[voice], tile)
+            if person is not None and person["id"] not in out:
+                out[person["id"]] = (tile, {"session": entry.id, "date": int(entry.session.get("createdAt") or 0),
+                                            **{k: tile[k] for k in ("recording", "t", "box")}})
+        return out
+
+    def _keep_one(self, entry, person_id: str, tile: dict, about: dict) -> int:
+        """Cuts and keeps one person's picture from a session, where it is to be theirs."""
+        person = self.people.get(person_id)
+        if person.get("noPicture") or self.people.has_picture_from(person_id, about):
+            return 0
+        if self.people.has_later_picture(person_id, about):
+            return 0  # one from a later meeting: not cut for nothing
+        picture = self._picture(entry.screen_file(tile["recording"]), tile)
+        return int(picture is not None and self.people.keep_picture(person_id, picture, about))
+
+    def _picture_again(self, person_id: str) -> int:
+        """A person's picture from the latest other session that still gives them one, after
+        the one they had was taken back; the sessions that don't any more are forgotten."""
+        for source in self.people.picture_sources(person_id):
+            entry = self.library.get(source["session"])
+            if entry is not None:
+                resolved = entry.who()
+                found = self._gives(entry, resolved, self.work_out_portraits(entry, resolved)).get(person_id)
+                if found is not None and self._keep_one(self.library.require(entry.id), person_id, *found):
+                    return 1
+            self.people.drop_source(person_id, source["session"])
+        return 0
+
+    @staticmethod
+    def _picture(path: Path | None, tile: dict) -> bytes | None:
+        """The square of a tile at a moment, as a JPEG of ``people.PICTURE_PX`` a side at most."""
+        from PIL import Image
+
+        cut = screenread.crop(path, tile["t"], tuple(tile["box"])) if path is not None else None
+        if cut is None:
+            return None
+        with Image.open(io.BytesIO(cut)) as image:
+            if image.width > people.PICTURE_PX:
+                image = image.convert("RGB").resize((people.PICTURE_PX, round(image.height * people.PICTURE_PX / image.width)), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            image.convert("RGB").save(out, format="JPEG", quality=85)
+        return out.getvalue()
+
+    def keep_all_pictures(self) -> dict:
+        """Goes once through every session of the library for pictures of the voice library's
+        people (``keep_pictures``): how many pictures were kept, how many people have one now, of
+        how many sessions, and how many couldn't be read and were skipped. Newest sessions first,
+        so that each person's picture is cut once, from their latest meeting (an earlier one
+        gives none over it). One at a time: ``Busy`` while another is going through."""
+        if not self._going_through.acquire(blocking=False):
+            raise Busy("the sessions are being gone through for pictures already")
+        try:
+            count = sessions = skipped = 0
+            for entry in sorted(self.library.entries(), key=lambda e: (e.session.get("createdAt", 0), e.id), reverse=True):
+                try:
+                    count += self.keep_pictures(entry.id)
+                except Exception:  # noqa: BLE001 - the other sessions are gone through all the same
+                    log.exception("The pictures of the people of session %s could not be kept", entry.id)
+                    skipped += 1
+                    continue
+                sessions += 1
+            with_one = sum(1 for p in self.people.all() if self.people.picture_file(p["id"]) is not None)
+            return {"kept": count, "people": with_one, "sessions": sessions, "skipped": skipped}
+        finally:
+            self._going_through.release()
+
+    def correct_speakers(self, session_id: str, rec_id: str, lines: list[int], starts: list[int], to: dict | None,
+                         ends: list[int] | None = None) -> list[dict]:
+        """Says who said lines of a recording's transcript, or gives them back
+        (``Library.set_line_speakers``). A corrected line is speech of the voice it now has, as
+        any other is: what the screen and the microphone show is measured against the turns as
+        they now are, here and now (``apply_speakers``), and matching against the voice library
+        is queued again. Nothing else is: the summary stays as it was and says the transcript
+        has changed since, as it does when a line's words are corrected. The correction is kept
+        whatever becomes of those: one that fails is logged, and found again the next time.
+        Returns the jobs."""
+        self.library.set_line_speakers(session_id, rec_id, lines, starts, to, ends)
+        try:
+            self.apply_speakers(session_id, rec_id)
+            jobs = self.queue_voices(session_id, rec_id)
+        except Exception:  # noqa: BLE001 - the correction is saved: it stands
+            log.exception("Who is who in session %s couldn't be worked out again after a correction", session_id)
+            jobs = []
+        self.queue_pictures(session_id)  # whose tile a voice speaks at may have changed with the line
+        return jobs
 
     def remember_voice(self, session_id: str, voice: int, name: str) -> dict:
         """Adds a voice of a session to the voice library under ``name``: its print from the

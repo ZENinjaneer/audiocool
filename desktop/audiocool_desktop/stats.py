@@ -19,7 +19,8 @@ How each is counted:
   as long and twice as fast. Where a model heard the voices in the sound (``turns`` in the
   sidecar), its turns count as well: when two people talk at once the transcript gives the
   words to one of them, and the time is still both's. Turns that follow the audio and not the
-  lines (the phone's own) are the time by themselves.
+  lines (the phone's own) are the time by themselves. A line a person said somebody else said
+  is that somebody's, and the model's turn heard then is not the time of the voice it heard.
 - **Words** are those of the lines that are the person's, and **words a minute** are those
   words over that time: a speaking rate, pauses for breath included.
 - **A turn** is a run of lines by one person, until somebody else has a line; its length is the
@@ -142,10 +143,26 @@ def _heard_for(rec: dict, lines: list[dict], heard: dict | None, tiles: list | N
     return made[1] if made is not None and len(made[0]) == len(lines) else None
 
 
-def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dict | None, tiles: list | None) -> dict:
+def _without(stretch: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """A stretch of time with ``holes`` taken out of it."""
+    out, (start, end) = [], stretch
+    for a, b in sorted(holes):
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            out.append((start, a))
+        start = max(start, b)
+    if end > start:
+        out.append((start, end))
+    return out
+
+
+def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dict | None, tiles: list | None,
+               corrected: set[int] = frozenset()) -> dict:
     """The figures of one recording, before they are put together: for each person (by key, None
     for nobody) the time, the words, the turns and the longest; the voices whose lines are
-    nobody's; and the recording's speech and the time more than one spoke."""
+    nobody's; and the recording's speech and the time more than one spoke. ``corrected`` are the
+    lines a person said somebody else said: they are that person's whatever a model heard."""
     lines = rec.get("transcript") or []
     heard = heard if isinstance(heard, dict) else None
     voice_of = fmt.line_voices(rec)
@@ -158,7 +175,7 @@ def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dic
     keys: list[Any] = []
     unheard: set[int] = set()
     for i, voice in enumerate(voice_of):
-        if voice is not None and who is not None and who[i] < 0 and voice not in named:
+        if voice is not None and who is not None and who[i] < 0 and voice not in named and i not in corrected:
             unheard.add(voice)  # written while nobody was heard, and nobody has said who it is
             keys.append(None)
         else:
@@ -185,11 +202,16 @@ def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dic
     # none is somebody speaking all the same, each a source of its own.
     if who is not None and heard and rec.get("speakersFrom") == heard.get("model"):
         owner: dict[int, Any] = {}
-        for number, key in zip(who, keys):
-            if number >= 0 and key is not None:
+        for i, (number, key) in enumerate(zip(who, keys)):
+            if number >= 0 and key is not None and i not in corrected:
                 owner.setdefault(number, key)
+        # A line a person gave to somebody else is not the time of the voice the model heard then.
+        given: dict[int, list] = {}
+        for i in corrected:
+            if i < len(who) and who[i] >= 0 and keys[i] != owner.get(who[i]):
+                given.setdefault(who[i], []).append((lines[i]["s"], lines[i]["e"]))
         for s, e, number in fmt.speaker_turns({"speakers": heard.get("turns")}):
-            speech.setdefault(owner.get(number, ("heard", number)), []).append((s, e))
+            speech.setdefault(owner.get(number, ("heard", number)), []).extend(_without((s, e), given.get(number, [])))
     speech = {key: _merged(stretches, turns.JOIN_MS) for key, stretches in speech.items()}
     # Everybody else's speech, for each: a pause is the speaker's only while nobody else speaks.
     others = {key: _merged([stretch for other, stretches in speech.items() if other != key for stretch in stretches]) for key in speech}
@@ -232,7 +254,7 @@ def _row(kind: str, name: str | None, voices: list[int], ms: int = 0, words: int
 
 
 def session_statistics(session: dict, durations: dict[str, int] | None = None, heard: dict[str, dict] | None = None,
-                       screens: dict[str, dict] | None = None) -> dict:
+                       screens: dict[str, dict] | None = None, corrected: dict[str, set[int]] | None = None) -> dict:
     """The figures of a session (see the module's own description of each)::
 
         {"rows": [{"kind": "person", "name": "Ada Lovelace", "named": True, "voices": [1000], "speechMs": 600000, "share": 0.41,
@@ -251,9 +273,10 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
     voice at) was marked as speaking, None where they have no tile.
 
     ``durations`` gives each recording's length (else its ``durationMs``), ``heard`` the turns
-    a model heard in each recording's sound (``Entry.audio_turns``), and ``screens`` for each
+    a model heard in each recording's sound (``Entry.audio_turns``), ``screens`` for each
     recording with a picture ``{"tiles": the timeline read off it, "measured": the screen's
-    evidence about its voices}``.
+    evidence about its voices}``, and ``corrected`` for each recording the lines a person said
+    somebody else said (``Entry.corrected_lines``).
     """
     recs = [r for r in session.get("recordings", []) if isinstance(r, dict)]
     person_of, found = people(session)
@@ -270,7 +293,8 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
     for rec in recs:
         rid = rec.get("id")
         screen = screens.get(rid) or {}
-        one = _recording(rec, person_of, named, (heard or {}).get(rid), screen.get("tiles") if isinstance(screen.get("tiles"), list) else None)
+        one = _recording(rec, person_of, named, (heard or {}).get(rid), screen.get("tiles") if isinstance(screen.get("tiles"), list) else None,
+                         (corrected or {}).get(rid) or frozenset())
         for total, part in ((ms, one["ms"]), (words, one["words"]), (took, one["turns"])):
             for key, value in part.items():
                 total[key] = total.get(key, 0) + value
