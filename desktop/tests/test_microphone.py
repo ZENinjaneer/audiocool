@@ -245,7 +245,7 @@ def test_the_words_on_the_microphone_are_the_person_recordings_not_the_marked_pa
         said = words_of(d, rid)
         assert said == {1000: [f"w{k}" for k in range(35)], 1001: [f"w{k}" for k in range(35, 55)], 1002: [f"w{k}" for k in range(55, 92)]}
         assert d["voiceNames"] == {"1000": ADA, "1001": "You", "1002": GRACE}
-        assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done")]
+        assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done"), ("slides", "done")]
         assert d["jobs"][1]["info"] == ("4 tiles on the screen, 4 with a name read. The transcript's speakers were told apart by the screen. "
                                         "The voice on the microphone alone is the person recording. 2 of 3 voices point at a name.")
         who = d["who"]["voices"]

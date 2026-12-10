@@ -204,9 +204,10 @@ def room(tmp_path):
 
 def test_a_meeting_with_a_room_gets_the_words_of_one_model_and_the_voices_of_the_other(room):
     sid, d = imported(room, room.video)
-    # Three jobs by themselves: the words, the screen, and the model that tells voices apart for its turns alone.
-    assert [(j["kind"], j["model"], j["status"]) for j in d["jobs"]] == [("transcribe", "fake-best", "done"), ("screen", "screen", "done"), ("speakers", "talkers", "done")]
-    assert d["jobs"][2]["info"] == "3 voices heard. The transcript's lines were given to the voices Talkers heard. 3 of 3 voices point at a name."
+    # Four jobs by themselves: the words, the screen, the slides, and the model that tells voices apart for its turns alone.
+    assert [(j["kind"], j["model"], j["status"]) for j in d["jobs"]] == [("transcribe", "fake-best", "done"), ("screen", "screen", "done"),
+                                                                          ("slides", "slides", "done"), ("speakers", "talkers", "done")]
+    assert d["jobs"][3]["info"] == "3 voices heard. The transcript's lines were given to the voices Talkers heard. 3 of 3 voices point at a name."
     rec, info = d["session"]["recordings"][0], d["summary"]["recordings"][0]
     rid = rec["id"]
     # The transcript is still the first model's, word for word; its lines are cut where the voice changes.
@@ -292,7 +293,7 @@ def test_without_a_model_that_tells_voices_apart_a_room_is_one_speaker(tmp_path)
     try:
         sound = np.concatenate([tone(24, 300, 16_000), tone(24, 600, 16_000), np.zeros(32_000, np.float32), tone(40, 900, 16_000), np.zeros(64_000, np.float32)])
         sid, d = imported(env, meeting(tmp_path, [(48, ADA), (2, None), (40, GRACE), (4, None)], sound))
-        assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen"] and d["who"]["speakerModel"] is None and d["who"]["turns"] == {}
+        assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen", "slides"] and d["who"]["speakerModel"] is None and d["who"]["turns"] == {}
         # The two people at Ada's tile are one voice, called Ada: the page says what the screen can't tell.
         assert d["summary"]["recordings"][0]["speakersFrom"] == "screen" and d["voiceNames"] == {"1000": ADA, "1001": GRACE} and d["who"]["rooms"] == []
         assert env.ui("POST", f"/sessions/{sid}/speakers").status_code == 400
@@ -318,7 +319,7 @@ def test_a_remembered_voice_and_the_tiles_person_in_one_room(tmp_path):
         # The meeting: Ada's tile marked throughout, Ada's voice first, then Barbara's.
         sound = np.concatenate([tone(40, 300, 16_000), tone(40, 600, 16_000), np.zeros(32_000, np.float32)])
         sid, d = imported(env, meeting(tmp_path, [(80, ADA), (2, None)], sound))
-        assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen", "speakers", "voices"]
+        assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen", "slides", "speakers", "voices"]
         rid = d["session"]["recordings"][0]["id"]
         who = d["who"]["voices"]
         # Barbara is named by her print, inside the room: the screen, which names nobody there, doesn't stand in the way.

@@ -1,7 +1,9 @@
 """Search across notes and transcripts (and session titles), matching the app's rules (search/Search.kt).
 
 Every word of the query must appear (case- and accent-insensitive, as substrings). Hits carry the
-match positions in the original text for highlighting, and where in the audio they are.
+match positions in the original text for highlighting, and where in the audio they are. The
+desktop also searches the words read on the slides found in a recording's picture (``"slide"``
+hits, which the app doesn't have): each is given as a photo's text is, by the lines that matched.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from functools import lru_cache
 from typing import Iterable
 
 from . import sessionfmt as fmt
+from .library import SLIDES_DIR
 
 
 @lru_cache(maxsize=4096)
@@ -86,6 +89,12 @@ def _index(entry) -> list[tuple]:
         for i, seg in enumerate(rec.get("transcript") or []):
             text = seg.get("t", "")
             items.append(("speech", fold(text), text, rec["id"], seg["s"], None, int(rec.get("createdAt", 0)) + seg["s"], i))
+        # The words read on the slides found in its picture (library.py), at each moment a slide
+        # was shown: a slide shown again has the words of its first showing.
+        for slide in (entry.slides(rec["id"]) or {}).get("items", []):
+            if slide["text"].strip():
+                items.append(("slide", fold(slide["text"]), slide["text"], rec["id"], slide["t"], None,
+                              int(rec.get("createdAt", 0)) + slide["t"], (slide["id"], entry.folder / SLIDES_DIR / slide["file"])))
     entry._search = items
     return items
 
@@ -102,6 +111,9 @@ def search_entries(entries: Iterable, query: str, limit: int = 500) -> dict:
             matches = find_terms(item[1], terms)
             if matches is None:
                 continue
+            if item[0] == "slide" and not item[7][1].is_file():
+                continue  # a slide whose picture isn't here isn't on the page either
+
             found.append(item + (matches,))
         found.sort(key=lambda it: it[6])
         for it in found:
@@ -110,7 +122,7 @@ def search_entries(entries: Iterable, query: str, limit: int = 500) -> dict:
                 continue
             kind, _, text, rec_id, at_ms, note_id, _key = it[:7]
             matches = it[-1]
-            if kind == "photo":
+            if kind in ("photo", "slide"):
                 text, matches = photo_snippet(text, terms)
             hit = {
                 "sessionId": entry.id,
@@ -126,5 +138,7 @@ def search_entries(entries: Iterable, query: str, limit: int = 500) -> dict:
             }
             if kind == "speech":
                 hit["line"] = it[7]
+            if kind == "slide":
+                hit["slide"] = it[7][0]  # the slide's id, among its recording's slides
             hits.append(hit)
     return {"query": query, "hits": hits, "total": total, "truncated": total > len(hits)}

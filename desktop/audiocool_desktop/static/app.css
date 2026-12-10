@@ -141,6 +141,8 @@ a:hover { text-decoration: underline; }
 button, input, select, textarea { font: inherit; color: inherit; }
 svg { flex: none; }
 [hidden] { display: none !important; }
+/* Said to a screen reader, not shown. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 
@@ -441,19 +443,28 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
    words as paragraphs; the time, quiet, in the margin. Each line is still its own piece: click
    one to play from it, double-click to correct it. */
 .transcript { padding: 14px 28px 20px 0; font-size: 16px; line-height: 1.68; position: relative; }
-.turn { position: relative; padding: 0 0 0 78px; margin: 0; }
+.turn { position: relative; padding: 0 0 0 84px; margin: 0; }
 .turn + .turn { margin-top: 16px; }
-.turn::before { content: ""; position: absolute; left: 62px; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; background: var(--sp, var(--sp-0)); }
+.turn::before { content: ""; position: absolute; left: 64px; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; background: var(--sp, var(--sp-0)); }
 .turn.plain::before { display: none; }
 .turn-head { display: flex; align-items: center; gap: 6px; min-height: 26px; position: relative; }
 .para { margin: 0; position: relative; }
 .para + .para { margin-top: 8px; }
 /* The time a turn or a paragraph starts, in the margin: click it to play from there. */
 .t {
-  position: absolute; left: -78px; width: 54px; top: 0; text-align: right; border: 0; background: none; padding: 0; cursor: pointer;
+  position: absolute; left: -84px; width: 50px; top: 0; text-align: right; border: 0; background: none; padding: 0; cursor: pointer;
   font: 500 12px/27px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; border-radius: 4px;
 }
 .turn-head .t { line-height: 26px; }
+/* A speaker's picture, cut from their own tile: small and round, ringed in their colour, in the
+   margin over the top of their rail, between the time and the name (so that the names of turns
+   with a picture and without one line up). Until it has loaded its place is a quiet disc; one
+   that can't be had is hidden, and the rail shows whole. */
+.face {
+  display: block; width: 22px; height: 22px; border-radius: 50%; object-fit: cover; background: var(--bg-sunken);
+  box-shadow: 0 0 0 1.5px var(--sp, var(--sp-0)), 0 0 0 3.5px var(--bg-elev);
+}
+.turn-head .face { position: absolute; left: -29px; top: 2px; }
 .t:hover { color: var(--accent-text); }
 .who {
   font: 650 14.5px/1.3 var(--font); color: var(--text); background: none; border: 0; padding: 2px 5px; margin-left: -5px;
@@ -552,6 +563,15 @@ mark { background: var(--mark); color: var(--mark-text); border-radius: 3px; pad
   overflow: hidden; text-overflow: ellipsis;
 }
 .seek-hover .note-tip { font-family: var(--font); font-weight: 500; display: block; margin-top: 4px; white-space: normal; }
+/* Where a slide came up: a thin line across the track, as chapters are marked (seen on the part
+   played and the part to come, in both themes); the one a click would play from, when the
+   pointer is on it, stands up out of the track. */
+.seek-slide { position: absolute; top: 12px; width: 2px; height: 10px; margin-left: -1px; border-radius: 1px; background: color-mix(in srgb, var(--text-2) 45%, transparent); pointer-events: none; }
+.seek-slide.near { top: 8px; height: 18px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 0 1.5px var(--bg-elev); }
+/* Pointing at the bar shows the slide that was up then, over the time. */
+.seek-hover.has-pic { padding: 4px 4px 5px; max-width: none; text-align: center; }
+.seek-pic { display: block; width: 224px; max-height: 168px; height: auto; object-fit: contain; border-radius: 4px; background: var(--bg-sunken); margin-bottom: 5px; }
+.seek-hover .slide-tip { font-family: var(--font); font-weight: 500; opacity: .75; }
 body:has(.player) .toasts { bottom: calc(var(--dock-h) + 14px); }
 /* Back to where the playback is, when the page has been scrolled away from it. */
 .now-pill {
@@ -588,6 +608,9 @@ body:has(.player) .toasts { bottom: calc(var(--dock-h) + 14px); }
 .voice.open { background: var(--bg-hover); }
 .voice-head { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 2px 0 8px; }
 .swatch { width: 10px; height: 10px; border-radius: 50%; background: var(--sp, var(--sp-0)); flex: none; }
+/* In the Speakers tab, where any speaker has a picture: a place of its size for each row's colour. */
+.face-slot { position: relative; width: 22px; height: 22px; flex: none; display: grid; place-items: center; }
+.face-slot .face { position: absolute; inset: 0; }
 .voice.unheard .swatch, .swatch.hollow { background: none; border: 2px solid var(--sp-0); }
 span.who { cursor: default; }
 span.who:hover { background: none; }
@@ -712,6 +735,68 @@ button.quote:hover .chip { color: var(--accent-text); }
 .photo-text summary { cursor: pointer; color: var(--muted); }
 .photo-text div { white-space: pre-wrap; margin-top: 4px; padding: 8px 10px; border-radius: 8px; background: var(--bg-sunken); border: 1px solid var(--border); }
 
+/* ---- session: the slide on screen ------------------------------------------------------- */
+
+/* At the top of the panel, over its tabs: which slide of how many, the way to the one before
+   and after, its words and the fold on one quiet line, and the picture under it (a click
+   enlarges it). The picture's box keeps its size while the audio plays; where nothing is shared
+   at the moment, the slide shown last is faded in it, with a word saying so. */
+.slide-now { flex: none; padding: 6px 10px 10px; border-bottom: 1px solid var(--border); }
+.slide-now.folded { padding-bottom: 6px; }
+.slide-head { display: flex; align-items: center; gap: 1px; min-height: 30px; margin-bottom: 4px; }
+.slide-now.folded .slide-head { margin-bottom: 0; }
+.slide-count { padding-left: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slide-head .icon-btn { color: var(--muted); }
+.slide-head .icon-btn:hover { color: var(--text); }
+.slide-head .icon-btn:disabled { opacity: .35; cursor: default; background: none; color: var(--muted); }
+.slide-words-btn {
+  border: 0; background: none; padding: 0 8px; height: 26px; border-radius: 7px; margin: 0 2px; cursor: pointer;
+  font-size: 12.5px; font-weight: 620; color: var(--muted);
+}
+.slide-words-btn:hover { background: var(--bg-hover); color: var(--text); }
+.slide-words-btn[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.slide-pic {
+  position: relative; display: block; width: 100%; max-height: 34vh; padding: 0; margin: 0; overflow: hidden; cursor: zoom-in;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken);
+}
+.slide-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: opacity .25s, filter .25s; }
+.slide-pic img:not([src]) { visibility: hidden; }
+.slide-pic:hover { border-color: var(--border-strong); }
+.slide-pic.off img { opacity: .25; filter: grayscale(1); }
+.slide-off {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: calc(100% - 20px); padding: 4px 11px;
+  border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
+  color: var(--text-2); font-size: 12.5px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* The words read on the slide: a box of one height, whichever slide is up. */
+.slide-words {
+  margin-top: 8px; height: 132px; overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 8px;
+  background: var(--bg-sunken); border: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: 13px; line-height: 1.45; color: var(--text-2);
+}
+.slide-words.none { color: var(--muted); font-style: italic; }
+
+/* A slide enlarged over the page, as large as the window lets it be. */
+.slide-view {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px;
+  background: rgba(8, 10, 14, .78); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+}
+.slide-view-card {
+  display: flex; flex-direction: column; max-width: 100%; max-height: 100%; min-height: 0; overflow: hidden;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.slide-view-card > img {
+  display: block; width: min(calc(100vw - 50px), calc((100vh - 112px) * var(--ar, 1.78))); height: auto; max-height: calc(100vh - 112px);
+  object-fit: contain; background: #000; min-height: 0;
+}
+/* With its words open under it, the picture makes room for them. */
+.slide-view-card.words > img { width: min(calc(100vw - 50px), calc((100vh - 112px - 22vh) * var(--ar, 1.78))); max-height: calc(100vh - 112px - 22vh); }
+.slide-view-bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.slide-view-bar .icon-btn:disabled { opacity: .35; cursor: default; background: none; }
+.slide-view-what { display: flex; flex-direction: column; line-height: 1.3; font-size: 13.5px; padding: 0 6px; white-space: nowrap; }
+.slide-view-what .muted { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.slide-view-words { height: calc(22vh - 10px); margin: 0 10px 10px; }
+
 /* ---- session: details ------------------------------------------------------------------- */
 
 .detail { padding: 12px 0; border-top: 1px solid var(--border); font-size: 13.5px; line-height: 1.5; color: var(--text-2); }
@@ -744,6 +829,7 @@ button.quote:hover .chip { color: var(--accent-text); }
 .hit .kind.note svg { stroke: var(--note); }
 .hit .kind.title svg { stroke: var(--accent); }
 .hit .kind.photo svg { stroke: var(--ok); }
+.hit .kind.slide svg { stroke: var(--sp-7); }
 
 /* ---- jobs ------------------------------------------------------------------------------- */
 
@@ -842,6 +928,10 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .side > .tabs { display: none; }
   .tab-panels { overflow: visible; }
   .session-body[data-pane="transcript"] .side, .session-body[data-pane="side"] .reading { display: none; }
+  /* The current slide stays at the top whichever of them is open: over the transcript too. */
+  .session-body[data-pane="transcript"] .side.has-slide { display: flex; margin-bottom: 12px; }
+  .session-body[data-pane="transcript"] .side.has-slide .tab-panels { display: none; }
+  .session-body[data-pane="transcript"] .slide-now { border-bottom: 0; }
   .job { grid-template-columns: 100px minmax(0, 1fr) 80px; }
   .job .c-model, .job .c-time { display: none; }
 }
@@ -894,8 +984,9 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .page-head h1 { font-size: 21px; }
   .transcript { padding: 12px 14px 16px 0; font-size: 16px; }
   /* No margin for the times here: a turn's is beside the name, a paragraph's before its words. */
-  .turn { padding-left: 26px; }
+  .turn { padding-left: 30px; }
   .turn::before { left: 12px; }
+  .turn-head .face { left: -27px; top: 3px; width: 20px; height: 20px; }
   .turn-head { flex-wrap: wrap; }
   .t { position: static; width: auto; text-align: left; order: 9; margin-left: auto; padding-left: 6px; }
   .para > .t { display: inline; margin: 0 7px 0 0; padding: 0; line-height: inherit; }

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import logging
+import secrets
 import tempfile
 import threading
 import time
@@ -12,13 +14,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, recap, screen, screenread, turns
+from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, recap, screen, screenread, slides, slidetext, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure
 from .engines.live import LiveEngine, default_live
-from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES, JobQueue
-from .library import Library, turns_key
+from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES, JobQueue
+from .library import SLIDE_TEXT_CHARS, SLIDES_DIR, Library, turns_key
 from .sessionfmt import BadInput
 from .streams import StreamManager
 from .summaries import MODEL_ID, MODEL_NAME, Summaries
@@ -36,6 +38,16 @@ LEVELS_KEPT = 4
 TRACK_PREFIX, STALE_TRACK_S = "audiocool-heard-", 24 * 3600
 
 
+#: What a slides job that can't read the kept copy says (the reason goes in the braces).
+_UNREADABLE = ("The kept copy of this recording's picture couldn't be read ({}): it may be damaged. "
+               "The slides found in it before, if any, are as they were.")
+
+
+def _first_line(e: BaseException) -> str:
+    """What an exception says, on one line and not too long."""
+    return (str(e).splitlines() or [type(e).__name__])[0][:300]
+
+
 def _clear_stale_tracks() -> None:
     folder = Path(tempfile.gettempdir())
     for path in folder.glob(f"{TRACK_PREFIX}*.wav"):
@@ -49,16 +61,19 @@ def _clear_stale_tracks() -> None:
 class App:
     def __init__(self, config: Config, registry: Registry, start_worker: bool = True, summaries: Summaries | None = None,
                  live: LiveEngine | bool | None = True, reader: screenread.TextReader | None = None,
-                 embedder: people.Embedder | None = None):
+                 embedder: people.Embedder | None = None, finder=None, read_slide=None):
         """``live`` is the engine that gives recordings text while they stream in: True for the
         usual one (the registry's own model: the default one, or the settings' "liveModel"),
         None for none, or a stand-in. ``reader`` reads the names on a meeting's screen and
         ``embedder`` makes voiceprints; both load their models when first used, and tests
-        pass stand-ins."""
+        pass stand-ins. ``finder`` finds the slides in a recording's kept picture and
+        ``read_slide`` reads the words on one (slides.find and slidetext.read, which it stands
+        in for, say how); tests and checks pass stand-ins, here or later as the attributes."""
         self.config = config
         self.registry = registry
         self.reader = reader or screenread.PaddleReader()
         self.embedder = embedder or people.SherpaEmbedder()
+        self.finder, self.read_slide = finder, read_slide
         self._levels: dict = {}  # (audio file, size, time) -> its channels' levels
         self._levels_lock = threading.Lock()
         _clear_stale_tracks()
@@ -102,12 +117,18 @@ class App:
     def _queue_stream(self, session_id: str, rec_id: str) -> dict:
         """A stream has ended: its recording is transcribed with the default model, and a
         meeting's screen that came with it is read after that, without asking, as an imported
-        video's is. Returns the transcription's job."""
+        video's is, and its slides are looked for. (The reading of the screen makes the copy
+        of the pictures the stream sent, first; the slides are looked for in that, and come
+        after it in the queue.) Returns the transcription's job."""
         job = self.jobs.submit(session_id, rec_id, self.registry.default_id)
         try:
             self.queue_screen(session_id)
         except Exception:  # noqa: BLE001 - the recording is saved and queued: that stands
             log.exception("The screen of session %s could not be queued for reading", session_id)
+        try:
+            self.queue_slides(session_id)
+        except Exception:  # noqa: BLE001 - as above
+            log.exception("The slides of session %s could not be queued to be found", session_id)
         return job
 
     def set_library(self, path: Path) -> None:
@@ -119,9 +140,11 @@ class App:
     def run_job(self, job: dict, progress, cancelled) -> dict:
         """Does one job, by its kind (called on the worker thread). A job that may have left a
         session with another transcript, or other speakers, has its recap queued to be written
-        again; that waits until no other job does."""
+        again; that waits until no other job does. Finding slides changes neither."""
         if job.get("kind") == RECAP:
             return self.write_recap(job, progress, cancelled)
+        if job.get("kind") == SLIDES:
+            return self.find_slides(job, progress, cancelled)
         outcome = self._run_job(job, progress, cancelled)
         try:
             self.queue_recap(job["sessionId"])
@@ -316,20 +339,27 @@ class App:
             return []
         return [self.jobs.submit(session_id, rec_id, VOICES, kind=VOICES)]
 
+    def picture_of(self, entry, rec: dict, progress, cancelled, share: float = 0.3):
+        """The kept copy of a recording's picture, for a job that reads it: the session as it is
+        then, the copy's path, and how much of the job's progress went to making it (none if it
+        was there, else ``share``). A meeting recorded from a browser has its copy made of what
+        the stream sent, first (``keep_picture``); pictures beside a copy that is there are left
+        by a job that was stopped between the two. RuntimeError if no picture is kept."""
+        path = entry.screen_file(rec["id"])
+        made = 0.0
+        if path is None or entry.screen_frames(rec["id"]) is not None:
+            path = self.keep_picture(entry, rec, lambda f, phase=None: progress(share * f, phase), cancelled) or path
+            entry, made = self.library.require(entry.id), share
+        if path is None:
+            raise RuntimeError("No picture of this recording is kept")
+        return entry, path, made
+
     def read_screen(self, job: dict, progress, cancelled) -> dict:
         """Reads the picture kept of a recording (screenread.py), keeps the timeline of whose
         tile was marked as speaking, and sets it against the recording's transcript."""
         entry, rec = self._recording(job)
-        path = entry.screen_file(rec["id"])
-        made = False
-        if path is None or entry.screen_frames(rec["id"]) is not None:
-            # A meeting recorded from a browser: its picture is made of what the stream sent, first.
-            # (Pictures beside a copy that is there: a job that was stopped between the two.)
-            path = self.keep_picture(entry, rec, lambda f, phase=None: progress(0.3 * f, phase), cancelled) or path
-            entry, made = self.library.require(entry.id), True
-        if path is None:
-            raise RuntimeError("No picture of this recording is kept")
-        reading = (lambda f, phase=None: progress(0.3 + 0.7 * f, phase)) if made else progress
+        entry, path, made = self.picture_of(entry, rec, progress, cancelled)
+        reading = (lambda f, phase=None: progress(made + (1 - made) * f, phase)) if made else progress
         found = screenread.read(path, entry.screen_info(rec["id"]), self.reader, progress=reading, cancelled=cancelled)
         self.library.set_screen_read(entry.id, rec["id"], found)
         if found["detector"] is None:
@@ -561,6 +591,176 @@ class App:
             raise BadInput(f"this voice has {seconds:.0f} s of speech to itself; remembering a voice takes at least {people.MIN_SECONDS:.0f} s")
         return self.people.remember(name, vector, seconds, self.embedder, session=entry.id, recording=rec["id"], voice=voice,
                                     title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0))
+
+    # -- the slides (slides.py, slidetext.py) ------------------------------------------------
+
+    def queue_slides(self, session_id: str, again: bool = False, rec_id: str | None = None) -> list[dict]:
+        """Queues the finding of the slides in every recording of a session (with ``rec_id``, in
+        that one only) that has a picture kept (or the pictures a stream sent, of which a copy
+        is made first) and whose slides haven't been looked for (``again``: or have, and are then
+        found afresh). An imported video's are looked for without asking, and so are those of a
+        meeting recorded from a browser; the recordings that were in the library before are
+        looked at when asked."""
+        entry = self.library.get(session_id)
+        if entry is None:
+            return []
+        return [self.jobs.submit(session_id, rec["id"], SLIDES, kind=SLIDES) for rec in entry.session.get("recordings", [])
+                if (rec_id is None or rec["id"] == rec_id) and self._has_picture(entry, rec["id"])
+                and (again or entry.slides(rec["id"]) is None)]
+
+    def find_slides(self, job: dict, progress, cancelled) -> dict:
+        """Finds the slides shown in a recording's kept picture (``finder``, slides.find), cuts
+        out a picture of each (screenread.crop), reads the words on each that isn't a slide
+        shown again (``read_slide``, slidetext.read), and keeps them all in place of any found
+        before (Library.set_slides). Until then the new pictures are files nothing refers to:
+        a job that is cancelled or fails deletes them and leaves the slides found before as
+        they were. Where the words can't be read (the reader's models won't load), the slides
+        are kept without them, and the job says so.
+
+        A recording that starts meanwhile has the machine, as for the recap: its live text waits
+        while a job runs, so the job stops where it is, keeps nothing of what it did, and is
+        queued again (the queue starts no job while a recording is streaming in)."""
+
+        def stop() -> bool:
+            return cancelled() or self.streams.busy
+
+        try:
+            return self._find_slides(job, progress, stop)
+        except Exception as e:
+            if type(e).__name__ != "Cancelled" or cancelled() or not self.streams.busy:
+                raise
+        self.jobs.submit(job["sessionId"], job["recordingId"], SLIDES, kind=SLIDES)
+        return {"device": "cpu", "info": "Put off while a recording is being made: it is queued again."}
+
+    def _find_slides(self, job: dict, progress, cancelled) -> dict:
+        from PIL import Image
+
+        entry, rec = self._recording(job)
+        entry, path, made = self.picture_of(entry, rec, progress, cancelled, share=0.2)
+        finding, cutting = 0.75, 0.8  # where each step's share of the progress ends; the reading has the rest
+
+        progress(made, "Finding the slides")
+        try:
+            found = (self.finder or slides.find)(path, entry.screen_info(rec["id"]) or {}, cancelled=cancelled,
+                                                 progress=lambda f, phase=None: progress(made + (finding - made) * f, phase))
+        except Exception as e:
+            if type(e).__name__ == "Cancelled":
+                raise
+            log.warning("The slides of %s/%s couldn't be looked for: %s", entry.folder.name, rec["file"], e)
+            raise RuntimeError(_UNREADABLE.format(_first_line(e))) from e
+        found = found if isinstance(found, dict) else {}
+        shown = self._slides_shown(found)
+        folder = entry.folder / SLIDES_DIR
+        number = Path(rec["file"]).stem.rsplit("-", 1)[-1]
+        batch = secrets.token_hex(4)
+        made_files: list[Path] = []
+        try:
+            if shown:
+                folder.mkdir(exist_ok=True)  # (not its parents: a session deleted meanwhile isn't made again)
+            items: list[dict] = []
+            kept: dict[int, dict] = {}  # the finder's numbering -> the slide kept for it
+            for k, slide in enumerate(shown):
+                if cancelled():
+                    raise screen.Cancelled()
+                progress(finding + (cutting - finding) * k / len(shown), "Finding the slides")
+                try:
+                    picture = screenread.crop(path, slide["shot"], slide["box"], quality=88)
+                except Exception as e:  # noqa: BLE001 - said as the finder's failure is
+                    raise RuntimeError(_UNREADABLE.format(_first_line(e))) from e
+                if picture is None:
+                    continue  # past the end of the copy, or a box too small to be a slide
+                name = f"slide-{number}-{batch}-{k}.jpg"
+                (folder / name).write_bytes(picture)
+                made_files.append(folder / name)
+                with Image.open(io.BytesIO(picture)) as image:
+                    width, height = image.size
+                sid, n = str(slide["t"]), 1
+                while any(item["id"] == sid for item in items):
+                    sid, n = f"{slide['t']}-{n}", n + 1
+                # Shown again: the first showing's, where the finder pointed at one that was itself shown again.
+                first = kept.get(slide["again"]) if slide["again"] is not None else None
+                kept[slide["n"]] = item = {"id": sid, "t": slide["t"], "end": slide["end"], "shot": slide["shot"], "box": slide["box"],
+                                           "file": name, "width": width, "height": height,
+                                           "again": (first["again"] or first["id"]) if first else None, "text": ""}
+                items.append(item)
+            if shown and not items:
+                # Slides were found, and not one of them could be cut out of the copy: it can't be
+                # read where the finder saw them. What was found before stays.
+                raise RuntimeError("The pictures of the slides couldn't be cut out of the kept copy of this recording's picture. "
+                                   "The slides found before, if any, are as they were.")
+            failed = self._read_slides(items, folder, lambda f: progress(cutting + (1 - cutting) * f, "Reading the slides"), cancelled)
+            if cancelled():
+                raise screen.Cancelled()
+            self.library.set_slides(entry.id, rec["id"], {
+                "at": found.get("at") if isinstance(found.get("at"), int) else fmt.now_ms(), "method": str(found.get("method") or ""),
+                "frames": found.get("frames"), "stepMs": found.get("stepMs"), "reader": None if failed or not items else self.reader.name,
+                "textError": failed, "items": items})
+        except BaseException:
+            for made_file in made_files:
+                made_file.unlink(missing_ok=True)
+            raise
+        if not items:
+            return {"device": "cpu", "info": "No slides were found in the picture."}
+        repeats = sum(1 for item in items if item["again"] is not None)
+        said = f"{len(items)} slides found" + (f", {repeats} of them shown again." if repeats else ".")
+        if failed:
+            return {"device": "cpu", "info": f"{said} Their words couldn't be read: {failed}"}
+        worded = sum(1 for item in items if item["again"] is None and item["text"])
+        return {"device": "cpu", "info": f"{said} Words were read on {worded} of {len(items) - repeats}."}
+
+    @staticmethod
+    def _slides_shown(found: dict) -> list[dict]:
+        """The slides a finder found (slides.find) that are well formed, each with its number in
+        the finder's list (``n``), whole milliseconds, its box or None (the whole picture), and
+        ``again`` the number of an earlier one or None."""
+        def count(value):
+            return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= fmt.MAX_MS else None
+
+        shown = []
+        listed = found.get("slides")
+        for k, slide in enumerate(listed if isinstance(listed, list) else []):
+            if not isinstance(slide, dict) or count(slide.get("t")) is None:
+                continue
+            t = slide["t"]
+            end = count(slide.get("end"))
+            shot = count(slide.get("shot"))
+            box = slide.get("box")
+            box = [int(v) for v in box] if (isinstance(box, (list, tuple)) and len(box) == 4 and all(count(v) is not None for v in box)
+                                            and box[2] > box[0] and box[3] > box[1]) else None
+            again = slide.get("again")
+            shown.append({"n": k, "t": t, "end": max(end if end is not None else t, t), "shot": shot if shot is not None else t, "box": box,
+                          "again": again if count(again) is not None and again < k else None})
+        return shown
+
+    def _read_slides(self, items: list[dict], folder: Path, progress, cancelled) -> str | None:
+        """Reads the words on each slide that isn't one shown again, and gives those shown again
+        the words of the first showing. Stops at the first slide that can't be read: what went
+        wrong (the reader's models wouldn't load, say), or None if nothing did."""
+        from PIL import Image
+
+        read = self.read_slide or slidetext.read
+        # (Looked up when the job runs: a check may put a stand-in in place of either.)
+        firsts = [item for item in items if item["again"] is None]
+        failed = None
+        for n, item in enumerate(firsts):
+            if cancelled():
+                raise screen.Cancelled()
+            progress(n / len(firsts))
+            with Image.open(folder / item["file"]) as image:
+                picture = np.asarray(image.convert("RGB"))
+            try:
+                text = read(picture, self.reader)
+            except Exception as e:  # noqa: BLE001 - the slides are kept without their words
+                log.warning("The words on the slides of %s couldn't be read: %s", folder.parent.name, e)
+                failed = _first_line(e)
+                break
+            lines = [line.strip() for line in str(text or "").splitlines()]
+            item["text"] = "\n".join(line for line in lines if line)[:SLIDE_TEXT_CHARS]
+        by_id = {item["id"]: item for item in firsts}
+        for item in items:
+            if item["again"] is not None:
+                item["text"] = by_id[item["again"]]["text"]
+        return failed
 
     # -- the recap (recap.py) ----------------------------------------------------------------
 

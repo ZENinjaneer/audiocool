@@ -366,15 +366,39 @@ def _duration(ms: float) -> str:
 def claims(sidecar: dict) -> dict[str, list[dict]]:
     """Every machine claim, by voice (as the sidecar keys them: "1000"), most trusted source
     first. Each says which recording its evidence is from."""
+    names = section(sidecar)
     out: dict[str, list[dict]] = {}
-    for rec_id, sources in section(sidecar)["evidence"].items():
+    for rec_id, sources in names["evidence"].items():
         for source in MACHINES:
             if source in sources:
                 for voice, found in CLAIMS[source](sources[source]).items():
                     out.setdefault(voice, []).extend({**claim, "recording": rec_id} for claim in found)
+    # A name the screen showed cut short is the whole name it fits, where the session knows
+    # exactly one such (from another source, or given by a person).
+    whole = {_key(name): name for name in [c["name"] for found in out.values() for c in found] + [g["name"] for g in names["given"].values()]
+             if CUT not in name}
     for found in out.values():
+        for claim in found:
+            fitting = [name for name in whole.values() if fits(claim["name"], name)]
+            if len(fitting) == 1:
+                claim.update(name=fitting[0], shown=claim["name"],
+                             why=f"{claim['why']} The screen showed the name cut short, as {claim['name']}; {fitting[0]} is the one name here that fits it.")
         found.sort(key=lambda c: (MACHINES.index(c["source"]), -c["confidence"]))
     return out
+
+
+#: Where a name read from a screen was cut short (screenread.spelled).
+CUT = "…"
+
+
+def fits(cut: str, name: str) -> bool:
+    """Whether a name shown cut short ("Gr… Hopper", "… Turing") can be ``name`` ("Grace
+    Hopper"): word for word, each cut word the start of the other's and a lone ellipsis any one
+    word; letter case doesn't count. A whole name fits nothing but itself (``same_name``)."""
+    if CUT not in cut or CUT in name:
+        return False
+    words = [re.escape(word).replace(re.escape(CUT), r"\S*") if word != CUT else r"\S+" for word in cut.split()]
+    return re.fullmatch(r"\s+".join(words), name.strip(), re.IGNORECASE) is not None
 
 
 # ---------------------------------------------------------------------------------------------

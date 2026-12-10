@@ -31,7 +31,18 @@ recording didn't hear), and goes through the session's page in headless Chrome a
 14. a wide window that the meeting doesn't fit in: the page doesn't scroll, the conversation
     scrolls in its card, a link to a moment, following and scrolling by hand, Page Down;
 15. Settings, letting agents in (MCP): the token, hidden until asked for, the command for Claude
-    Code, the token at work, and taken back.
+    Code, the token at work, and taken back;
+16. slides, in a talk drawn here (DECK: invented words on plain shapes) and found by a stand-in for
+    the finder (tests/slide_standins.py): their marks on the seek bar, the slide of the moment
+    pointed at, a click on a mark and between marks, the current slide over the panel's tabs as
+    the audio plays and where nothing is shared, the one before and after, the slide enlarged and
+    its keys (the page's own kept from it, a field typed in, the page drawn again or left under
+    it), its words, folding it away (and finding it folded after a reload; nothing fetched while
+    folded; folded at first on a narrow window), the keyboard, dark and narrow windows, a hit of
+    the search on a slide, recordings without slides, finding the slides of a recording from the
+    page, and a session of two recordings (the box's shape, a recording's own job);
+17. each speaker's picture, cut from their own tile: who has one and who hasn't, one address,
+    the names lining up, a picture that can't be had, and a deleted video.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -40,6 +51,7 @@ beyond the app's own environment. The browser is driven as in record_check.py.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import shutil
 import sys
@@ -72,6 +84,95 @@ PAST_THE_EDGE = ("(() => { const p = document.querySelector('#tab-panels').getBo
 def tone(seconds: float, freq: float, rate: int = 16_000) -> np.ndarray:
     t = np.arange(int(rate * seconds)) / rate
     return (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+#: A talk with slides, drawn here (invented words, plain shapes): each slide's stretch in seconds
+#: into the recording, its title and its lines. None is a stretch with nothing shared; a slide
+#: shown again is named by the number of the one it repeats.
+DECK_SIZE = (1280, 720)
+DECK = [
+    (0, 8, None),
+    (8, 40, ("Planting the herb garden", ["Basil, thyme and rosemary", "Raised beds by the fence", "Water at dawn"])),
+    (40, 70, ("Soil and compost", ["Two parts loam to one of compost", "Turn the heap every fortnight"])),
+    (70, 85, ("The watering rota", ["Monday: Ada", "Wednesday: Grace", "Friday: whoever is nearest"])),
+    (85, 100, None),
+    (100, 120, ("Budget for seedlings", ["Trays and labels", "A second hose"])),
+    (120, 135, 1),
+    (135, 150, ("Questions", [])),
+]
+DECK_COLOURS = [(28, 58, 112), (24, 96, 80), (112, 48, 40), (70, 40, 110), (40, 40, 48)]
+
+
+def deck_frame(slide: tuple[str, list[str]] | None, number: int = 0) -> np.ndarray:
+    """A frame of a screen recording of a talk: a slide filling the picture (a title, a coloured
+    band, its lines and a block), or, where nothing is shared, a camera's view of an empty room."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    width, height = DECK_SIZE
+    if slide is None:
+        image = Image.new("RGB", DECK_SIZE, (52, 54, 60))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((width // 2 - 90, height // 2 - 140, width // 2 + 90, height // 2 + 40), fill=(92, 96, 106))
+        draw.rectangle((width // 2 - 170, height // 2 + 60, width // 2 + 170, height // 2 + 260), fill=(92, 96, 106))
+        return np.array(image)
+    title, lines = slide
+    colour = DECK_COLOURS[number % len(DECK_COLOURS)]
+    image = Image.new("RGB", DECK_SIZE, (246, 244, 238))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, width, 150), fill=colour)
+    draw.text((70, 48), title, fill=(255, 255, 255), font=ImageFont.load_default(size=56))
+    body = ImageFont.load_default(size=36)
+    for i, line in enumerate(lines):
+        draw.ellipse((78, 222 + 72 * i, 96, 240 + 72 * i), fill=colour)
+        draw.text((120, 210 + 72 * i), line, fill=(40, 40, 44), font=body)
+    draw.rounded_rectangle((width - 380, 220, width - 80, 560), radius=24, fill=tuple(min(255, c + 110) for c in colour))
+    draw.text((70, height - 60), f"{number + 1}", fill=(120, 120, 120), font=ImageFont.load_default(size=24))
+    return np.array(image)
+
+
+def deck_numbers() -> list[int | None]:
+    """The number of the slide each stretch of DECK shows (the first showing of each counts), or None."""
+    numbers: list[int | None] = []
+    for _, _, slide in DECK:
+        numbers.append(None if slide is None else numbers[slide] if isinstance(slide, int) else sum(1 for _, _, x in DECK[:len(numbers)] if isinstance(x, tuple)))
+    return numbers
+
+
+def deck_video(path: Path, fps: int = 2, pitch: int = 300) -> Path:
+    """The talk as a screen recording, a tone for each stretch (from ``pitch`` up: another
+    pitch makes another file of the same talk, which an import doesn't take for the first)."""
+    from standins import write_meeting
+
+    frames, sound = [], []
+    for (start, end, slide), number in zip(DECK, deck_numbers()):
+        shown = DECK[slide][2] if isinstance(slide, int) else slide
+        frames += [deck_frame(shown, number or 0)] * ((end - start) * fps)
+        sound.append(tone(end - start, pitch + 40 * len(sound)))
+    return write_meeting(path, frames, fps, np.concatenate(sound))
+
+
+def deck_found() -> list[dict]:
+    """What the finder of slides would find in the talk (slides.find's shape): each slide's stretch,
+    the moment of its picture, the whole picture as its box, and the first showing of one shown again."""
+    found, first = [], {}
+    for k, (start, end, slide) in enumerate(DECK):
+        if slide is None:
+            continue
+        first[k] = len(found)
+        found.append({"t": start * 1000, "end": end * 1000, "shot": start * 1000 + 2000, "box": None, "again": first[slide] if isinstance(slide, int) else None})
+    return found
+
+
+def deck_words(picture: np.ndarray, reader=None) -> str:
+    """The words "read" on a slide of the talk: its title and lines, told by the colour of its band
+    (the last slide's are none, as for a slide whose words couldn't be read)."""
+    band = picture[20, 20].astype(int)
+    number = min(range(len(DECK_COLOURS)), key=lambda n: int(np.abs(np.array(DECK_COLOURS[n]) - band).sum()))
+    slides_shown = [slide for _, _, slide in DECK if isinstance(slide, tuple)]
+    if number >= len(slides_shown) - 1:
+        return ""
+    title, lines = slides_shown[number]
+    return "\n".join([title, *lines])
 
 
 def key(tab: Tab, name: str, code: str, virtual: int, text: str = "") -> None:
@@ -111,13 +212,16 @@ def main() -> int:
     from fastapi.testclient import TestClient
 
     from audiocool_desktop import audio
+    from audiocool_desktop import naming
+    from audiocool_desktop import slides as slides_module
     from audiocool_desktop.app import App
     from audiocool_desktop.config import Config
     from audiocool_desktop.engines import ModelSpec, Registry
     from audiocool_desktop.engines.fake import FakeLive
     from audiocool_desktop.server import create_app
     from audiocool_desktop.summaries import Summaries
-    from standins import FakeEmbedder, FakeReader, TalkersEngine, WordsEngine, meeting_frame, write_meeting
+    from slide_standins import StandInFinder
+    from standins import FILLS, FakeEmbedder, FakeReader, TalkersEngine, WordsEngine, meeting_frame, write_meeting
     from test_recap import DETAIL, OUTLINE, action, meeting
     from test_summaries import fake_launcher, make_ready
 
@@ -148,7 +252,23 @@ def main() -> int:
     # real download goes): not there until part 11 puts a stand-in for them, and run by a stand-in
     # for its server that first writes far too slowly.
     summaries = Summaries(work / "summaries", launcher=fake_launcher(work, "slow"))
-    app = App(config, Registry(specs, cuda=False), live=FakeLive(), reader=FakeReader(PEOPLE), embedder=FakeEmbedder(), summaries=summaries)
+
+    class Finder(StandInFinder):
+        """The stand-in that finds the slides: the drawn talk's in a picture of its size, none in
+        any other; it waits while a check holds it (``gate``), and stops when it is cancelled."""
+
+        gate = None
+
+        def __call__(self, path, info, progress=lambda f, phase=None: None, cancelled=lambda: False):
+            while self.gate is not None and not self.gate.wait(0.05):
+                if cancelled():
+                    raise slides_module.Cancelled()
+            self.found = deck_found() if info.get("width") == DECK_SIZE[0] else []
+            return super().__call__(path, info, progress, cancelled)
+
+    finder = Finder()
+    app = App(config, Registry(specs, cuda=False), live=FakeLive(), reader=FakeReader(PEOPLE), embedder=FakeEmbedder(), summaries=summaries,
+              finder=finder, read_slide=deck_words)
     server = uvicorn.Server(uvicorn.Config(create_app(app, port=port), host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -193,6 +313,57 @@ def main() -> int:
     ui("POST", "/sessions/c1b2c3d4e5f6/transcribe", json={"model": "panel", "recordingIds": None})
     assert app.jobs.wait_idle(60)
 
+    # A talk with slides (part 16): its slides are found by themselves after the import. A second
+    # copy of it whose slides haven't been looked for (that job was stopped), and a session of two
+    # recordings, the second with slides.
+    talk = deck_video(work / "Garden talk.mp4")
+    talk_id = ui("POST", "/import/path", json={"path": str(talk)})["id"]
+    assert app.jobs.wait_idle(180), "the talk's jobs didn't finish"
+    talk_rec = app.library.get(talk_id).session["recordings"][0]["id"]
+    assert len((app.library.get(talk_id).slides(talk_rec) or {"items": []})["items"]) == len(deck_found()), "the talk's slides weren't found"
+    finder.gate = threading.Event()
+    try:
+        retake = deck_video(work / "Garden talk, second take.mp4", pitch=320)
+        untried = ui("POST", "/import/path", json={"path": str(retake)})["id"]
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not any(j["kind"] == "slides" and j["status"] == "running" for j in ui("GET", f"/sessions/{untried}")["jobs"]):
+            time.sleep(0.1)
+        for j in ui("GET", f"/sessions/{untried}")["jobs"]:
+            if j["kind"] == "slides" and j["status"] in ("queued", "running"):
+                ui("DELETE", f"/jobs/{j['id']}")
+    finally:
+        finder.gate.set()
+    assert app.jobs.wait_idle(60)
+    finder.gate = None
+    assert app.library.get(untried).slides(app.library.get(untried).session["recordings"][0]["id"]) is None, "the second take's slides were looked for"
+    two = "f1b2c3d4e5f6"
+    pieces = {}
+    for n, seconds in ((1, 20), (2, 30)):
+        audio.encode_aac(tone(seconds, 330 * n, 44_100), work / f"two-{n}.m4a")
+        pieces[f"recording-{n}.m4a"] = (work / f"two-{n}.m4a").read_bytes()
+    auth = {"Authorization": f"Bearer {config.token}"}
+    assert client.put(f"/api/v1/sessions/{two}", headers=auth, json={"session": {
+        "version": 1, "id": two, "title": "Two parts", "createdAt": 1790000000000, "updatedAt": 1790000000000, "notes": [],
+        "recordings": [{"id": f"r{n}", "file": f"recording-{n}.m4a", "createdAt": 1790000000000 + n * 60_000, "durationMs": s * 1000} for n, s in ((1, 20), (2, 30))]},
+        "files": {name: len(data) for name, data in pieces.items()}}).status_code == 200
+    for name, data in pieces.items():
+        assert client.put(f"/api/v1/sessions/{two}/files/{name}", headers=auth, content=data).status_code == 204
+    # (Its second recording's slides as a job would keep them: their pictures in the session's
+    # slides folder, their record in the sidecar. The first is squarer than the rest, which are up
+    # longer, as a recording's first shared picture can be; the second has more words than its box holds.)
+    from PIL import Image
+
+    entry = app.library.get(two)
+    (entry.folder / "slides").mkdir(exist_ok=True)
+    second = []
+    for k, (start, end, slide) in enumerate(DECK[1:4]):
+        name, size = f"slide-2-0a1b2c3d-{k}.jpg", (480, 360) if k == 0 else (640, 360)
+        Image.fromarray(deck_frame(slide, k)).resize(size).save(entry.folder / "slides" / name, quality=88)
+        words = "\n".join([slide[0], *[f"Row {n} of the planting plan" for n in range(1, 41)]]) if k == 1 else slide[0]
+        second.append({"id": str(k * 10_000), "t": k * 10_000, "end": (k + 1) * 10_000, "shot": k * 10_000 + 1000, "box": None, "file": name,
+                       "width": size[0], "height": size[1], "again": None, "text": words})
+    app.library.set_slides(two, "r2", {"at": int(time.time() * 1000), "method": "drawn", "frames": 60, "stepMs": 500, "items": second})
+
     wav = work / "microphone.wav"
     make_wav(wav, 5)
     chrome = Chrome(wav, work / "chrome", binary)
@@ -204,6 +375,15 @@ def main() -> int:
         print(f"  {'ok  ' if ok else 'FAIL'} {what}")
         if not ok:
             failures.append(what)
+
+    def eventually(expression: str, timeout: float = 5.0) -> bool:
+        """Whether a script's condition comes true within ``timeout`` seconds: for a check that
+        waits (where ``tab.wait`` is a step, and fails the run)."""
+        try:
+            tab.wait(expression, timeout=timeout)
+            return True
+        except TimeoutError:
+            return False
 
     def shot(name: str) -> None:
         if shots:
@@ -646,7 +826,8 @@ def main() -> int:
                   "it is open on its steps, the one at work last and marked as running")
             sync = ui("GET", f"/sessions/{sid}")["jobs"]
             ran = sorted(sync, key=lambda j: (j["startedAt"] or float("inf"), j["createdAt"]))
-            names = {"transcribe": "Transcribing", "screen": "Reading the screen", "voices": "Matching voices", "speakers": "Telling voices apart", "recap": "Writing the summary"}
+            names = {"transcribe": "Transcribing", "screen": "Reading the screen", "voices": "Matching voices", "speakers": "Telling voices apart", "recap": "Writing the summary",
+                     "slides": "Finding the slides"}
             # (A step done several times in a row is named once, with how many times.)
             runs = []
             for j in ran:
@@ -774,6 +955,519 @@ def main() -> int:
         check(ui("GET", "/agents")["token"] is None and client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404,
               "and letting no agent in takes the token back")
         shot("15-agents")
+
+        print("16. Slides: on the seek bar, over the panel's tabs, enlarged, their words, found from the page")
+        talk_detail = ui("GET", f"/sessions/{talk_id}")
+        items = talk_detail["slides"][talk_rec]["items"]
+        found = deck_found()
+        check([(x["t"], x["end"]) for x in items] == [(f["t"], f["end"]) for f in found] and items[4]["again"] == items[0]["id"] and items[0]["text"].startswith("Planting"),
+              f"the server has the talk's slides as the stand-in found them ({len(items)}), the one shown again pointing at the first")
+        audio_el = "document.getElementById('audio')"
+        playing = f"!{audio_el}.paused"
+
+        def at_moment(ms: int) -> str:
+            return (f"(() => {{ const r = document.querySelector('#seek').getBoundingClientRect(), d = {audio_el}.duration * 1000;"
+                    f" return {{x: r.x + r.width * {ms} / d, y: r.y + r.height / 2}}; }})()")
+
+        def mark(k: int) -> str:
+            return (f"(() => {{ const m = document.querySelector('#seek .seek-slide[data-slide=\"{k}\"]'), r = document.querySelector('#seek').getBoundingClientRect();"
+                    " if (!m) return null; const b = m.getBoundingClientRect(); return {x: b.x + b.width / 2, y: r.y + r.height / 2}; })()")
+
+        def hover(where: str) -> None:
+            point = tab.wait(where, what=f"a place to point at ({where[:50]})")
+            tab.call("Input.dispatchMouseEvent", type="mouseMoved", x=point["x"], y=point["y"])
+
+        def away() -> None:
+            """The pointer off the seek bar (and off anything else that shows something on hover)."""
+            tab.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)
+
+        def go_to(seconds: float) -> None:
+            """Puts the playback at a moment, paused, as the seek bar's keys would."""
+            # (Done when the seek has been handled: the page's own handler of it comes before this one.)
+            tab.js(f"(() => {{ const a = {audio_el}; window.seekDone = false; a.addEventListener('seeked', () => {{ window.seekDone = true; }}, {{once: true}}); a.pause(); a.currentTime = {seconds}; }})()")
+            tab.wait(f"window.seekDone && Math.abs({now} - {seconds}) < 0.05", what=f"the playback at {seconds} s")
+
+        count = "document.querySelector('#slide-count').textContent"
+        picture = "document.querySelector('#slide-img').getAttribute('src')"
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden]) #slide-img[src]")
+        tab.wait(f"{audio_el}.duration > 0 && document.querySelectorAll('#seek .seek-slide').length > 0", what="the seek bar with the slides' marks")
+        lefts = tab.js("[...document.querySelectorAll('#seek .seek-slide')].map(m => parseFloat(m.style.left))")
+        length = tab.js(f"{audio_el}.duration") * 1000
+        check(len(lefts) == len(items) and all(abs(left - x["t"] / length * 100) < 0.2 for left, x in zip(lefts, items)),
+              f"a mark on the seek bar where each slide comes up ({len(lefts)} marks)")
+        check(tab.js("document.querySelectorAll('#seek .seek-marker, #seek .seek-flag').length") == 0 and tab.js("getComputedStyle(document.querySelector('#seek .seek-slide')).backgroundColor")
+              != tab.js("getComputedStyle(document.querySelector('#seek .seek-fill')).backgroundColor"), "drawn otherwise than the notes' markers and the review's flags (a line across the track)")
+        side_top = tab.js("document.querySelector('#slide-now').getBoundingClientRect().top - document.querySelector('#side').getBoundingClientRect().top")
+        check(side_top < 4 and tab.js("document.querySelector('#slide-now').compareDocumentPosition(document.querySelector('#side-tabs')) & Node.DOCUMENT_POSITION_FOLLOWING") > 0,
+              "the current slide is at the top of the panel, over its tabs")
+        # (The colours of the panel, the slide's box and the marks on the bar, to tell the dark theme by.)
+        themed = ("['#side', '#slide-pic', '#seek .seek-slide', '#slide-count'].map(s => { const c = getComputedStyle(document.querySelector(s));"
+                  " return [c.backgroundColor, c.borderTopColor, c.color].join(' '); })")
+        light = tab.js(themed)
+
+        # Pointing at the bar: the slide up at that moment, whichever it is, without aiming at a mark.
+        go_to(50)
+        hover(at_moment(55_000))
+        tab.wait("!document.querySelector('#seek .seek-hover').hidden && !document.querySelector('#seek .seek-pic').hidden", what="the slide over the time")
+        tip = tab.text("#seek .seek-hover")
+        check(tab.js("document.querySelector('#seek .seek-pic').getAttribute('src')") == items[1]["thumb"] and tip.startswith("00:5") and "Slide 2" in tip,
+              f"pointing at the bar shows the small picture of the slide up then, with the time ({tip!r})")
+        tab.wait("document.querySelector('#seek .seek-pic').complete && document.querySelector('#seek .seek-pic').naturalWidth > 0", what="the small picture to load")
+        inside = tab.js("(() => { const r = document.querySelector('#seek .seek-hover').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0; })()")
+        check(inside and tab.js("document.querySelector('#seek .seek-pic').naturalWidth") <= 400, "a small one (the thumb), inside the window")
+        thumbs = "performance.getEntriesByType('resource').filter(e => e.name.includes('/slides/') && e.name.includes('?w=')).sort((a, b) => a.startTime - b.startTime)"
+        tab.wait(f"{thumbs}.length >= {len(items)}", what="the other slides' small pictures")
+        fetched = tab.js(f"{thumbs}.map(e => [new URL(e.name).pathname + new URL(e.name).search, e.startTime, e.responseEnd])")
+        # (Pointed at slide 2: it alone, then four at once, the nearest, which start together; the last when one of them is done.)
+        names, first = list(dict.fromkeys(f[0] for f in fetched)), fetched[0]
+        rest = [f for f in fetched if f[0] != first[0]]
+        batch = [f for f in rest if f[0] != items[5]["thumb"]]
+        last = next((f for f in rest if f[0] == items[5]["thumb"]), None)
+        check(first[0] == items[1]["thumb"] and set(names) == {x["thumb"] for x in items} and all(f[1] >= first[2] - 1 for f in rest)
+              and last is not None and last[1] >= min(f[2] for f in batch) - 1,
+              "the small pictures are fetched once the bar is pointed at: the one pointed at first and alone, then the others, a few at a time")
+        shot("16-hover")
+        hover(at_moment(92_000))
+        tab.wait("document.querySelector('#seek .seek-pic').hidden", what="no picture where nothing is shared")
+        check(tab.text("#seek .seek-hover").startswith("01:3"), "where nothing was shared it shows the time alone")
+        hover(at_moment(items[2]["t"] + 300))
+        tab.wait("!!document.querySelector('#seek .seek-slide.near')", what="the mark pointed at to stand out")
+        check(tab.js("document.querySelector('#seek .seek-slide.near').dataset.slide") == "2" and tab.text("#seek .seek-hover").startswith("01:10"),
+              "on a slide's mark, the mark stands out and the time is the slide's start")
+
+        # A click on a mark plays from its slide; a click elsewhere seeks to where it is.
+        click_at(tab, mark(3))
+        tab.wait(f"{playing} && {now} >= {items[3]['t'] / 1000 - 0.05}", what="the audio to play from the slide's start")
+        check(abs(tab.js(now) - items[3]["t"] / 1000) < 2, f"a click on a slide's mark plays from that slide's start ({tab.js(now):.1f} s)")
+        tab.js(f"{audio_el}.pause()")
+        click_at(tab, at_moment(58_000))
+        tab.wait(f"Math.abs({now} - 58) < 1", what="the click between the marks to seek")
+        check(abs(tab.js(now) - 58) < 0.8, f"a click between the marks seeks to that moment, as before ({tab.js(now):.1f} s)")
+        tab.js(f"{audio_el}.pause()")
+        away()
+
+        # Playing: the picture changes as a slide comes up, and nothing else on the page is drawn again or moves.
+        go_to(items[1]["t"] / 1000 + 5)
+        check(tab.js(count) == "Slide 2 of 6" and tab.js(picture) == items[1]["url"], f"the slide on screen at the playback is the one shown ({tab.js(count)})")
+        tab.js("document.querySelector('#seek').dataset.kept = 'yes'; document.querySelector('#slide-img').dataset.kept = 'yes'")
+        place = "(() => { const p = document.querySelector('#slide-pic').getBoundingClientRect(), t = document.querySelector('#side-tabs').getBoundingClientRect(); return [p.top, p.height, t.top].map(Math.round); })()"
+        before = tab.js(place)
+        go_to(items[2]["t"] / 1000 - 1.2)
+        tab.js(f"{audio_el}.play()")
+        tab.wait(f"document.querySelector('#slide-count').textContent === 'Slide 3 of 6' && {picture} === {items[2]['url']!r}", timeout=6, what="the next slide as the audio plays on")
+        check(tab.js(now) >= items[2]["t"] / 1000 - 0.1 and tab.js(playing), f"as the audio plays, the picture changes when the next slide comes up ({tab.js(now):.1f} s)")
+        check(tab.js("document.querySelector('#seek').dataset.kept === 'yes' && document.querySelector('#slide-img').dataset.kept === 'yes'") and tab.js(place) == before,
+              "with the player and the picture's box left as they were: only the picture is swapped")
+        tab.js(f"{audio_el}.pause()")
+        go_to(92)
+        check(tab.js("document.querySelector('#slide-pic').classList.contains('off')") and tab.text("#slide-off") == "Nothing shared now" and tab.js(count) == "Slide 3 of 6"
+              and tab.js(picture) == items[2]["url"] and tab.js(place) == before,
+              "where nothing is shared, the last slide stays in its place, faded, saying so")
+        go_to(2)
+        check(tab.text("#slide-off") == "First slide at 00:08" and tab.js(count) == "6 slides" and tab.js(picture) == items[0]["url"] and tab.js("document.querySelector('#slide-prev').disabled"),
+              f"before the first slide, the first, faded, with when it comes up ({tab.text('#slide-off')!r})")
+
+        # The one before and after: the audio goes to its start.
+        go_to(50)
+        tab.click("#slide-next")
+        tab.wait(f"Math.abs({now} - {items[2]['t'] / 1000}) < 0.05", what="the slide after")
+        check(tab.js(count) == "Slide 3 of 6", "the arrow after the count seeks to the next slide's start")
+        tab.click("#slide-prev")
+        tab.wait(f"Math.abs({now} - {items[1]['t'] / 1000}) < 0.05", what="the slide before")
+        check(tab.js(count) == "Slide 2 of 6", "and the one before it to the slide before")
+        go_to(92)
+        tab.click("#slide-prev")
+        tab.wait(f"Math.abs({now} - {items[2]['t'] / 1000}) < 0.05", what="the faded slide's start")
+        check(tab.js(count) == "Slide 3 of 6" and tab.js("!document.querySelector('#slide-pic').classList.contains('off')"), "where nothing is shared, the one before is the faded one")
+        go_to(50)
+        away()
+        tab.wait("document.querySelector('#slide-img').complete", what="the picture")
+        shot("16-wide")
+
+        # Enlarged: the arrow keys go through the slides, Escape closes it, and the slide can be played from.
+        tab.click("#slide-pic")
+        tab.wait("!!document.querySelector('.slide-view img')", what="the slide enlarged")
+        view_says = "document.querySelector('.slide-view strong').textContent"
+        big = tab.js("(() => { const r = document.querySelector('.slide-view img').getBoundingClientRect(); return [r.width, r.height]; })()")
+        check(tab.js("document.querySelector('.slide-view img').getAttribute('src')") == items[1]["url"] and tab.js(view_says) == "Slide 2 of 6" and big[0] > 1000 and big[0] / big[1] > 1.7,
+              f"a click on the picture enlarges it over the page ({big[0]:.0f} x {big[1]:.0f})")
+        check(tab.js("document.querySelector('.slide-view').getAttribute('role')") == "dialog" and "Soil and compost" in tab.js("document.querySelector('.slide-view img').alt"),
+              f"as a dialog, the picture described by its words ({tab.js('document.querySelector(\".slide-view img\").alt')!r})")
+        at = tab.js(now)
+        key(tab, "ArrowRight", "ArrowRight", 39)
+        tab.wait(f"{view_says} === 'Slide 3 of 6'", what="the next slide enlarged")
+        key(tab, "ArrowRight", "ArrowRight", 39)
+        tab.wait(f"{view_says} === 'Slide 4 of 6'", what="the one after")
+        key(tab, "ArrowLeft", "ArrowLeft", 37)
+        tab.wait(f"{view_says} === 'Slide 3 of 6'", what="back one")
+        check(abs(tab.js(now) - at) < 0.01 and tab.js(f"{audio_el}.paused"), "the arrow keys go through the slides there, and leave the audio where it was")
+        away()
+        tab.wait("document.querySelector('.slide-view img').complete", what="the enlarged picture")
+        shot("16-enlarged")
+        tab.click(".slide-view [data-words]")
+        tab.wait("!!document.querySelector('.slide-view .slide-view-words')", what="the words in the enlarged slide")
+        check(tab.text(".slide-view .slide-view-words") == " ".join(items[2]["text"].split()) and "Ada" in tab.text(".slide-view .slide-view-words"), "its words can be shown under it")
+        fits = tab.js("(() => { const c = document.querySelector('.slide-view-card').getBoundingClientRect(); return c.top >= 0 && c.bottom <= innerHeight; })()")
+        check(fits, "with the picture made smaller to make room for them, all in the window")
+        shot("16-enlarged-words")
+        key(tab, "Escape", "Escape", 27)
+        tab.wait("!document.querySelector('.slide-view')", what="Escape to close it")
+        check(tab.js("document.activeElement === document.querySelector('#slide-pic')"), "Escape closes it, and the keyboard is back on the picture")
+        key(tab, "Enter", "Enter", 13, "\r")
+        tab.wait("!!document.querySelector('.slide-view')", what="Enter on the picture to enlarge it")
+        tab.click(".slide-view [data-go='1']")
+        tab.wait(f"{view_says} === 'Slide 3 of 6'", what="the arrow button")
+        tab.click(".slide-view [data-play]")
+        tab.wait(f"!document.querySelector('.slide-view') && {playing} && {now} >= {items[2]['t'] / 1000 - 0.05}", what="the audio to play from the enlarged slide")
+        check(abs(tab.js(now) - items[2]["t"] / 1000) < 2 and tab.js(count) == "Slide 3 of 6", f"Play from this slide closes it and plays from that slide's start ({tab.js(now):.1f} s)")
+        tab.js(f"{audio_el}.pause()")
+        tab.click("#slide-pic")
+        tab.wait("!!document.querySelector('.slide-view')", what="the slide enlarged again")
+        tab.call("Input.dispatchMouseEvent", type="mousePressed", x=8, y=8, button="left", clickCount=1)
+        tab.call("Input.dispatchMouseEvent", type="mouseReleased", x=8, y=8, button="left", clickCount=1)
+        tab.wait("!document.querySelector('.slide-view')", what="a click beside the slide to close it")
+        check(tab.js("document.activeElement === document.querySelector('#slide-pic')"), "a click beside it closes it too, the keyboard back on the picture")
+
+        # The keys in the enlarged slide are its own: the page's (the transcript's, the player's,
+        # the search's "/") don't reach the page under it, and a key with Ctrl is left alone.
+        go_to(45)
+        tab.js("window.keysSeen = []; window.addEventListener('keydown', (e) => setTimeout(() => window.keysSeen.push([e.key, e.defaultPrevented])), true)")
+        tab.js("(() => { const f = document.querySelector('#follow'); if (!f.checked) f.click(); })()")
+        tab.js(f"{audio_el}.play()")
+        tab.wait(playing, what="the audio to play")
+        tab.click("#slide-pic")
+        tab.wait(f"{view_says} === 'Slide 2 of 6'", what="the slide enlarged while the audio plays")
+        for name, code, virtual in (("PageDown", "PageDown", 34), ("ArrowDown", "ArrowDown", 40), ("End", "End", 35)):
+            key(tab, name, code, virtual)
+        tab.wait("window.keysSeen.length >= 3", what="the keys to be handled")
+        check(tab.js("document.querySelector('#follow').checked") and tab.js(playing) and tab.js("!!document.querySelector('.slide-view')")
+              and tab.js("window.keysSeen.every(([k, prevented]) => !prevented)"),
+              f"Page Down, the arrow down and End in it leave the transcript following the playback, and do what the browser does with them ({tab.js('window.keysSeen')})")
+        for kind in ("keyDown", "keyUp"):
+            tab.call("Input.dispatchKeyEvent", type=kind, key="ArrowLeft", code="ArrowLeft", windowsVirtualKeyCode=37, modifiers=2)
+        tab.wait("window.keysSeen.length >= 4", what="Ctrl and the arrow")
+        check(tab.js(view_says) == "Slide 2 of 6" and tab.js("window.keysSeen[3]") == ["ArrowLeft", False], "Ctrl and an arrow are left to the browser: the slide stays")
+        tab.js(f"{audio_el}.pause()")
+        key(tab, "/", "Slash", 191, "/")
+        tab.wait("window.keysSeen.length >= 5", what="the slash")
+        check(tab.js("document.activeElement !== document.querySelector('#search-input') && !!document.querySelector('.slide-view')"), "“/” doesn't take the keyboard to the search box from behind it")
+        # Typing in a field (the search box, gone to by hand) is typing: its arrows don't go through the slides.
+        tab.js("document.querySelector('#search-input').focus()")
+        key(tab, "ArrowLeft", "ArrowLeft", 37)
+        tab.wait("window.keysSeen.length >= 6", what="the arrow in the search box")
+        check(tab.js(view_says) == "Slide 2 of 6", "an arrow typed in a field doesn't change the slide")
+        tab.type("rosem")
+        tab.wait("location.hash.startsWith('#/search')", what="the search page")
+        tab.wait("!!document.querySelector('.hit')", what="its hits")
+        check(tab.js("!document.querySelector('.slide-view') && document.activeElement === document.querySelector('#search-input')"),
+              "leaving the page closes it, and the keyboard stays where it went (in the search box)")
+
+        # Drawn again under it (the session renamed): the slide is found again, the keyboard comes back to the new picture.
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden]) #slide-img[src]")
+        go_to(50)
+        tab.click("#slide-pic")
+        tab.wait(f"{view_says} === 'Slide 2 of 6'", what="the slide enlarged")
+        tab.js("document.querySelector('#slide-now').dataset.old = '1'")
+        ui("PATCH", f"/sessions/{talk_id}", json={"title": "Garden talk, renamed"})
+        tab.wait("!document.querySelector('#slide-now').dataset.old", timeout=15, what="the page to be drawn again under the enlarged slide")
+        key(tab, "ArrowRight", "ArrowRight", 39)
+        tab.wait(f"{view_says} === 'Slide 3 of 6'", what="the next slide after the redraw")
+        said = tab.js("(document.querySelector('.slide-view [aria-live=\"polite\"]') || {textContent: ''}).textContent")
+        check(said.startswith("Slide 3 of 6: The watering rota"), f"each step is said to a screen reader ({said[:40]!r})")
+        key(tab, "Escape", "Escape", 27)
+        tab.wait("!document.querySelector('.slide-view')", what="Escape")
+        check(tab.js("document.activeElement === document.querySelector('#slide-pic') && document.activeElement.isConnected"),
+              "after the page was drawn again under it, Escape puts the keyboard on the picture as it is drawn now")
+        ui("PATCH", f"/sessions/{talk_id}", json={"title": "Garden talk"})
+        tab.wait("document.querySelector('#title').textContent === 'Garden talk'", what="the title back")
+
+        # The words on the slide, one click off the picture, in a box that keeps its size.
+        go_to(50)
+        check(tab.js("document.querySelector('#slide-words').hidden") and tab.text("#slide-words-btn") == "Text", "the words on the slide are out of the way, behind “Text”")
+        tab.click("#slide-words-btn")
+        tab.wait("!document.querySelector('#slide-words').hidden", what="the slide's words")
+        words_box = "Math.round(document.querySelector('#slide-words').getBoundingClientRect().height)"
+        tall = tab.js(words_box)
+        check(tab.js("document.querySelector('#slide-words').textContent") == items[1]["text"] and tab.js("document.querySelector('#slide-words-btn').getAttribute('aria-expanded')") == "true",
+              "“Text” shows the words read on it")
+        go_to(items[5]["t"] / 1000 + 2)
+        check(tab.text("#slide-words") == "No words were read on this slide." and tab.js(words_box) == tall, "a slide without words says so, in a box of the same size")
+        tab.click("#slide-words-btn")
+        check(tab.js("document.querySelector('#slide-words').hidden"), "and a second click puts them away")
+
+        # Folded away, it stays folded: after a reload too.
+        tab.click("#slide-fold")
+        tab.wait("document.querySelector('#slide-pic').hidden", what="the picture folded away")
+        folded_height = tab.js("document.querySelector('#slide-now').getBoundingClientRect().height")
+        check(folded_height < 50 and tab.js(count).startswith("Slide") and tab.js("localStorage.getItem('ac-slide-folded')") == "1",
+              f"the picture folds away, to a line with the count ({folded_height:.0f} px)")
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden])")
+        check(tab.js("document.querySelector('#slide-pic').hidden && document.querySelector('#slide-now').classList.contains('folded')"), "and stays folded when the page is opened again")
+        tab.click("#slide-fold")
+        tab.wait("!document.querySelector('#slide-pic').hidden", what="the picture back")
+        check(tab.js("localStorage.getItem('ac-slide-folded')") == "0", "until it is shown again")
+
+        # The words go with the picture: folded away, "Text" says they are put away too, and a click on it shows both.
+        go_to(50)
+        tab.click("#slide-words-btn")
+        tab.wait("!document.querySelector('#slide-words').hidden", what="the words")
+        tab.click("#slide-fold")
+        tab.wait("document.querySelector('#slide-pic').hidden", what="the picture folded away")
+        check(tab.js("document.querySelector('#slide-words-btn').getAttribute('aria-expanded')") == "false" and tab.js("document.querySelector('#slide-words').hidden"),
+              "folded with its words open, “Text” says they are put away")
+        tab.click("#slide-words-btn")
+        tab.wait("!document.querySelector('#slide-pic').hidden", what="“Text” to show the picture")
+        check(tab.js("!document.querySelector('#slide-words').hidden && document.querySelector('#slide-words-btn').getAttribute('aria-expanded') === 'true'"),
+              "and a click on it then shows the picture and its words")
+        tab.click("#slide-words-btn")
+        # Folded away, the slides' pictures aren't fetched as the audio goes from one to the next; shown again, the one up is.
+        tab.click("#slide-fold")
+        tab.wait("document.querySelector('#slide-pic').hidden", what="the picture folded away")
+        whole = "performance.getEntriesByType('resource').filter(e => e.name.includes('/slides/') && !e.name.includes('?w=')).length"
+        fetched_before = tab.js(whole)
+        for seconds in (10, 45, 75, 105, 125, 140):
+            go_to(seconds)
+        check(tab.js(whole) == fetched_before and tab.js(count) == "Slide 6 of 6", f"folded, six slides go by without a picture fetched ({tab.js(whole) - fetched_before})")
+        tab.click("#slide-fold")
+        check(tab.js(f"!document.querySelector('#slide-pic').hidden && {picture} === {items[5]['url']!r}"), "shown again, the picture is that of the slide up")
+
+        # The keyboard: the panel's slide controls have their names, and the Tab key reaches them.
+        go_to(50)
+        names = tab.js("['#slide-prev', '#slide-next', '#slide-fold'].map(s => document.querySelector(s).getAttribute('aria-label'))")
+        pic_name = tab.js("[document.querySelector('#slide-pic').getAttribute('aria-label'), document.querySelector('#slide-img').alt, document.querySelector('#slide-pic').title]")
+        check(all(names) and names[0] == "The slide before" and pic_name[0] is None and pic_name[1].startswith("Slide 2 of 6: Soil and compost. Two parts") and pic_name[2] == "Enlarge the slide",
+              f"each control of it is named for the keyboard and a screen reader, the picture by its words ({names}, {pic_name[1][:50]!r})")
+        order = []
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden])")  # (the Tab key goes on from the last control clicked, otherwise)
+        go_to(50)  # (where there is a slide before: at the start "the slide before" is disabled, and passed over)
+        for _ in range(40):
+            key(tab, "Tab", "Tab", 9)
+            order.append(tab.js("(() => { const e = document.activeElement; return e.id || (e.closest('#transcript') ? 'transcript' : ''); })()"))
+        reached = all(x in order for x in ("play", "slide-prev", "slide-next", "slide-pic"))
+        check(reached and order.index("play") < order.index("slide-prev") < order.index("slide-next") < order.index("slide-pic") and ("transcript" not in order or order.index("slide-pic") < order.index("transcript")),
+              "the Tab key reaches them after the player and before the transcript's lines")
+
+        # Dark, and a narrow window, where the slide is over the transcript and over the panel's tabs alike.
+        tab.js("localStorage.setItem('ac-theme', 'dark')")
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden]) #slide-img[src]")
+        go_to(50)
+        tab.wait("document.querySelector('#slide-img').complete", what="the picture")
+        away()
+        shot("16-dark")
+        dark = tab.js(themed)
+        check(all(a != b for a, b in zip(dark, light)), f"the dark theme: the panel, the slide's box and its marks in the dark colours ({dark})")
+        tab.js("localStorage.setItem('ac-theme', 'light')")
+        # Until somebody chooses, folded on a narrow window (where it would leave little of the
+        # transcript in view) and shown on a wide one; a choice made is kept on both.
+        tab.js("localStorage.removeItem('ac-slide-folded')")
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden])", 390, 844, True)
+        check(tab.js("document.querySelector('#slide-now').classList.contains('folded') && document.querySelector('#slide-pic').hidden && !document.querySelector('#slide-img').getAttribute('src')"),
+              "where nobody has chosen, the slide starts folded on a narrow window, its picture not fetched")
+        first_line = tab.js("Math.round(document.querySelector('#transcript .line').getBoundingClientRect().top)")
+        check(first_line < 500, f"which leaves the transcript in view ({first_line} px down an 844 px window)")
+        shot("16-narrow-folded")
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden]) #slide-img[src]")
+        check(tab.js("!document.querySelector('#slide-pic').hidden") and tab.js("localStorage.getItem('ac-slide-folded')") is None, "and shown on a wide one")
+        tab.js("localStorage.setItem('ac-slide-folded', '0')")
+        open_page(f"#/session/{talk_id}", "#slide-now:not([hidden]) #slide-img[src]", 390, 844, True)
+        go_to(50)
+        above = tab.js("(() => { const s = document.querySelector('#slide-now').getBoundingClientRect(), t = document.querySelector('#transcript').getBoundingClientRect(); return s.height > 100 && s.bottom <= t.top && s.width > 300; })()")
+        check(above and tab.js("document.documentElement.scrollWidth") == 390 and tab.js("getComputedStyle(document.querySelector('#tab-panels')).display") == "none",
+              "on a narrow window the slide stands over the transcript, as wide as the window lets it")
+        tab.wait("document.querySelector('#slide-img').complete", what="the picture")
+        away()
+        shot("16-narrow")
+        tab.click('#view-tabs .tab[data-side="details"]')
+        check(tab.js("!!document.querySelector('#slide-now').offsetParent && !!document.querySelector('#tab-details').offsetParent && !document.querySelector('#transcript').offsetParent"),
+              "and over the panel's tab where that takes the transcript's place")
+        check("6 slides shared on the screen" in tab.text("#d-slides") and tab.text("#d-slides [data-find-slides]") == "Find the slides again", f"whose Details say what was found ({tab.text('#d-slides')[:60]!r})")
+
+        # Found by the search: "On a slide", opening the session at the slide.
+        open_page("#/search?q=rosemary", ".hit")
+        hits = tab.js("[...document.querySelectorAll('.hit')].map(h => [h.querySelector('.kind').className, h.querySelector('.kind').title, h.getAttribute('href'), h.querySelector('.kind').getAttribute('role'), h.querySelector('.kind').getAttribute('aria-label')])")
+        check(len(hits) == 2 and all(k == "kind slide" and t == "On a slide" and role == "img" and label == t for k, t, _, role, label in hits) and tab.js("!!document.querySelector('.hit .kind.slide svg path')"),
+              f"words on a slide are found, a hit at each showing, “On a slide” with its icon ({[h[1] for h in hits]})")
+        shot("16-search")
+        tab.click(".hit:last-child")
+        tab.wait(f"location.hash.startsWith('#/session/{talk_id}') && {playing} && {now} >= {items[4]['t'] / 1000 - 0.05}", what="the session, playing from the slide")
+        check(abs(tab.js(now) - items[4]["t"] / 1000) < 2 and tab.js(count) == "Slide 5 of 6" and tab.js(picture) == items[4]["url"],
+              f"a click on the hit opens the session playing from that slide, which is the one shown ({tab.js(now):.1f} s, {tab.js(count)})")
+        tab.js(f"{audio_el}.pause()")
+
+        # Recordings without slides show none of this.
+        open_page(f"#/session/{sid}", "#transcript .line")
+        check(tab.js("document.querySelector('#slide-now').hidden && document.querySelectorAll('#seek .seek-slide').length === 0"), "a meeting in which nothing was shared shows no slides")
+        tab.click('#side-tabs .tab[data-side="details"]')
+        check("Nothing shared was found" in tab.text("#d-slides"), f"its Details say that nothing shared was found ({tab.text('#d-slides')[:70]!r})")
+        open_page("#/session/a1b2c3d4e5f6", "#transcript .line")
+        check(tab.js("document.querySelector('#slide-now').hidden && !document.querySelector('#d-slides') && !document.querySelector('[data-find-slides]')"),
+              "one without a picture shows none of it, and offers no finding of slides")
+
+        # A recording whose slides haven't been looked for: they are found from the page, and appear when the job is done.
+        open_page(f"#/session/{untried}", "#transcript .line")
+        check(tab.js("document.querySelector('#slide-now').hidden") and tab.js("document.querySelectorAll('#seek .seek-slide').length") == 0, "a talk whose slides haven't been looked for shows none")
+        tab.click('#side-tabs .tab[data-side="details"]')
+        check("looked for in this recording’s picture yet" in tab.text("#d-slides") and tab.text("#d-slides [data-find-slides]") == "Find the slides", f"its Details say so ({tab.text('#d-slides')[:70]!r})")
+        tab.js("window.stillHere = true")
+        tab.click("#more")
+        check(tab.text(".menu-pop [data-find-slides]").startswith("Find the slides"), "the page's menu offers to find them")
+        finder.gate = threading.Event()
+        try:
+            tab.click(".menu-pop [data-find-slides]")
+            tab.wait("(document.querySelector('#banner .job-banner') || {textContent: ''}).textContent.includes('Finding the slides')", what="the job over the transcript")
+            check(tab.js("document.querySelector('#d-slides [data-find-slides]').disabled") and "being looked for" in tab.text("#d-slides"),
+                  "while they are being found the page says so, over the transcript and in Details, and the button waits")
+            shot("16-finding")
+        finally:
+            finder.gate.set()
+        tab.wait("!document.querySelector('#slide-now').hidden && document.querySelectorAll('#seek .seek-slide').length === 6", timeout=30, what="the slides to appear")
+        check(tab.js("window.stillHere === true") and (tab.js(count).endswith("of 6") or tab.js(count) == "6 slides"), "when the job is done the slides appear, without the page being loaded again")
+        finder.gate = None
+        tab.wait("!document.querySelector('#banner .job-banner')", what="the job's banner to go")
+        check("Find the slides again" in tab.text("#d-slides"), "and Details offer to find them again")
+
+        # Several recordings: slides are a recording's, as its transcript is.
+        open_page(f"#/session/{two}", "#player #seek")
+        check(tab.js("document.querySelector('#slide-now').hidden && document.querySelectorAll('#seek .seek-slide').length === 0"), "the first recording of a session, without slides, shows none")
+        tab.click('.rec-tab[data-rec="1"]')
+        tab.wait("!document.querySelector('#slide-now').hidden && document.querySelectorAll('#seek .seek-slide').length === 3", what="the second recording's slides")
+        check(tab.js(count) == "Slide 1 of 3" and tab.js(picture).split("/")[-1] == second[0]["file"], "its second recording shows its own")
+        tab.click('.rec-tab[data-rec="0"]')
+        tab.wait("document.querySelector('#slide-now').hidden", what="the first recording again")
+        check(tab.js("document.querySelectorAll('#seek .seek-slide').length") == 0, "and going back to the first puts them away")
+        # The box has the shape most of the time is spent on, not the first slide's (which is squarer here).
+        tab.click('.rec-tab[data-rec="1"]')
+        tab.wait("!document.querySelector('#slide-now').hidden", what="the second recording's slides")
+        shape = tab.js("(() => { const r = document.querySelector('#slide-pic').getBoundingClientRect(); return r.width / r.height; })()")
+        check(abs(shape - 16 / 9) < 0.03, f"the picture's box has the shape of most of the slides, weighed by how long each was up ({shape:.3f})")
+        # A recording with slides and no picture kept: its Details say what was found, with nothing to find them again with.
+        tab.click('#side-tabs .tab[data-side="details"]')
+        check("3 slides shared on the screen" in tab.text("#d-slides") and tab.js("!document.querySelector('#d-slides [data-find-slides]') && !document.querySelector('#d-screen')"),
+              f"a recording with slides but no picture kept has them in its Details, with no way to find them again ({tab.text('#d-slides')[:50]!r})")
+        # Words longer than their box are scrolled with the keyboard, in the enlarged slide.
+        tab.click("#slide-pic")
+        tab.wait("!!document.querySelector('.slide-view')", what="the slide enlarged")
+        key(tab, "ArrowRight", "ArrowRight", 39)
+        tab.wait(f"{view_says} === 'Slide 2 of 3'", what="the slide with many words")
+        tab.click(".slide-view [data-words]")
+        tab.wait("!!document.querySelector('.slide-view .slide-view-words')", what="its words")
+        tab.js("document.querySelector('.slide-view .slide-view-words').focus()")
+        key(tab, "PageDown", "PageDown", 34)
+        check(eventually("document.querySelector('.slide-view .slide-view-words').scrollTop > 0"), "Page Down scrolls the words of the enlarged slide")
+        key(tab, "Escape", "Escape", 27)
+        tab.wait("!document.querySelector('.slide-view')", what="Escape")
+        # A recording's own "Find the slides again" is for it alone, and its job is said in its own Details only.
+        kept = dict(app.library.get(talk_id).sidecar["screen"][talk_rec])
+        shutil.copy(app.library.get(talk_id).folder / kept["file"], app.library.get(two).folder / "screen-1.mp4")
+        app.library.set_screen_kept(two, "r1", {**{k: v for k, v in kept.items() if k != "read"}, "file": "screen-1.mp4"})
+        open_page(f"#/session/{two}", "#player #seek")
+        tab.click('#side-tabs .tab[data-side="details"]')
+        tab.wait("!!document.querySelector('#d-slides [data-find-slides]')", what="the first recording's way to find its slides")
+        finder.gate = threading.Event()
+        try:
+            tab.click("#d-slides [data-find-slides]")
+            tab.wait("(document.querySelector('#banner .job-banner') || {textContent: ''}).textContent.includes('Finding the slides')", what="the job")
+            asked = tab.js("performance.getEntriesByType('resource').filter(e => e.initiatorType === 'fetch' && e.name.includes('/slides')).map(e => new URL(e.name).pathname + new URL(e.name).search)")
+            jobs = [(j["recordingId"], j["status"]) for j in ui("GET", f"/sessions/{two}")["jobs"] if j["kind"] == "slides"]
+            check(asked == [f"/ui/api/sessions/{two}/slides?recording=r1"] and [r for r, st in jobs if st in ("queued", "running")] == ["r1"] and "being looked for" in tab.text("#d-slides"),
+                  f"a recording's own button asks for its slides alone, and its Details say they are being found ({asked}, {jobs})")
+            tab.click('.rec-tab[data-rec="1"]')
+            tab.wait("!!document.querySelector('#d-slides')", what="the second recording's Details")
+            check("being looked for" not in tab.text("#d-slides") and "3 slides shared" in tab.text("#d-slides"),
+                  f"while another recording's job says nothing in its Details ({tab.text('#d-slides')[:50]!r})")
+        finally:
+            finder.gate.set()
+        assert app.jobs.wait_idle(60), "the first recording's slides weren't found"
+        finder.gate = None
+
+        print("17. Each speaker's picture, cut from their own tile")
+        # The drawn meeting: Grace has a tile of her own; the two voices at Ada's tile are a room
+        # (one of them named Ada in part 4, the other Barbara Liskov).
+        d = detail()
+        grace = next(int(v) for v, name in d["voiceNames"].items() if name == GRACE)
+        claim = next(c for c in d["who"]["voices"][str(grace)]["evidence"] if c["source"] == "screen")
+        moment = claim["moments"][len(claim["moments"]) // 2]
+        x0, y0, x1, y1 = moment["box"]
+        side = max(8, int(min(x1 - x0, y1 - y0) * 0.72 + 0.5))
+        left = min(max(int(x0 + (x1 - x0 - side) / 2 + 0.5), x0), x1 - side)
+        top = min(max(int(y0 + (y1 - y0) * 0.45 - side / 2 + 0.5), y0), y1 - side)
+        expected = f"/ui/api/sessions/{sid}/screen/{claim['recording']}/frame?t={moment['t']}&box={left},{top},{left + side},{top + side}&w=88"
+        open_page(f"#/session/{sid}", "#transcript .line")
+        tab.js(f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').scrollIntoView({{block: 'center'}})")
+        faces = "[...document.querySelectorAll('#transcript .turn')].map(t => [(t.querySelector('.who') || {textContent: ''}).textContent, (t.querySelector('img.face') || {getAttribute: () => null}).getAttribute('src')])"
+        turns = tab.js(faces)
+        check([src for name, src in turns if name == GRACE] and all(src == expected for name, src in turns if name == GRACE),
+              f"a voice named from its own tile has its picture at each of its turns, one address for them all ({expected.split('?')[1]})")
+        check(all(src is None for name, src in turns if name != GRACE), f"the room's voices, and the words nobody was heard saying, have none ({[n for n, s in turns if s]})")
+        face = f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').closest('.turn').querySelector('img.face')"
+        tab.wait(f"{face}.complete && {face}.naturalWidth > 0", what="the picture to load")
+        middle = tab.js(f"(() => {{ const i = {face}, c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d'); g.drawImage(i, 0, 0);"
+                        " return [i.naturalWidth, i.naturalHeight, ...g.getImageData(i.naturalWidth >> 1, i.naturalHeight >> 1, 1, 1).data.slice(0, 3)]; })()")
+        head = [c + 40 for c in FILLS[PEOPLE.index(GRACE)]]
+        check(middle[0] == middle[1] and middle[0] in (side, min(side, 88)) and all(abs(a - b) < 30 for a, b in zip(middle[2:], head)),
+              f"cut square from the middle of her tile, where the drawn head is ({middle[0]} px, {middle[2:]} against {head})")
+        place = tab.js(f"(() => {{ const f = {face}.getBoundingClientRect(), t = {face}.closest('.turn-head').querySelector('.t').getBoundingClientRect(); return [f.width, f.height, f.left - t.right, getComputedStyle({face}).borderRadius]; }})()")
+        check(place[0] == place[1] == 22 and place[2] >= 1 and place[3] == "50%", f"small and round, in the margin clear of the time ({place})")
+        lefts = tab.js("[...new Set([...document.querySelectorAll('#transcript .turn .who')].map(e => Math.round(e.getBoundingClientRect().left)))]")
+        paras = tab.js("[...new Set([...document.querySelectorAll('#transcript .turn .para')].map(e => Math.round(e.getBoundingClientRect().left)))]")
+        check(len(lefts) == 1 and len(paras) == 1, f"the names, and the words, of turns with a picture and without line up ({lefts}, {paras})")
+        tab.js("document.querySelectorAll('#transcript .turn').forEach(t => t.scrollIntoView({block: 'nearest'}))")
+        tab.wait(f"document.querySelectorAll('#transcript img.face').length > 0 && [...document.querySelectorAll('#transcript img.face')].every(i => i.complete)", what="the pictures")
+        loads = tab.js(f"performance.getEntriesByType('resource').filter(e => e.name.endsWith({expected!r})).length")
+        check(loads == 1, f"it is fetched once ({loads} time{'s' if loads != 1 else ''})")
+        tab.js(f"{face}.scrollIntoView({{block: 'center'}})")
+        away()
+        shot("17-faces")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        rows = tab.js("[...document.querySelectorAll('#tab-speakers .voice')].map(r => [(r.querySelector('.who') || {}).textContent, (r.querySelector('img.face') || {getAttribute: () => null}).getAttribute('src'), !!r.querySelector('.face-slot')])")
+        check([r for r in rows if r[0] == GRACE] == [[GRACE, expected, True]] and all(r[1] is None and r[2] for r in rows if r[0] != GRACE),
+              f"in the Speakers tab, the same picture beside her name, and a place of its size for the others' colours ({[r[0] for r in rows if r[1]]})")
+        lefts = tab.js("[...new Set([...document.querySelectorAll('#tab-speakers .voice .who')].map(e => Math.round(e.getBoundingClientRect().left)))]")
+        check(len(lefts) == 1 and tab.js(PAST_THE_EDGE) == [], f"where the names line up ({lefts})")
+        shot("17-faces-speakers")
+        tab.js("localStorage.setItem('ac-theme', 'dark')")
+        open_page(f"#/session/{sid}", "#transcript .line")
+        tab.js(f"{face}.scrollIntoView({{block: 'center'}})")
+        tab.wait(f"{face}.complete", what="the picture")
+        shot("17-faces-dark")
+        tab.js("localStorage.setItem('ac-theme', 'light')")
+        open_page(f"#/session/{sid}", "#transcript .line", 390, 844, True)
+        tab.js(f"{face}.scrollIntoView({{block: 'center'}})")
+        tab.wait(f"{face}.complete", what="the picture")
+        narrow = tab.js(f"(() => {{ const f = {face}.getBoundingClientRect(), w = {face}.closest('.turn').querySelector('.who').getBoundingClientRect(); return [f.width, f.left >= 0, f.right <= w.left]; }})()")
+        check(narrow == [20, True, True] and tab.js("document.documentElement.scrollWidth") == 390, f"on a narrow window too, a little smaller, in the margin ({narrow})")
+        shot("17-faces-narrow")
+        # A voice in a meeting with a screen video but nothing for it on the screen, and an audio-only meeting: none.
+        open_page(f"#/session/{talk_id}", "#transcript .line")
+        check(tab.js("!document.querySelector('img.face') && !document.querySelector('.face-slot')"), "voices the screen says nothing about have no picture, and the Speakers tab is as it was")
+        open_page("#/session/c1b2c3d4e5f6", "#transcript .line")
+        check(tab.js("!document.querySelector('img.face')"), "nor do the voices of a meeting without a screen video")
+        # A picture that can't be had while the video is kept (its moment past the video's end,
+        # where the frame route has nothing) hides itself; the name stands where it was.
+        screen_found = copy.deepcopy(naming.section(app.library.get(sid).sidecar)["evidence"][rid][naming.SCREEN])
+        looked_at = screen_found.pop("turns", None)
+        for named in screen_found["voices"][str(grace)]["names"]:
+            for at in named.get("moments") or []:
+                at["t"] = 3_600_000
+        app.library.set_evidence(sid, rid, naming.SCREEN, screen_found, turns=looked_at)
+        open_page(f"#/session/{sid}", "#transcript .line")
+        tab.js(f"document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').scrollIntoView({{block: 'center'}})")
+        drawn = tab.js("[...document.querySelectorAll('#transcript img.face')].map(i => i.getAttribute('src'))")
+        check(len(drawn) == 1 and "t=3600000" in drawn[0], f"a picture whose moment is past the video's end is still asked for, the video being kept ({len(drawn)})")
+        check(eventually("[...document.querySelectorAll('#transcript img.face')].every(i => i.hidden)", 10)
+              and tab.js(f"!!document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]').offsetParent")
+              and len(set(tab.js("[...document.querySelectorAll('#transcript .turn .who')].map(e => Math.round(e.getBoundingClientRect().left))"))) == 1,
+              "a picture that can't be had hides itself, and the name stands where it was")
+        tab.click('#side-tabs .tab[data-side="speakers"]')
+        # (Hidden where it was drawn, or, once the tab is drawn again, not drawn at all: the rows as they are without pictures.)
+        check(eventually("[...document.querySelectorAll('#tab-speakers img.face')].every(i => i.hidden)", 10)
+              and tab.js(f"!!document.querySelector('#tab-speakers .voice[data-voice=\"{grace}\"] .swatch').offsetParent"),
+              "in the Speakers tab too, where her colour shows in its place")
+        # The kept video deleted: no picture is drawn at all.
+        app.library.get(sid).screen_file(rid).unlink()
+        open_page(f"#/session/{sid}", "#transcript .line")
+        check(tab.js("!document.querySelector('img.face')") and tab.js(f"!!document.querySelector('#transcript .who[data-name-voice=\"{grace}\"]')"),
+              "where the kept video has been deleted, no picture is drawn, and the names are as they were")
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

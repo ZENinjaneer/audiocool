@@ -301,8 +301,9 @@ def import_meeting(env, meeting, **more):
 def test_an_imported_meeting_ends_up_with_named_speakers_without_being_asked(env, meeting):
     sid = import_meeting(env, meeting)
     d = env.ui("GET", f"/sessions/{sid}").json()
-    # Two jobs ran by themselves: the default model's transcription, then the reading of the screen.
-    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done")]
+    # Three jobs ran by themselves: the default model's transcription, the reading of the screen, and
+    # the finding of the slides (test_slides_app.py).
+    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done"), ("slides", "done")]
     assert d["jobs"][1]["info"] == "4 tiles on the screen, 4 with a name read. The transcript's speakers were told apart by the screen. 2 of 2 voices point at a name."
     rec = d["session"]["recordings"][0]
     rid = rec["id"]
@@ -352,7 +353,7 @@ def test_names_from_the_screen_outlive_another_transcription_and_yours_outlive_t
     env.ui("POST", f"/sessions/{sid}/transcribe", json={"model": "fake-fast", "recordingIds": None})
     env.wait_jobs()
     d = env.ui("GET", f"/sessions/{sid}").json()
-    assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen", "transcribe"] and env.reader.calls == reads
+    assert [j["kind"] for j in d["jobs"]] == ["transcribe", "screen", "slides", "transcribe"] and env.reader.calls == reads
     assert d["session"]["recordings"][0]["transcript"][0]["t"] == "First half by fake-fast."
     assert d["session"]["voices"] == [{"id": 1000, "name": ADA, "nameSource": "screen"}, {"id": 1001, "name": "Grace Brewster Hopper"}]
     # The screen still says Grace Hopper, which is not what you called her: shown, not applied.
@@ -379,7 +380,7 @@ def test_voices_a_model_heard_are_named_by_the_screen_and_a_room_is_not(env, mee
     sid = import_meeting(env, meeting, transcribe=False)  # the screen is read all the same
     d = env.ui("GET", f"/sessions/{sid}").json()
     rid = d["session"]["recordings"][0]["id"]
-    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("screen", "done")] and d["voiceNames"] == {}
+    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("screen", "done"), ("slides", "done")] and d["voiceNames"] == {}
     assert d["jobs"][0]["info"] == "4 tiles on the screen, 4 with a name read."
     # A model that tells voices apart: two people in turn. Its turns are kept; the screen names them.
     lines = [{"s": 0, "e": 32000, "t": "first"}, {"s": 34000, "e": 66000, "t": "second"}]

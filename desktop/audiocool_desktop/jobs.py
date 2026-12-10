@@ -1,7 +1,7 @@
 """Jobs: a queue in SQLite (so it survives restarts) and one background worker.
 
 Jobs run one at a time, oldest first, except that a session's recap waits until nothing else
-is queued. A job that was running when the server stopped is queued again on the next start.
+is queued, and finding a recording's slides waits even for that: nothing waits for the slides. A job that was running when the server stopped is queued again on the next start.
 Statuses are those of the API: queued, running, done, error (a cancelled job ends as an error
 with the message "Cancelled").
 
@@ -9,8 +9,8 @@ Most jobs transcribe a recording with a model. The others work out who is who in
 (``kind``): reading the screen of an imported video, having the model that tells voices apart
 find the speaker turns for another model's transcript, and matching the voices against the
 voice library. One more kind reads a session's transcript when all that is done and writes its
-recap (recap.py): a job of the session, with no recording. The phone is only ever told about
-the transcriptions.
+recap (recap.py): a job of the session, with no recording. Another finds the slides shown in a
+recording's kept picture (``slides``). The phone is only ever told about the transcriptions.
 """
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ log = logging.getLogger(__name__)
 
 ACTIVE = ("queued", "running")
 KEEP_FINISHED = 500
-#: What a job does. Reading a screen and matching voices have their kind for a model; finding
-#: the speaker turns has the model that finds them.
-TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP = "transcribe", "screen", "voices", "speakers", "recap"
-KINDS = (TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP)
+#: What a job does. Reading a screen, matching voices and finding slides have their kind for a
+#: model; finding the speaker turns has the model that finds them.
+TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP, SLIDES = "transcribe", "screen", "voices", "speakers", "recap", "slides"
+KINDS = (TRANSCRIBE, SCREEN, VOICES, SPEAKERS, RECAP, SLIDES)
 
 Runner = Callable[[dict, Callable[[float], None], Callable[[], bool]], dict | None]
 
@@ -241,8 +241,9 @@ class JobQueue:
     def _next(self) -> dict | None:
         with self._lock:
             # A recap is made from what the other jobs leave, and with a model of its own: it runs
-            # when no other job is waiting, its session's or anybody's.
-            r = self._db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY (kind=?), seq LIMIT 1", (RECAP,)).fetchone()
+            # when no other job is waiting, its session's or anybody's. The slides change nothing
+            # the others read, and take a while on the processor: they come last of all.
+            r = self._db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY (kind=?), (kind=?), seq LIMIT 1", (SLIDES, RECAP)).fetchone()
             if r is None:
                 return None
             self._db.execute("UPDATE jobs SET status='running', progress=0, started_at=?, error=NULL WHERE id=?", (now_ms(), r["id"]))

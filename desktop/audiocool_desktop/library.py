@@ -19,15 +19,25 @@ naming.py), with the reduced copy of an imported video's picture that one of the
 another model's transcript (``turns``, see turns.py), and the session's recap, which the summary
 model writes (``recap``, see recap.py). The phone never writes that file, so even if the phone (or a sync
 tool) overwrites session.json, the desktop's transcripts and names survive and are merged back in.
+
+The slides found in a recording's kept picture (``slides`` in the sidecar, by recording) have
+their pictures in a folder of the session's own, ``slides/slide-<recording number>-<batch>-<n>.jpg``.
+They are the desktop's alone: the phone neither sends nor gets them, and its backups don't look
+into folders within a session's. They outlive the kept picture they were found in, and stay
+while a copy of ``session.json`` that lacks their recording is in place (the phone's own lacks
+the recordings made on the desktop): they go when the recording is taken back
+(``discard_recording``) or the session is deleted.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -58,6 +68,12 @@ DESKTOP_VOICE_ID = 1000
 #: What the models can be given of a meeting recorded with the microphone beside it (``models_hear``):
 #: both channels in step, the meeting's sound alone, or the microphone alone.
 HEAR = ("both", "meeting", "mic")
+#: Where a session's slides are kept (see above), and what their pictures are called: a batch is
+#: the slides of one finding, so that those found again never take the names of those they replace.
+SLIDES_DIR = "slides"
+SLIDE_NAME = re.compile(r"slide-\d+-[0-9a-f]{8}-\d{1,5}\.jpg")
+#: Most characters of the words kept for one slide.
+SLIDE_TEXT_CHARS = 20_000
 
 
 class NotFound(LookupError):
@@ -74,7 +90,7 @@ def clean_sidecar(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return out
     for key, value in raw.items():
-        if key not in ("transcripts", "audio", "title", "import", "names", "screen", "turns"):
+        if key not in ("transcripts", "audio", "title", "import", "names", "screen", "turns", "slides"):
             out[key] = value
     transcripts = raw.get("transcripts")
     if isinstance(transcripts, dict):
@@ -111,7 +127,65 @@ def clean_sidecar(raw: Any) -> dict:
                 if isinstance(heard, dict) and isinstance(heard.get("model"), str) and fmt.speaker_turns({"speakers": heard.get("turns")})}
         if kept:
             out["turns"] = kept
+    if isinstance(raw.get("slides"), dict):
+        # Each recording's record as it is, fields this version doesn't know included, so that a
+        # newer version's survive this one: it is checked where it is read (Entry.slides).
+        kept = {str(rec_id): found for rec_id, found in raw["slides"].items() if isinstance(found, dict)}
+        if kept:
+            out["slides"] = kept
     return out
+
+
+def slide_pictures(sidecar: dict) -> set[str]:
+    """The names of the pictures the sidecar's slides refer to, every recording's, whether this
+    version takes the slide for a well-formed one or not."""
+    found = sidecar.get("slides")
+    return {item["file"] for record in (found.values() if isinstance(found, dict) else ()) if isinstance(record, dict)
+            for item in (record.get("items") if isinstance(record.get("items"), list) else ())
+            if isinstance(item, dict) and isinstance(item.get("file"), str) and SLIDE_NAME.fullmatch(item["file"])}
+
+
+def _count(value: Any) -> int | None:
+    """A whole number of 0 or more as JSON has it (not a bool), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= fmt.MAX_MS else None
+
+
+def clean_slides(raw: Any) -> dict | None:
+    """What is kept of a recording's slides, keeping only well-formed slides (it may be
+    hand-edited or damaged); None if it isn't a record of slides at all.
+
+    ``{"at", "method", "frames", "stepMs", "reader", "textError", "items": [{"id", "t", "end",
+    "shot", "box", "file", "width", "height", "again", "text"}, ...]}``: ``again`` is the ``id`` of
+    the earlier slide that showed the same picture, or None; ``text`` the words read on it (on
+    the first showing, for one shown again)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+        return None
+    items, ids = [], {}
+    for item in raw["items"]:
+        if not isinstance(item, dict):
+            continue
+        t, end, shot = _count(item.get("t")), _count(item.get("end")), _count(item.get("shot"))
+        box = item.get("box")
+        box = [int(v) for v in box] if isinstance(box, list) and len(box) == 4 and all(_count(v) is not None for v in box) else None
+        sid, name = item.get("id"), item.get("file")
+        if (t is None or end is None or not isinstance(sid, str) or not sid or sid in ids or not isinstance(name, str)
+                or not SLIDE_NAME.fullmatch(name)):
+            continue
+        # A slide shown again points at an earlier one, and so at the first showing, which has no
+        # ``again`` of its own.
+        again = item.get("again")
+        again = (ids[again] or again) if isinstance(again, str) and again in ids else None
+        ids[sid] = again
+        text = item.get("text") if isinstance(item.get("text"), str) else ""
+        if again is not None:
+            text = next(first["text"] for first in items if first["id"] == again)  # a slide shown again has the words of the first
+        items.append({"id": sid, "t": t, "end": max(end, t), "shot": shot if shot is not None else t, "box": box, "file": name,
+                      "width": _count(item.get("width")) or 0, "height": _count(item.get("height")) or 0,
+                      "again": again, "text": text[:SLIDE_TEXT_CHARS]})
+    return {"at": _count(raw.get("at")) or 0, "method": raw.get("method") if isinstance(raw.get("method"), str) else None,
+            "frames": _count(raw.get("frames")), "stepMs": _count(raw.get("stepMs")),
+            "reader": raw.get("reader") if isinstance(raw.get("reader"), str) else None,
+            "textError": raw.get("textError") if isinstance(raw.get("textError"), str) else None, "items": items}
 
 
 def _clean_speakers(speakers: Any, voices: Any) -> tuple[list[list[int]], list[dict]]:
@@ -246,6 +320,20 @@ class Entry:
         info = self.sidecar.get("screen", {}).get(rec_id)
         read = info.get("read") if isinstance(info, dict) else None
         return read if isinstance(read, dict) and isinstance(read.get("tiles"), list) else None
+
+    def slides(self, rec_id: str) -> dict | None:
+        """The slides found in a recording's picture (``clean_slides``), whether or not its
+        copy is still kept; None if they haven't been looked for."""
+        found = self.sidecar.get("slides")
+        return clean_slides(found.get(rec_id)) if isinstance(found, dict) else None
+
+    def slide_file(self, rec_id: str, name: str) -> Path | None:
+        """The picture of one of a recording's slides, by its file's name, if it is here."""
+        found = self.slides(rec_id)
+        if found is None or not any(item["file"] == name for item in found["items"]):
+            return None
+        path = self.folder / SLIDES_DIR / name
+        return path if path.is_file() else None
 
     def screen_frames(self, rec_id: str) -> Path | None:
         """The pictures a stream sent with a recording, still waiting to be made into its
@@ -1284,8 +1372,42 @@ class Library:
             sidecar["screen"][rec_id] = {**copy.deepcopy(kept), **({"read": before["read"]} if isinstance(before, dict) and "read" in before else {})}
             self._write(entry.folder, self._base(entry), sidecar)
 
+    def set_slides(self, session_id: str, rec_id: str, found: dict) -> None:
+        """Keeps the slides found in a recording's picture, in place of any found before: their
+        record (``clean_slides``), whose pictures are already in the session's ``slides`` folder.
+        The pictures no recording's slides use any more are deleted then. NotFound if the
+        recording is gone, and nothing is kept."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            sidecar.setdefault("slides", {})[rec_id] = copy.deepcopy(found)
+            entry = self._write(entry.folder, self._base(entry), sidecar)
+            self._remove_unused_slides(entry)
+
+    @staticmethod
+    def _remove_unused_slides(entry: Entry) -> None:
+        """Deletes the pictures of slides the sidecar doesn't refer to (those found before they
+        were found again, or left by a job that was stopped). The slides of a recording that a
+        copy of ``session.json`` lacks for now are referred to all the same. Only a job that
+        finds slides calls this, and those run one at a time: no other is halfway through then."""
+        folder = entry.folder / SLIDES_DIR
+        used = slide_pictures(entry.sidecar)
+        try:
+            names = [path.name for path in folder.iterdir()]
+        except FileNotFoundError:
+            return
+        for name in names:
+            if SLIDE_NAME.fullmatch(name) and name not in used:
+                (folder / name).unlink(missing_ok=True)
+        if not used:
+            with contextlib.suppress(OSError):
+                folder.rmdir()  # only if it is empty: nothing of anybody else's is touched
+
     def drop_screen(self, session_id: str, rec_id: str) -> None:
-        """Deletes the copy kept of a recording's picture. What was read from it stays."""
+        """Deletes the copy kept of a recording's picture. What was read from it stays, and so
+        do the slides found in it."""
         with self._lock:
             entry = self.require(session_id)
             info = entry.sidecar.get("screen", {}).get(rec_id)
@@ -1449,10 +1571,17 @@ class Library:
                 return False
             sidecar.get("transcripts", {}).pop(rec_id, None)
             sidecar.get("audio", {}).pop(rec["file"], None)
+            # Its slides, were there any, go with it, pictures and all.
+            found = sidecar.get("slides") if isinstance(sidecar.get("slides"), dict) else {}
+            pictures = slide_pictures({"slides": {rec_id: found.pop(rec_id)}}) if rec_id in found else set()
+            if isinstance(sidecar.get("slides"), dict) and not sidecar["slides"]:
+                del sidecar["slides"]
             (entry.folder / rec["file"]).unlink(missing_ok=True)
             (entry.folder / screen.frames_name_for(rec["file"])).unlink(missing_ok=True)  # pictures of a recording that isn't one
             base["updatedAt"] = max(fmt.now_ms(), base.get("updatedAt", 0))
             self._write(entry.folder, base, sidecar)
+            for name in pictures - slide_pictures(sidecar):  # once nothing refers to them
+                (entry.folder / SLIDES_DIR / name).unlink(missing_ok=True)
             return True
 
     def add_note(self, session_id: str, text: str, rec_id: str | None = None, offset_ms: int | None = None) -> dict:
@@ -1505,11 +1634,15 @@ class Library:
             source = session if newer else entry.session
             audio = [r for r in source.get("recordings", []) if wanted(r["file"], folder, newer)]
             photos = [n for n in Entry(id=session["id"], folder=folder, session=source, sidecar={}).photo_names() if wanted(n, folder, newer)]
+            # A session new to the library takes the sidecar that comes with it (below), and with
+            # it the pictures of its slides, where they came along.
+            slides = sorted(name for name in slide_pictures(_imported_sidecar(src)) if (src / SLIDES_DIR / name).is_file()) if entry is None else []
             folder.mkdir(parents=True, exist_ok=True)
 
         # 2. Copy next to their destination and measure the audio, without the lock: long .aac files
         #    take a while to read through, and the phone API shouldn't wait for that.
         staged: list[tuple[str, Path, dict | None, int]] = []
+        staged_slides: list[tuple[str, Path]] = []
         try:
             for rec in audio:
                 tmp = folder / f".{rec['file']}.{secrets.token_hex(6)}.part"
@@ -1519,6 +1652,12 @@ class Library:
                 tmp = folder / f".{name}.{secrets.token_hex(6)}.part"
                 shutil.copyfile(src / name, tmp)
                 staged.append((name, tmp, None, 0))
+            if slides:
+                (folder / SLIDES_DIR).mkdir(exist_ok=True)
+            for name in slides:
+                tmp = folder / SLIDES_DIR / f".{name}.{secrets.token_hex(6)}.part"
+                shutil.copyfile(src / SLIDES_DIR / name, tmp)
+                staged_slides.append((name, tmp))
 
             # 3. Put everything in place, against the session as it is now.
             with self._lock:
@@ -1529,10 +1668,10 @@ class Library:
                     # sidecar that comes with the import.
                     sidecar = _sidecar_on_disk(folder)
                     if sidecar == new_sidecar():
-                        try:  # only read: the folder imported from stays as it is
-                            sidecar = clean_sidecar(_read_json(src / SIDECAR))
-                        except (OSError, ValueError):
-                            pass
+                        sidecar = _imported_sidecar(src)
+                        for name, tmp in staged_slides:
+                            os.replace(tmp, folder / SLIDES_DIR / name)
+                        _keep_slides_here(folder, sidecar)
                     base, status, target = session, "added", folder
                 else:
                     sidecar, target = copy.deepcopy(entry.sidecar), entry.folder
@@ -1557,6 +1696,10 @@ class Library:
         finally:
             for _, tmp, _, _ in staged:
                 tmp.unlink(missing_ok=True)
+            for _, tmp in staged_slides:
+                tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                (folder / SLIDES_DIR).rmdir()  # made for pictures that weren't taken after all; only if it is empty
 
     def import_tree(self, src: Path, max_depth: int = 3) -> dict:
         """Imports every session folder found under ``src`` (a backup folder, or one session)."""
@@ -1643,6 +1786,34 @@ class Library:
     def _imported(self, digest: str) -> Entry | None:
         """The session an earlier import of the same file made, if the library still has it."""
         return next((e for e in self.entries() if e.sidecar.get("import", {}).get("sha256") == digest), None)
+
+
+def _imported_sidecar(src: Path) -> dict:
+    """The sidecar of a folder being imported, cleaned (a new one if it has none). Only read:
+    the folder imported from stays as it is."""
+    try:
+        return clean_sidecar(_read_json(src / SIDECAR))
+    except (OSError, ValueError):
+        return new_sidecar()
+
+
+def _keep_slides_here(folder: Path, sidecar: dict) -> None:
+    """Of the slides a sidecar that came with an imported folder has, keeps those whose picture
+    came along into ``folder``; a recording none of whose slides' pictures came is left as never
+    looked at, so that its slides are found again where its picture is kept."""
+    found = sidecar.get("slides")
+    if not isinstance(found, dict):
+        return
+    for rec_id, record in list(found.items()):
+        items = record.get("items") if isinstance(record.get("items"), list) else []
+        here = [item for item in items if not (isinstance(item, dict) and isinstance(item.get("file"), str)
+                                               and SLIDE_NAME.fullmatch(item["file"]) and not (folder / SLIDES_DIR / item["file"]).is_file())]
+        if items and not any(isinstance(item, dict) for item in here):
+            del found[rec_id]
+        else:
+            record["items"] = here
+    if not found:
+        del sidecar["slides"]
 
 
 def _session_folders(root: Path, max_depth: int) -> list[Path]:

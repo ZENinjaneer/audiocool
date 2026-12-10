@@ -47,6 +47,9 @@ library, so the desktop can be used without the phone, on this computer or
   computer: a title, a summary, the topics with their times, the decisions, the action items
   with who is to do them and by when, and the open questions. Every action item is held to
   the transcript: its quote must be there, and its owner must have said it or be named in it.
+- **Slides** ([Slides](#slides)): the slides shared in a recorded meeting are taken out of its
+  picture, a picture of each, shown on the session page in step with the audio, and the words on
+  them are read and searched.
 - **Web UI** (this computer only, unless it is switched on for others): recording, library,
   search with highlighted hits, a player with note markers, a transcript that follows playback,
   inline editing, import, export (Markdown, SRT, TXT), pairing with a QR code, and the job queue.
@@ -307,6 +310,7 @@ recorded before as well, except where you named that voice yourself.
     session.json                      the session, with the best transcripts merged in
     recording-1.m4a                   audio exactly as the phone recorded it
     screen-1.mp4                      of an imported video: its picture, much reduced (see Who is who)
+    slides/slide-1-<batch>-<n>.jpg    the slides found in that picture (see Slides)
     photo-<id>.jpg                    photos attached to notes (from phone backups)
     notes.md                          notes and transcript, readable without the app
     audiocool-desktop.json            desktop-only data (see below)
@@ -318,7 +322,8 @@ Pandemonium model, who spoke each line and the model's limitations), corrections
 the web UI, a title changed in the web UI, cached audio lengths, for a session made from an
 imported audio or video file where its audio came from (`import`, below), and who is who: the
 names given to voices and what was found out about them (`names` and `screen`,
-[below](#who-is-who)). The phone never writes it,
+[below](#who-is-who)), and the slides found in a recording's picture (`slides`,
+[below](#slides)). The phone never writes it,
 so when the phone sends a session again (or overwrites `session.json` in a shared folder), the
 desktop's transcripts survive and are merged back in. `session.json` stays in the phone's format,
 with each recording's `transcriptModel` saying which model made its transcript (the desktop's id
@@ -790,12 +795,47 @@ together, and again whenever the transcript changes.
   It shows the participants' faces: Settings switches the keeping off, and the session page
   deletes a copy once it has been read (what was read stays).
 - **Reading it** (`screenread.py`) takes a detector and a reader. The detector knows one app's
-  layout: where the tiles are in a frame, which is marked, and where the name is written.
-  `GoogleMeet` is the one there is: tiles of one size on a plain background, a light-blue outline
-  round the active speaker's, the name at the bottom left. It finds tiles by what separates them,
-  the background's colour or the outline's, since an outline smears into the narrow gap beside it
-  once the video is compressed. Another app's layout (Teams, Zoom) is another class with
-  `name`, `title` and `tiles(frame)`, added to `screenread.DETECTORS`; nothing else changes.
+  layout: where the tiles are in a frame, which is marked, and where the name is written. Two
+  are known:
+  - `GoogleMeet`: Meet's grid in its dark theme, tiles of one size on a near-black background, a
+    light-blue outline round the active speaker's, the name at the bottom left. It finds tiles
+    by what separates them, the background's colour or the outline's, since an outline smears
+    into the narrow gap beside it once the video is compressed.
+  - `Teams`: the Microsoft Teams desktop client in its dark theme, tiles a few pixels apart on a
+    dark grey panel, each with a thin border a little lighter than the panel, a lavender outline
+    round the active speaker's, the name in a dark pill at the bottom left. It reads the strip of
+    tiles under the toolbar while something is shared, the column of tiles beside what is shared,
+    and the gallery when nothing is. It finds a tile's sides where the panel's grey stops or a
+    thin line runs for most of a tile's height (rows are taken eight together, so that a faint
+    border outlasts the compression), pairs them, keeps the boxes laid out as tiles, and takes a
+    frame for Teams only where a tile shows Teams' border or outline. The column's tiles are too
+    small for Teams to write names on them: their participants are tiles without a name. Not read
+    or not seen: Teams' light theme, its Speaker, Together and Large gallery views, its web client,
+    and other window sizes than those the detector was worked out on. The detector was worked out
+    on a private recording and how well it reads has not been measured on open data.
+
+  A recording is read with the layout seen in the most of 24 frames spread over it, of those
+  seen in 30% of them at least; on a tie, the one listed first in `DETECTORS`, which is
+  Teams. Meet's detector finds tiles in a Teams strip about as often as Teams' does, which the
+  tie settles; Teams' finds them in a frame or two of a Meet grid now and then, far fewer than
+  Meet's. Neither takes slides shown by themselves for a meeting, and a frame with more boxes
+  than Teams ever shows tiles (49), a calendar's days, say, is given up on early. Another app's
+  layout (Zoom), or another view of one, is another class with `name`, `title` and
+  `tiles(frame)`, added to `screenread.DETECTORS`; nothing else changes.
+
+  **Names as Teams writes them.** Teams writes a name as the organisation's directory has it,
+  often "Last, First", and cuts it short with an ellipsis where the tile is narrow ("Hopper,
+  Gr..."). A label written "Last, First" is kept as "First Last", the way the voice library and
+  the rest of the app call people, with a tag after it kept after it ("Hopper, Grace
+  (External)" is "Grace Hopper (External)"). Only an ellipsis, or two dots or more, says a label
+  was cut: one dot after a letter is an initial ("Ada L.", "Lovelace, A." as "A. Lovelace"), in
+  Meet's names as in Teams'. A label cut short is the whole one wherever that was read too
+  (a speaker's label is often whole while their microphone is on, which leaves room for it); one
+  that was only ever cut keeps an ellipsis where it was cut ("Gr… Hopper"). The resolver takes
+  such a name for the one whole name in the session that it fits, one the voice library or a
+  person gave, and otherwise leaves it as it is: it doesn't guess between two. A reading with
+  fewer than two letters is no name (an icon beside the name, read as a character).
+
   The reader finds and reads text: PaddleOCR's PP-OCRv5 mobile detector (14 MB) and PP-OCRv6
   small recognizer (21 MB), Apache 2.0, run through Transformers on the processor, each pinned
   to a revision and checked by SHA-256 every time it loads. On 198 labels cut from a test
@@ -926,16 +966,16 @@ last bit for the same audio (on a PC; not compared on a phone).
     "microphone": {"roles": ["recorder", "meeting"], "name": "Sam Osei", "turns": "…", "heardMs": 2410000, "micMs": 702000,
                    "voices": {"1002": {"aloneMs": 610000, "heardMs": 540000, "micMs": 531000}}},
     "screen":     {"detector": "google-meet", "turns": "…",
-                   "tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 532000, "silentMs": 72000}],
-                   "voices": {"1000": {"speechMs": 610000, "aloneMs": 467000, "markedMs": 461000, "together": {"1001": 1200},
-                                       "names": [{"name": "Ada Lovelace", "ms": 442000, "moments": [{"t": 61000, "box": [8, 84, 428, 374]}]}]}}},
+                   "tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 500000, "silentMs": 70000}],
+                   "voices": {"1000": {"speechMs": 600000, "aloneMs": 450000, "markedMs": 440000, "together": {"1001": 1000},
+                                       "names": [{"name": "Ada Lovelace", "ms": 420000, "moments": [{"t": 60000, "box": [8, 84, 428, 374]}]}]}}},
     "voiceprint": {"model": "3dspeaker-eres2net-en-voxceleb-16k", "turns": "…",
                    "voices": {"1000": {"seconds": 120.0, "matches": [{"person": "p4f2a9c81d3e", "name": "Ada Lovelace", "score": 0.83,
                                                                         "pieces": [0.81, 0.86, 0.79]}]}}}}}
 },
-"screen": {"<recording id>": {"file": "screen-1.mp4", "fps": 2, "width": 1280, "height": 720, "frames": 3942, "bytes": 70317710,
-                              "read": {"detector": "google-meet", "reader": "…", "frames": 3942, "readFrames": 3935, "stepMs": 500,
-                                       "tiles": [{"name": "Ada Lovelace", "boxes": [[8, 84, 428, 374]], "seenMs": 1967500, "marked": [[1000, 4500, 0]]}]}}},
+"screen": {"<recording id>": {"file": "screen-1.mp4", "fps": 2, "width": 1280, "height": 720, "frames": 3600, "bytes": 52000000,
+                              "read": {"detector": "google-meet", "reader": "…", "frames": 3600, "readFrames": 3590, "stepMs": 500,
+                                       "tiles": [{"name": "Ada Lovelace", "boxes": [[8, 84, 428, 374]], "seenMs": 1795000, "marked": [[1000, 4500, 0]]}]}}},
 "turns": {"<recording id>": {"model": "pandemonium", "modelName": "…", "at": 1790000000000, "audioDurationMs": 1800000, "voices": 2,
                              "turns": [[400, 2640, 0], [1200, 1440, 1]]}}
 ```
@@ -964,7 +1004,7 @@ the three fields, and a name without the mark is a person's.
 
 Reading a screen, telling voices apart and matching voices are jobs like transcriptions, in the
 same queue (shown on the Jobs page and the session page); the phone is told of transcriptions
-only.
+only. So is finding the slides ([Slides](#slides)).
 
 ## The recap
 
@@ -1069,6 +1109,97 @@ owners are right has not been measured on open data
 ([docs/EVALUATION.md](../docs/EVALUATION.md#summaries-and-names-read-from-a-screen)): the checks
 above are what stands between the model and the page.
 
+## Slides
+
+A meeting recorded with its screen shows what was shared in it: a deck of slides, a document, a
+demo. Of a recording whose picture is kept ([The screen](#the-screen)), the desktop takes out each
+slide that stays up a few seconds, cut out of the meeting's window without the participants'
+tiles, and keeps a picture of it with the stretch it was on the screen and the words on it. A
+stretch with nothing shared has none. The session page shows them as the phone shows the photos
+you take of slides: marks on the scrubber (hovering one shows the slide, a click plays from it),
+and the slide that was up at the top of the panel beside the transcript as the recording plays.
+
+- **When.** By itself, after the reading of the screen, when a video is imported and when a
+  meeting recorded on the Record page ends (the reading of its screen makes the copy of its
+  pictures first, and the slides are found in that). For a recording that was in the library
+  before, `POST /ui/api/sessions/{id}/slides` finds them (`?recording=<recording id>`: that
+  recording's alone), and finds them again where they were found before: what is found then
+  takes the place of what was. The job ("Finding the slides", then "Reading the slides") runs on
+  the processor, after every other job, the recap included, and changes neither the transcript
+  nor the speakers, so the recap isn't written again for it. A recording that starts while it
+  runs has the machine, as for the recap: the job stops, keeps nothing of what it did, and is
+  queued again. With the picture not kept (Settings › Who is who) there is nothing to find them
+  in.
+- **Finding them** (`slides.py`) knows no meeting app. It goes through the kept copy twice, in a
+  grid of cells about 160 across.
+  - *Where the shared content is.* A change is a large group of cells that change in one frame
+    and then stay exactly still, with the rectangle round them, for three seconds, which a
+    moving camera never does. Each change is widened to the straight edges round it (a slide
+    against its bars, or the edge of the picture), and a layout's box is what most of its
+    changes agree on, so one deck's pictures don't jump about. A change over half the picture
+    that reaches outside the box (tiles moving, a panel opening, sharing starting or stopping)
+    starts a new layout. A box that is small, a strip, or a known layout's grid of tiles is not
+    shared content; a video with no meeting in it has its whole picture taken as shared.
+  - *What was on it, and when.* Inside the box, a hold is a stretch where the picture stays the
+    same but for a pointer or an animation in one part. A hold that keeps a slide's content and
+    adds to it is the same slide building; one that hides content under one solid part is
+    something put over the slide; anything else is a new slide. Holds under three seconds are
+    passed over; content that only comes to rest after moving needs eight seconds of stillness
+    and gives at most one picture in thirty seconds. A slide's picture is the frame of its
+    fullest state, and a slide shown again is a new entry pointing at the first, unless it is
+    back within a minute. A slide held unchanged for a whole recording is not found.
+  A copy that can't be opened or decoded fails the job, saying so, and leaves the slides found
+  before as they were.
+- **Their words** (`slidetext.py`) are read by the reader that reads the names on a meeting's
+  tiles, once for each slide; a slide shown again has the words of its first showing. Its line
+  detector is run once over the whole slide at its own size (doubled first where the slide's
+  longer side is under 1,000 pixels); each region it marks is grown back to the size of its
+  letters, and pieces of one line are joined. Left out are regions the detector is unsure of,
+  lines the recognizer is less than 0.7 sure of, lines without a letter or a digit, and single
+  characters (on a shared screen mostly the pointer or a text cursor). The lines are put in
+  reading order by cutting the slide where they leave a gap all the way across, the widest
+  first: the title, then the columns, then down each column; a row of a table becomes one line,
+  its cells two spaces apart. A capital I read as a small l is put right where that is safe.
+  Where the reader's models can't be had (no network on their first use), the slides are kept
+  without words and the job says so; finding them again reads them.
+- **Where they are kept.** The pictures in the session's folder, `slides/slide-N-<batch>-<n>.jpg`
+  (N the recording's number; each finding has a batch of its own, so a name is never used for
+  another picture), and what was found in the sidecar, `slides`, by recording:
+  `"slides": {"<recording id>": {"at": 1790000000000, "method": "…", "frames": 7200, "stepMs": 500, "reader": "…", "textError": null,`
+  `"items": [{"id": "60000", "t": 60000, "end": 300000, "shot": 70000, "box": [64, 120, 1216, 700], "file": "slide-1-0c1d2e3f-0.jpg", "width": 1152, "height": 580, "again": null, "text": "…"}]}}`.
+  `t` and `end` are the stretch the slide was up, in ms into the recording (the transcript's clock),
+  `shot` the moment its picture was taken, `box` where it was in the kept copy, `again` the `id`
+  of the slide's first showing for a slide shown again, `text` its words, a line of the slide to
+  a line. The new pictures are written first and the sidecar last: a job that is cancelled or
+  fails leaves the slides found before as they were, and its own pictures go. The sidecar's
+  `slides` is kept as it is on disk, fields this version doesn't know included, and checked
+  where it is read.
+- **What they outlive, and what they don't.** Deleting the kept copy of the picture leaves them;
+  they can't be found again then. A `session.json` that comes without one of the recordings (the
+  phone's own, which hasn't the recordings made on the desktop, or an older copy) leaves its
+  slides where they are, as it leaves its transcript: they are shown and searched again once the
+  recording is back. They go with a recording the desktop takes back (a stream that ended before
+  any audio came) and with a deleted session. They are the desktop's alone: nothing of them goes
+  to the phone or into its backups, and `notes.md` and the Markdown and text exports are as they
+  were without them.
+- **Imported folders.** A session folder new to the library (by path, or in a zip) brings its
+  slides' pictures along with its sidecar. Slides whose picture doesn't come are left out, and
+  a recording none of whose pictures came is as if never looked at.
+- **The page and the search.** `GET /ui/api/sessions/{id}` has them as `slides`, by recording,
+  once they have been looked for: `{"at", "items": [{"id", "t", "end", "url", "thumb", "width",
+  "height", "again", "text"}]}`, with `items` empty where none were found and without a slide
+  whose picture isn't there. `GET /ui/api/sessions/{id}/slides/{recording id}/{file}` serves a
+  picture as a JPEG, and with `?w=320` one 320 pixels wide for the scrubber (the decoder reduces
+  it as it reads it, and the last few hundred are kept in memory). `?w=` does the same for a
+  moment of the screen, `GET /ui/api/sessions/{id}/screen/{recording id}/frame?t=&box=&w=`. The
+  search finds the words on slides whose picture is there, as hits of kind `slide` at the moment
+  the slide went up (one for each showing), with the lines that matched as their text, as for a
+  photo's words; so does the agents' `search`.
+
+What was measured of finding slides and reading their words, on what and how, is in
+[docs/EVALUATION.md](../docs/EVALUATION.md#slides-from-a-screen-video) (and
+[Words on slides](../docs/EVALUATION.md#words-on-slides)).
+
 ## Agents (MCP)
 
 AI agents, Claude Code among them, can use the library through the
@@ -1095,7 +1226,8 @@ takes it from `NODE_EXTRA_CA_CERTS`.
   the notes, the page's address.
 - `get_transcript`: a line for each speaker's turn, `[12:34] Name: words`, in pages (the answer
   says where the next starts); a stretch of time, one speaker, one recording.
-- `search`: the library's search, each hit with its meeting, moment and speaker.
+- `search`: the library's search, each hit with its meeting, its kind, moment and speaker; the
+  words on slides are among what it searches (kind `slide`).
 - `list_action_items`: the action items of many meetings at once; by owner (or `nobody`), by dates,
   those marked as done or those still to do, with or without the ones the transcript doesn't
   bear out.
@@ -1354,8 +1486,10 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `nameSource` on a voice whose name a machine gave, and `speakersFrom` on a recording
   whose speaker turns were made from a meeting's screen ([Who is who](#who-is-who)). Voices named
   on the desktop carry their `name`, as the app writes it.
-- `jobs` lists transcriptions only: the jobs that read a screen, match voices or write a recap
-  are not the phone's business.
+- `jobs` lists transcriptions only: the jobs that read a screen, match voices, find slides or
+  write a recap are not the phone's business.
+- The slides found in a recording's picture ([Slides](#slides)) are the desktop's alone: nothing
+  of them is in `session.json` or in any answer of the phone API, which is unchanged by them.
 - Addition: a session with a recap made on the desktop ([The recap](#the-recap)) carries it as
   its `summary`, with `origin: "desktop"` and the lists `topics`, `decisions`, `actions` and
   `questions` beside the fields the app reads; the phone's own summary is not kept beside it.
@@ -1593,9 +1727,11 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   it, so every item shows its quote. English only: the checks on who takes a task on, and the
   due dates, read English words. It is not sent to the phone unless the phone asks for the
   session, and the app doesn't yet use it when it does.
-- Who is who: Google Meet's grid in its dark theme is the only layout read, and only that one
-  capture has been tried (Teams, Zoom, a presentation being shared, a light theme and more
-  participants than fit the grid have not). The screen can't tell the people of a room apart.
+- Who is who: the layouts read are Google Meet's grid and Microsoft Teams' strip and gallery,
+  each in its dark theme. Zoom, a light theme, Teams' other views and its web client, a
+  presentation shared in Google Meet and more participants than fit the grid are not read or
+  have not been tried, and no real meeting's screen has been scored on open data
+  (`docs/EVALUATION.md`). The screen can't tell the people of a room apart.
   Names said aloud are not used yet. The voice library is the desktop's own: the phone's
   remembered voices stay on the phone, and neither is sent to the other. A voiceprint is
   biometric data about the people in your recordings; whether you may keep it is for you to know.

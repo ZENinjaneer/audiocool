@@ -20,8 +20,8 @@ moments for evidence about nobody.
 Three parts, each replaceable:
 
 - a **detector** knows one app's layout: where the tiles are in a frame, which of them is marked
-  as speaking, and where on a tile the name is written. ``GoogleMeet`` is the one there is;
-  another app is another class in ``DETECTORS``.
+  as speaking, and where on a tile the name is written. ``Teams`` and ``GoogleMeet`` are the
+  ones there are; another app, or another view of one, is another class in ``DETECTORS``.
 - a **reader** reads text in a piece of the picture (``TextReader``): two small models run through
   Transformers, pinned by revision and checksum. Tests use a stand-in.
 - ``read`` goes through the copy with both and makes the timeline.
@@ -35,10 +35,12 @@ marked while the recording has no speech is somebody whose sound isn't in the re
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import os
+import re
 from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,6 +124,8 @@ class GoogleMeet:
     title = "Google Meet"
     #: How far a pixel may be from the background's colour (in any channel) and still be it.
     tolerance = 14
+    #: The background is no lighter than this in any channel, and grey: its channels this close.
+    darkest, grey = 60, 6
     #: A tile is at least this share of the frame's height and of its width.
     min_height, min_width = 0.10, 0.08
     #: Tiles of a grid are one size: those more than this far off the commonest size are something
@@ -162,7 +166,9 @@ class GoogleMeet:
         colours = mean[even]
         coarse = (colours // 8).astype(np.int32)
         kinds, counts = np.unique(coarse, axis=0, return_counts=True)
-        return np.median(colours[(coarse == kinds[counts.argmax()]).all(axis=1)], axis=0)
+        colour = np.median(colours[(coarse == kinds[counts.argmax()]).all(axis=1)], axis=0)
+        # Meet's grid is on a dark grey, nearly black: a coloured or light background is a slide's.
+        return colour if colour.max() <= self.darkest and colour.max() - colour.min() <= self.grey else None
 
     @staticmethod
     def outline(pixels: np.ndarray) -> np.ndarray:
@@ -235,8 +241,285 @@ class GoogleMeet:
         return x0, y1 - strip, x0 + (x1 - x0) * 3 // 4, y1
 
 
-#: The layouts that are known. A recording is read with the first that finds tiles in it.
-DETECTORS: tuple[Detector, ...] = (GoogleMeet(),)
+class Teams:
+    """Microsoft Teams' meeting window in its dark theme, as its desktop client draws it: tiles
+    side by side in a strip (under the toolbar while something is shared) or in a grid (a column
+    of two beside what is shared, or the gallery when nothing is), a few pixels apart on a dark
+    grey panel. Each tile has a thin border a little lighter than the panel; the tile of whoever
+    is speaking has a lavender outline instead. The name is in a dark pill at the tile's bottom
+    left, written as the organisation's directory has it ("Last, First" in many) and cut short
+    with an ellipsis when the tile is narrow. The column's small tiles carry no name at all, and
+    in the strip the tile of the person recording has none either.
+
+    Tiles are found by their sides: columns of the picture where, for most of a tile's height,
+    the panel's grey stops or a thin line runs. Two such sides that run over the same rows, as
+    far apart as a tile is wide, are a tile. Boxes so found are kept where they are laid out as
+    Teams lays out tiles, a few pixels from another of their size or in a row with such (a lone
+    box is something else, a picture in a slide); of the groups of them, the one with the most
+    tiles that show Teams' thin grey border or its lavender outline, and none in a frame where no
+    tile shows either. Google Meet draws neither, so its grid is taken for Teams only in a frame
+    now and then (where the video's compression blurs its light-blue outline into lavender).
+
+    A frame is looked at through every second row, and every pixel of it across: the borders are
+    a pixel wide. Other views of Teams (its light theme, Speaker and Together mode, the web
+    client's) are not described here; each would be a detector of its own, or settings of this one.
+    """
+
+    name = "microsoft-teams"
+    title = "Microsoft Teams"
+    #: The panel: pixels this dark at most (each channel), and this grey (the channels this close).
+    panel_max, panel_spread = 56, 10
+    #: A tile's side: the green channel changes by this much from the panel beside it, or is a thin
+    #: line this much lighter than the pixels two to either side.
+    step, line = 12, 7
+    #: A tile is at least this share of the frame's height (and this many pixels), and between
+    #: these widths for its height.
+    min_height, min_pixels = 0.05, 30
+    min_aspect, max_aspect = 0.7, 2.6
+    #: Tiles next to each other are at most this share of the frame's width apart.
+    gap = 0.012
+    #: The lavender outline is looked for this many pixels either side of a tile's edge, leaving
+    #: out this much at each end of a side, where the corners are rounded...
+    reach, corner = 6, 8
+    #: ...and is there when three sides of four show it along this share of their length.
+    outlined = 0.7
+    #: The name is in the bottom strip of a tile: this share of its height, and at least this many pixels.
+    label_share, label_min = 0.26, 16
+    #: Teams shows 49 tiles at the most (its large gallery): a frame with more boxes than that, or
+    #: with more sides than so many tiles and what is in them could have, is something else (a
+    #: calendar, a table), and is given up on before the boxes are paired and looked at.
+    max_tiles, max_sides = 49, 400
+
+    def _panel(self, pixels: np.ndarray) -> np.ndarray:
+        high = np.maximum(np.maximum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
+        low = np.minimum(np.minimum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
+        return (high <= self.panel_max) & (high - low <= self.panel_spread)
+
+    @staticmethod
+    def outline(pixels: np.ndarray) -> np.ndarray:
+        """Where pixels have the speaking outline's colour: lavender, much bluer than it is red or
+        green, which are about equal (Google Meet's light blue is greener than it is red)."""
+        r, g, b = (pixels[..., i].astype(np.int16) for i in range(3))
+        return (b >= 110) & (b >= r + 35) & (b >= g + 35) & (g <= r + 15) & (r <= g + 25)
+
+    def tiles(self, frame: np.ndarray) -> list[Tile]:
+        height, width, _ = frame.shape
+        side, gap = self._side(frame)
+        # A side may be missed for a pixel or two where the video's compression blurs it; it is
+        # cut where the panel runs across it (between two tiles one above the other).
+        side[1:-1] |= side[:-2] & side[2:]
+        side[1:-2] |= side[:-3] & side[3:]
+        side &= ~gap
+        sides = self._sides(side, max(int(height * self.min_height), self.min_pixels) // 2)
+        if len(sides) > self.max_sides:
+            return []
+        boxes = self._pair(sides, width)
+        if len(boxes) > self.max_tiles:
+            return []
+        # A window shows one layout: of the groups of boxes laid out as tiles, the one with the
+        # most tiles drawn as Teams draws them (with its border, or its outline), then the
+        # largest. What else looked like tiles is something shown (a slide's pictures side by
+        # side) or the toolbar's buttons. A frame without one such tile shows no Teams.
+        best, most = [], (0, 0)
+        for group in self._laid_out(boxes, width):
+            marked = [self._marked(frame, box) for box in group]
+            teams = sum(1 for box, flag in zip(group, marked) if flag or self._bordered(frame, box))
+            if teams and (teams, len(group)) > most:
+                best, most = list(zip(group, marked)), (teams, len(group))
+        return [Tile(box, flag, self._label(box)) for box, flag in ((self._ends(frame, box), flag) for box, flag in best)]
+
+    def _side(self, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Where a tile's side may be, pixel by pixel, in every second row: the panel two pixels
+        to one side and something else here, or a thin light line (the border, or the outline).
+        Each row is the mean of the eight from it down, which leaves an upright side as it is and
+        tempers the compression's noise, so that faint borders are seen. (The green channel is
+        enough for that; whether a pixel is the panel's is told from the row in the middle.)
+        Then, from that middle row alone, where the panel is plain across: the gaps between
+        tiles one above another, which the eight rows together blur over."""
+        count = (frame.shape[0] - 6) // 2  # rows of the result: from each, eight down are there
+        # Two columns more at either end, the panel's: a tile at the picture's edge has its side there.
+        green = np.pad(frame[:2 * count + 6, :, 1], ((0, 0), (2, 2)), constant_values=24).astype(np.int16)
+        pairs = green[:-1:2] + green[1::2]
+        green = (pairs[:count] + pairs[1:count + 1] + pairs[2:count + 2] + pairs[3:count + 3]) // 8
+        middle = np.pad(frame[4:2 * count + 4:2], ((0, 0), (2, 2), (0, 0)), constant_values=24)
+        panel = self._panel(middle)
+        left, right = green[:, 2:-2] - green[:, :-4], green[:, 2:-2] - green[:, 4:]
+        side = ((panel[:, :-4] & (np.abs(left) >= self.step)) | (panel[:, 4:] & (np.abs(right) >= self.step))
+                | ((left >= self.line) & (right >= self.line)))
+        flat = middle[..., 1].astype(np.int16)
+        gap = panel[:, 2:-2] & panel[:, :-4] & panel[:, 4:] & (np.abs(flat[:, 2:-2] - flat[:, :-4]) <= 6) & (np.abs(flat[:, 2:-2] - flat[:, 4:]) <= 6)
+        return side, gap
+
+    @staticmethod
+    def _sides(side: np.ndarray, least: int) -> np.ndarray:
+        """The upright runs of ``side`` at least ``least`` long: (x, top, bottom) in the frame's
+        rows (``side`` has every second of them, each the middle of eight), sorted by x."""
+        columns = np.flatnonzero(side.sum(axis=0) >= least)  # only these can hold one
+        padded = np.zeros((len(columns), side.shape[0] + 2), np.int8)
+        padded[:, 1:-1] = side[:, columns].T
+        edges = np.diff(padded, axis=1)
+        starts, ends = np.argwhere(edges == 1), np.argwhere(edges == -1)  # in step: by column, then row
+        long = ends[:, 1] - starts[:, 1] >= least
+        return np.stack([columns[starts[long, 0]], starts[long, 1] * 2 + 3, ends[long, 1] * 2 + 3], axis=1)
+
+    def _pair(self, sides: np.ndarray, width: int) -> list[tuple[int, int, int, int]]:
+        """Tiles from sides: a side, and the nearest one to its right that runs over the same
+        rows, a tile's width away."""
+        boxes: list[tuple[int, int, int, int]] = []
+        for x, top, bottom in sides.tolist():
+            tall = bottom - top
+            slack = max(6, tall // 10)
+            alike = sides[(np.abs(sides[:, 1] - top) <= slack) & (np.abs(sides[:, 2] - bottom) <= slack)]
+            near = alike[(alike[:, 0] >= x + self.min_aspect * tall) & (alike[:, 0] <= x + self.max_aspect * tall)]
+            if not len(near):
+                continue
+            other = near[near[:, 0].argmin()]
+            # Not a tile if a side runs between them most of the way: two tiles, or a tile and
+            # what is beside it.
+            inside = sides[(sides[:, 0] > x + 6) & (sides[:, 0] < other[0] - 6)]
+            if (np.minimum(inside[:, 2], bottom) - np.maximum(inside[:, 1], top) >= 0.7 * tall).any():
+                continue
+            boxes.append((x, min(top, int(other[1])), int(other[0]) + 1, max(bottom, int(other[2]))))
+        # Between two tiles there are two sides, one for each: of the boxes that are one tile found
+        # from either, the narrowest.
+        once: list[tuple[int, int, int, int]] = []
+        for box in sorted(boxes, key=lambda b: b[2] - b[0]):
+            slack = max(6, (box[3] - box[1]) // 10)
+            if not any(all(abs(a - b) <= slack for a, b in zip(box, other)) for other in once):
+                once.append(box)
+        # A box round two or more others is what holds tiles (a panel, the window), not one; of
+        # the boxes that overlap otherwise (something inside a tile that looked like sides), the larger.
+        def holds(a, b) -> bool:
+            return a[0] <= (b[0] + b[2]) // 2 <= a[2] and a[1] <= (b[1] + b[3]) // 2 <= a[3]
+
+        once = [a for a in once if sum(1 for b in once if b is not a and holds(a, b)) < 2]
+        kept: list[tuple[int, int, int, int]] = []
+        for box in sorted(once, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1])):
+            if not any(min(box[2], k[2]) - max(box[0], k[0]) > 4 and min(box[3], k[3]) - max(box[1], k[1]) > 4 for k in kept):
+                kept.append(box)
+        return kept
+
+    def _ends(self, frame: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """A box with its top and bottom where the tile begins and ends. The sides, found through
+        rows taken eight together and short of the rounded corners, put them a few pixels off: the
+        top is the row, near there, where most of the tile's width is lighter than the dark
+        panel two rows above it (its border, or its picture), and the bottom likewise. (Lighter:
+        the pill behind the name, near the bottom, is darker than what is round it.)"""
+        x0, y0, x1, y1 = box
+        height = frame.shape[0]
+        inner = frame[:, x0 + self.corner:x1 - self.corner]
+        if inner.shape[1] < 8:
+            return box
+
+        def begins(first: int, last: int, outside: int) -> list[float]:
+            """For each row from ``first`` to ``last``, the share of the tile's width that is
+            lighter than the panel ``outside`` rows away."""
+            if last <= first:
+                return []
+            near = inner[first + min(outside, 0):last + max(outside, 0)]
+            green, panel = near[..., 1].astype(np.int16), near.max(axis=2) <= self.panel_max  # dark: the panel, tinted by an outline beside it
+            here, there = (green[-outside:], green[:outside]) if outside < 0 else (green[:-outside], green[outside:])
+            plain = panel[:outside] if outside < 0 else panel[outside:]
+            return (plain & (here - there >= self.step)).mean(axis=1).tolist()
+
+        # Of the rows that are so along most of the width, the innermost: farther out may be a
+        # line beside the tiles.
+        first, last = max(y0 - 8, 2), min(y0 + 9, height)
+        tops = [y for y, found in zip(range(first, last), begins(first, last, -2)) if found >= 0.6]
+        first, last = max(y1 - 10, 0), min(y1 + 6, height - 2)
+        bottoms = [y for y, found in zip(range(first, last), begins(first, last, 2)) if found >= 0.6]
+        if tops:
+            y0 = tops[-1]
+        if bottoms:
+            y1 = bottoms[0] + 1
+        return x0, y0, x1, y1
+
+    def _laid_out(self, boxes: list[tuple[int, int, int, int]], width: int) -> list[list[tuple[int, int, int, int]]]:
+        """The groups of boxes laid out as tiles, each in reading order: boxes with another of
+        about their size a few pixels beside, above or below, joined, and with them the boxes in
+        a row with them (the tile of the person recording, kept apart from the others by the
+        strip's arrow)."""
+        gap = max(6, int(width * self.gap))
+
+        def slack(a, b) -> int:
+            return max(6, min(a[3] - a[1], b[3] - b[1]) // 10)
+
+        def in_row(a, b) -> bool:
+            return abs(a[1] - b[1]) <= slack(a, b) and abs(a[3] - b[3]) <= slack(a, b)
+
+        def beside(a, b) -> bool:
+            across = max(b[0] - a[2], a[0] - b[2])
+            down = max(b[1] - a[3], a[1] - b[3])
+            narrow, wide = sorted((a[2] - a[0], b[2] - b[0]))
+            overlap = min(a[2], b[2]) - max(a[0], b[0])
+            # One above the other: about as wide, or one as wide as two (the column's last tile).
+            return (in_row(a, b) and -2 <= across <= gap) or (-2 <= down <= gap and overlap >= 0.8 * narrow and narrow >= 0.4 * wide)
+
+        groups: list[list[tuple[int, int, int, int]]] = []
+        for box in boxes:
+            joined = [group for group in groups if any(beside(box, other) for other in group)]
+            groups = [group for group in groups if group not in joined] + [[box] + [b for group in joined for b in group]]
+        out = []
+        for group in groups:
+            if len(group) < 2:
+                continue
+            group = group + [a for a in boxes if a not in group and any(in_row(a, b) and max(b[0] - a[2], a[0] - b[2]) <= 4 * gap for b in group)]
+            # Reading order: rows top to bottom, each left to right.
+            rows: list[list[tuple[int, int, int, int]]] = []
+            for box in sorted(group, key=lambda b: b[1]):
+                for row in rows:
+                    if in_row(row[0], box):
+                        row.append(box)
+                        break
+                else:
+                    rows.append([box])
+            out.append([box for row in rows for box in sorted(row)])
+        return out
+
+    def _marked(self, frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+        x0, y0, x1, y1 = box
+        height, width, _ = frame.shape
+        reach, corner = self.reach, min(self.corner, (x1 - x0) // 4, (y1 - y0) // 4)
+        sides = (
+            frame[max(y0 - reach, 0):y0 + reach, x0 + corner:x1 - corner],
+            frame[y1 - reach:min(y1 + reach, height), x0 + corner:x1 - corner],
+            frame[y0 + corner:y1 - corner, max(x0 - reach, 0):x0 + reach].transpose(1, 0, 2),
+            frame[y0 + corner:y1 - corner, x1 - reach:min(x1 + reach, width)].transpose(1, 0, 2),
+        )
+        # Across the edge, the bluest pixel is the outline's middle, where the video's compression
+        # hasn't mixed it with what is beside it (a light-blue outline on a purple picture mixes
+        # to lavender at its edge).
+        shown = sorted(float(self.outline(np.take_along_axis(side, side[..., 2].argmax(axis=0)[None, :, None], axis=0)[0]).mean())
+                       if side.size else 0.0 for side in sides)
+        return sum(shown[1:]) / 3 >= self.outlined
+
+    def _bordered(self, frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+        """Whether the top and the bottom of a tile are Teams' border: a grey line a pixel or two
+        wide, lighter than what is just above it and just below, along most of the tile (looked
+        for a few pixels either way, as far as the sides put the ends off)."""
+        x0, y0, x1, y1 = box
+        height = frame.shape[0]
+        for y in (y0, y1 - 1):
+            band = frame[max(y - 9, 0):min(y + 10, height), x0 + self.corner:x1 - self.corner].astype(np.int16)
+            if band.shape[0] < 9 or not band.shape[1]:
+                continue
+            green, spread = band[..., 1], band.max(axis=2) - band.min(axis=2)
+            middle = green[2:-2]
+            lighter = (middle >= green[:-4] + self.line) & (middle >= green[4:] + self.line) & (spread[2:-2] <= 12) & (middle <= 160)
+            # A line: in one row, or two together, along most of the tile.
+            if (lighter[:-1] | lighter[1:]).mean(axis=1).max() < 0.6:
+                return False
+        return True
+
+    def _label(self, box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        x0, y0, x1, y1 = box
+        strip = int(min(max((y1 - y0) * self.label_share, self.label_min), y1 - y0))
+        return x0, y1 - strip, x0 + (x1 - x0) * 23 // 25, y1
+
+
+#: The layouts that are known. A recording is read with the one that finds tiles in most of it
+#: (choose_detector); Teams comes first, as Google Meet's detector finds tiles in Teams' strip too.
+DETECTORS: tuple[Detector, ...] = (Teams(), GoogleMeet())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -321,8 +604,9 @@ class _FewThreads:
 
 class PaddleReader:
     """Finds lines of text with PP-OCRv5's mobile detector and reads them with PP-OCRv6's small
-    recognizer (14 and 21 MB; on the sample they were chosen on, the recognizer read 192 of 198
-    name labels exactly, where TrOCR's base model, sixty times its size, read few).
+    recognizer (14 and 21 MB). They were chosen on name labels from a recording that is not
+    open data: the recognizer read nearly all of them exactly, where TrOCR's base model, sixty
+    times its size, read few. That has not been measured on open data.
 
     Both run on the processor: a recording's labels are a few hundred small pictures. The
     pictures are prepared here with Pillow, as the models' own code prepares them; Transformers'
@@ -354,43 +638,72 @@ class PaddleReader:
         self._recognize = PPOCRV6SmallRecForTextRecognition.from_pretrained(recognize, local_files_only=True).eval()
 
     def read(self, picture: np.ndarray) -> list[Line]:
-        import torch
         from PIL import Image
 
         self.load()
         height, width, _ = picture.shape
         big = np.asarray(Image.fromarray(picture).resize((width * self.scale, height * self.scale), Image.BICUBIC))
+        boxes = self._lines(self.likely(big) >= self.core)
+        if not boxes:
+            return []
+        # Each line, cut out with room around its core.
+        cuts = []
+        for x0, y0, x1, y1 in boxes:
+            pad_y, pad_x = int((y1 - y0) * 0.9) + 2, int((y1 - y0) * 0.8) + 2
+            cuts.append(big[max(y0 - pad_y, 0):y1 + pad_y, max(x0 - pad_x, 0):x1 + pad_x])
+        lines = []
+        for (x0, y0, x1, y1), (text, sure) in zip(boxes, self.recognize(cuts)):
+            if text:
+                lines.append(Line(text, sure, (x0 // self.scale, y0 // self.scale, -(-x1 // self.scale), -(-y1 // self.scale))))
+        return lines
+
+    def likely(self, picture: np.ndarray) -> np.ndarray:
+        """The detector's map of a picture (height x width x 3, RGB), as it is given: for each
+        pixel, how likely it is to be in the core of a line of text, 0 to 1. ``slidetext.py``
+        finds the lines of a whole page in it."""
+        import torch
+
+        self.load()
+        height, width, _ = picture.shape
         # The detector takes BGR, normalized as ImageNet, in a picture whose sides are multiples of 32.
-        padded = np.zeros(((big.shape[0] + 31) // 32 * 32, (big.shape[1] + 31) // 32 * 32, 3), np.float32)
-        padded[:big.shape[0], :big.shape[1]] = big[:, :, ::-1] / 255.0
+        padded = np.zeros(((height + 31) // 32 * 32, (width + 31) // 32 * 32, 3), np.float32)
+        padded[:height, :width] = picture[:, :, ::-1] / 255.0
         padded = (padded - np.array([0.406, 0.456, 0.485], np.float32)) / np.array([0.225, 0.224, 0.229], np.float32)
         with torch.no_grad(), _FewThreads():
             found = self._find(pixel_values=torch.from_numpy(np.ascontiguousarray(padded.transpose(2, 0, 1)[None])))
-        likely = found.last_hidden_state[0, 0].numpy()[:big.shape[0], :big.shape[1]] >= self.core
-        boxes = self._lines(likely)
-        if not boxes:
-            return []
-        # Each line, cut out with room around its core, at the recognizer's height.
+        return found.last_hidden_state[0, 0].numpy()[:height, :width]
+
+    def recognize(self, cuts: list[np.ndarray], batch: int | None = None) -> list[tuple[str, float]]:
+        """Reads lines of text cut out of a picture, each with room around it (RGB, any size):
+        for each, its text and how sure the recognizer is, 0 to 1 (``""`` and 0 for a cut it
+        reads nothing in). The cuts are brought to the recognizer's height and read together,
+        padded to the widest; with ``batch``, cuts of like width are read that many at a time,
+        which pads far less when they differ as much as a page's lines do."""
+        import torch
+        from PIL import Image
+
+        self.load()
         pieces = []
-        for x0, y0, x1, y1 in boxes:
-            pad_y, pad_x = int((y1 - y0) * 0.9) + 2, int((y1 - y0) * 0.8) + 2
-            cut = big[max(y0 - pad_y, 0):y1 + pad_y, max(x0 - pad_x, 0):x1 + pad_x]
+        for cut in cuts:
             wide = max(round(cut.shape[1] * self.line_height / cut.shape[0]), 8)
             pieces.append((np.asarray(Image.fromarray(cut).resize((wide, self.line_height), Image.BILINEAR), np.float32) / 255.0 - 0.5) / 0.5)
-        batch = np.zeros((len(pieces), self.line_height, max(max(p.shape[1] for p in pieces), self.line_width), 3), np.float32)
-        for i, piece in enumerate(pieces):
-            batch[i, :, :piece.shape[1]] = piece
-        with torch.no_grad(), _FewThreads():
-            read = self._recognize(pixel_values=torch.from_numpy(np.ascontiguousarray(batch.transpose(0, 3, 1, 2))))
-        lines = []
-        for (x0, y0, x1, y1), logits in zip(boxes, read.last_hidden_state):
-            sure, index = logits.max(dim=-1)
-            # One character for each run of the same guess; 0 is "nothing here".
-            keep = (index != 0) & (index != torch.cat([index.new_tensor([-1]), index[:-1]]))
-            text = "".join(self._characters[i] for i in index[keep].tolist()).strip()
-            if text:
-                lines.append(Line(text, float(sure[keep].mean()), (x0 // self.scale, y0 // self.scale, -(-x1 // self.scale), -(-y1 // self.scale))))
-        return lines
+        order = sorted(range(len(pieces)), key=lambda i: pieces[i].shape[1]) if batch else list(range(len(pieces)))
+        read: list[tuple[str, float]] = [("", 0.0)] * len(pieces)
+        for start in range(0, len(order), batch or max(len(order), 1)):
+            group = order[start:start + (batch or len(order))]
+            stack = np.zeros((len(group), self.line_height, max(max(pieces[i].shape[1] for i in group), self.line_width), 3), np.float32)
+            for row, i in enumerate(group):
+                stack[row, :, :pieces[i].shape[1]] = pieces[i]
+            with torch.no_grad(), _FewThreads():
+                found = self._recognize(pixel_values=torch.from_numpy(np.ascontiguousarray(stack.transpose(0, 3, 1, 2))))
+            for i, logits in zip(group, found.last_hidden_state):
+                sure, index = logits.max(dim=-1)
+                # One character for each run of the same guess; 0 is "nothing here".
+                keep = (index != 0) & (index != torch.cat([index.new_tensor([-1]), index[:-1]]))
+                text = "".join(self._characters[c] for c in index[keep].tolist()).strip()
+                if text:
+                    read[i] = (text, float(sure[keep].mean()))
+        return read
 
     @staticmethod
     def _lines(likely: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -414,14 +727,19 @@ class PaddleReader:
 
 
 def choose_detector(path: str | Path, frames: int, detectors: Iterable[Detector] = DETECTORS) -> Detector | None:
-    """The first detector that sees its layout in enough of a spread of the copy's frames."""
+    """Of the detectors that see their layout in enough of a spread of the copy's frames, the one
+    that sees it in the most; on a tie, the first. (One app's detector can find tiles in another's
+    layout now and then: Google Meet's finds them in Teams' strip as often as Teams' does, which
+    is why Teams comes first, and Teams' in a frame or two of a Meet grid.)"""
     step = max(frames // PROBES, 1)
     probes = [image for _, image in screen.frames(path, start=step // 2, step=step)]
+    best, most = None, 0
     for detector in detectors:
-        seen = sum(1 for image in probes if len(detector.tiles(image)) >= 1)
-        if probes and seen >= FOUND_SHARE * len(probes):
-            return detector
-    return None
+        looking = copy.copy(detector)  # what a detector remembers from frame to frame stays with this recording
+        seen = sum(1 for image in probes if len(looking.tiles(image)) >= 1)
+        if probes and seen >= FOUND_SHARE * len(probes) and seen > most:
+            best, most = detector, seen
+    return best
 
 
 class _Slot:
@@ -481,10 +799,64 @@ def _label_lines(readings: list[tuple[int, list[Line]]]) -> dict[int, Line]:
     return out
 
 
+#: How a meeting app shows that a name was cut short to fit its tile (Teams: "Hopper, Gr...").
+#: The reader reads the ellipsis as two dots or three. (One dot is not a cut: "Ada L." and
+#: "Smith, J." are names written with an initial. Teams' "Smith, J." that is really cut short
+#: just isn't taken for the whole name, see _names.)
+_ELLIPSIS = re.compile(r"\s*(?:\.{2,}|…)\s*$")
+#: A tag after a name, "(External)", "[Guest]": kept, but not part of the name when "Last, First"
+#: is turned round.
+_TAG = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
+
+
+def _cut(text: str) -> tuple[str, bool]:
+    """A reading without the ellipsis at its end, and whether it had one."""
+    stem = _ELLIPSIS.sub("", text)
+    return stem, stem != text
+
+
+def _same_label(a: str, b: str) -> bool:
+    """Whether two readings are one label (``_alike``), a label cut short being the start of the
+    whole one, however short the start."""
+    (stem_a, cut_a), (stem_b, cut_b) = _cut(a), _cut(b)
+    if _alike(stem_a, stem_b):
+        return True
+    if not (cut_a or cut_b):
+        return False
+    short, long = sorted((stem_a.casefold(), stem_b.casefold()), key=len)
+    if (cut_a and stem_a.casefold() != short) or (cut_b and stem_b.casefold() != short):
+        return False  # only what was cut can be the start of the other
+    return len(short) >= 3 and _edits(short, long[:len(short)]) <= max(1, len(short) // 7)
+
+
+def _letters(text: str) -> int:
+    return sum(ch.isalpha() for ch in text)
+
+
+def spelled(label: str) -> str:
+    """A name as it is kept, from the label it was read from: "Last, First", as directories
+    write names and Teams shows them, becomes "First Last", as people are called in the voice
+    library and the rest of the app; a label cut short keeps an ellipsis where it was cut
+    ("Hopper, Gr..." is "Gr… Hopper", and "Turing, ..." is "… Turing"); a tag after the name
+    stays after it ("Hopper, Grace (External)" is "Grace Hopper (External)")."""
+    tag = _TAG.search(label)
+    name, after = (label[:tag.start()], " " + tag.group().strip()) if tag and tag.start() else (label, "")
+    stem, cut = _cut(name)
+    parts = [part.strip() for part in stem.split(",")]
+    if len(parts) == 2 and parts[0] and all(len(part.split()) <= 3 for part in parts) and not any(ch.isdigit() for ch in stem):
+        last, first = parts
+        swapped = f"{first}… {last}" if cut and first else f"… {last}" if cut else f"{first} {last}" if first else last
+        return swapped + after
+    return label if not cut else f"{stem}…{after}"
+
+
 def _names(readings: list[list[tuple[int, list[Line]]]]) -> list[dict[int, str]]:
     """For each slot, the name on it at each frame it was read. Readings of one label are
-    brought to one spelling, the one read most; a reading seen too seldom to be a name (text
-    that passed in front) is left out."""
+    brought to one spelling, the one read most, or the whole label where it was cut short
+    elsewhere, and then to the form names are kept in (``spelled``); a reading seen too seldom
+    to be a name (text that passed in front) is left out, and so is one with fewer than two
+    letters (an icon beside the name, read as a character)."""
+    readings = [[(frame, [line for line in lines if _letters(line.text) >= 2]) for frame, lines in found] for found in readings]
     read = [_label_lines(found) for found in readings]
     counts: dict[str, int] = {}
     scores: dict[str, float] = {}
@@ -501,7 +873,7 @@ def _names(readings: list[list[tuple[int, list[Line]]]]) -> list[dict[int, str]]
     names: list[list[str]] = []
     for text in sorted(counts, key=lambda t: (-counts[t], -scores[t] / counts[t], t)):
         for group in names:
-            if _alike(group[0], text) and not any((text, other) in together for other in group):
+            if _same_label(group[0], text) and not any((text, other) in together for other in group):
                 group.append(text)
                 break
         else:
@@ -511,10 +883,20 @@ def _names(readings: list[list[tuple[int, list[Line]]]]) -> list[dict[int, str]]
     for group in names:
         seen = sum(counts[text] for text in group)
         if seen >= 2 and seen >= 0.02 * total:
+            # A label cut short with an ellipsis is its whole one wherever that was read (twice,
+            # to be sure of it): when the tile is wider, or its microphone's icon is gone.
+            first = group[0]
+            # (With more letters than the cut one: "Smith, J." is no more than "Smith, J...".)
+            uncut = [text for text in group if not _cut(text)[1] and counts[text] >= 2 and _letters(text) > _letters(first)]
+            if _cut(first)[1] and uncut:
+                first = uncut[0]
             # The whole label, if it was read whole often enough: a covered label reads as its start.
-            whole = max(group, key=len)
-            best = whole if counts[whole] >= 0.25 * counts[group[0]] and len(whole) > len(group[0]) and _alike(whole, group[0]) else group[0]
-            spelling.update({text: best for text in group})
+            whole = max(group, key=_letters)
+            if _cut(first)[1] or not _cut(whole)[1]:
+                best = whole if counts[whole] >= 0.25 * counts[first] and _letters(whole) > _letters(first) and _same_label(whole, first) else first
+            else:
+                best = first
+            spelling.update({text: spelled(best) for text in group})
     return [{frame: spelling[line.text] for frame, line in lines.items() if line.text in spelling} for lines in read]
 
 
@@ -582,7 +964,7 @@ def watch(pictures: Iterable[tuple[int, np.ndarray]], detector: Detector, reader
 def timeline(watched: Watched, step_ms: int) -> list[dict]:
     """The participants seen, each with the stretches their tile was marked as speaking::
 
-        [{"name": "Ada Lovelace", "boxes": [[8, 84, 428, 374]], "seenMs": 1967000,
+        [{"name": "Ada Lovelace", "boxes": [[8, 84, 428, 374]], "seenMs": 1795000,
           "marked": [[1000, 4500, 0], [9000, 12500, 0]]}, ...]
 
     A participant is a name: the tile is theirs wherever it is on the screen (``boxes``, the
@@ -649,10 +1031,10 @@ def measure(tiles: list[dict], turns: list[tuple[int, int, int]], nobody: Iterab
     whichever tile is marked, so those moments are evidence about nobody. Returns the part of
     ``names.evidence[<recording>].screen`` that is measured::
 
-        {"tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 532000, "silentMs": 72000, "silent": [...]}, ...],
-         "voices": {"1000": {"speechMs": 610000, "aloneMs": 467000, "markedMs": 461000,
-                             "names": [{"name": "Ada Lovelace", "ms": 442000, "moments": [{"t": 61000, "box": [...]}]}],
-                             "together": {"1001": 1200}}}}
+        {"tiles": [{"name": "Ada Lovelace", "box": [8, 84, 428, 374], "markedMs": 500000, "silentMs": 70000, "silent": [...]}, ...],
+         "voices": {"1000": {"speechMs": 600000, "aloneMs": 450000, "markedMs": 440000,
+                             "names": [{"name": "Ada Lovelace", "ms": 420000, "moments": [{"t": 60000, "box": [...]}]}],
+                             "together": {"1001": 1000}}}}
 
     Of a voice, ``aloneMs`` is the speech it had to itself, a second into each stretch (the
     app's mark lags), the microphone's moments left out; ``markedMs`` how much of that some
@@ -795,7 +1177,7 @@ def read(path: str | Path, info: dict, reader: TextReader, detectors: Iterable[D
     """Reads the kept copy of a recording's picture. Returns what the sidecar keeps of it
     (``screen[<recording>].read``)::
 
-        {"at": ..., "detector": "google-meet", "reader": ..., "frames": 3942, "readFrames": 3852, "stepMs": 500,
+        {"at": ..., "detector": "google-meet", "reader": ..., "frames": 3600, "readFrames": 3590, "stepMs": 500,
          "tiles": [...the timeline...]}
 
     ``readFrames`` is how many of the frames showed tiles. With no layout found: ``"detector":
@@ -808,7 +1190,7 @@ def read(path: str | Path, info: dict, reader: TextReader, detectors: Iterable[D
     detector = choose_detector(path, frames, detectors) if frames else None
     if detector is None:
         return result
-    watched = watch(screen.frames(path), detector, reader, frames, lambda f, phase=None: progress(0.05 + 0.9 * f, phase), cancelled)
+    watched = watch(screen.frames(path), copy.copy(detector), reader, frames, lambda f, phase=None: progress(0.05 + 0.9 * f, phase), cancelled)
     result.update(detector=detector.name, readFrames=int(np.any(watched.present, axis=0).sum()) if watched.present else 0,
                   tiles=timeline(watched, 1000 // fps))
     progress(1.0)

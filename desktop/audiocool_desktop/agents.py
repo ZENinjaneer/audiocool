@@ -47,7 +47,7 @@ INSTRUCTIONS = (
 
 #: What each kind of job does, as the Jobs page says it.
 JOB_STEPS = {"transcribe": "Transcribing", "screen": "Reading the screen", "voices": "Matching voices",
-             "speakers": "Telling voices apart", "recap": "Writing the summary"}
+             "speakers": "Telling voices apart", "recap": "Writing the summary", "slides": "Finding the slides"}
 
 
 class BadCall(Exception):
@@ -216,8 +216,9 @@ class Agents:
                   "max_lines": {"type": "integer", "minimum": 1, "maximum": 3000, "default": 600, "description": "Most transcript lines in one answer."}},
                  self.get_transcript, required=["meeting"]),
             Tool("search", "Search",
-                 "Search every meeting's transcript, notes and titles: every word must be there, in any case and with or without "
-                 "accents. Each hit has its meeting, the moment, who spoke (for words that were said) and the text.",
+                 "Search every meeting's transcript, notes, titles and the words on the slides shown in it: every word must be "
+                 "there, in any case and with or without accents. Each hit has its meeting, its kind (\"speech\", \"note\", "
+                 "\"photo\", \"slide\", \"title\"), the moment, who spoke (for words that were said) and the text.",
                  {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}},
                  self.search, required=["query"]),
             Tool("list_action_items", "List action items",

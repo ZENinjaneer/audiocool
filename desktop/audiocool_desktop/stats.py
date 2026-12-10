@@ -235,8 +235,8 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
                        screens: dict[str, dict] | None = None) -> dict:
     """The figures of a session (see the module's own description of each)::
 
-        {"rows": [{"kind": "person", "name": "Ada Lovelace", "named": True, "voices": [1000], "speechMs": 610000, "share": 0.41,
-                   "words": 1620, "wordShare": 0.43, "wordsPerMinute": 159.3, "turns": 48, "longestTurnMs": 71000, "markedMs": 532000},
+        {"rows": [{"kind": "person", "name": "Ada Lovelace", "named": True, "voices": [1000], "speechMs": 600000, "share": 0.41,
+                   "words": 1600, "wordShare": 0.43, "wordsPerMinute": 160.0, "turns": 48, "longestTurnMs": 70000, "markedMs": 500000},
                   {"kind": "room", "name": "Grace Hopper", ..., "people": [{"kind": "person", ...}, ...]},
                   {"kind": "missed", "name": "Alan Turing", "voices": [], "speechMs": 0, ..., "markedMs": 224000, "silentMs": 216000},
                   {"kind": "unattributed", "name": None, "voices": [1003], "shownAs": ["Speaker 4"], ...}],

@@ -13,6 +13,9 @@ numpy==2.5.3
 pillow==13.0.0          # frames of a meeting's screen for the text reader, and the crops the page shows
 sherpa-onnx==2.0.3      # runs the phone's voiceprint model (the voice library)
 
+# Slides
+scipy==1.18.1           # groups what changes together in a meeting's picture, and the lines of text on a slide (librosa needs it too)
+
 # Server
 fastapi==0.142.2
 uvicorn[standard]==0.54.0

@@ -117,9 +117,10 @@ def test_a_meeting_sent_with_its_pictures_is_read_like_an_imported_video(env):
     assert env.client.get("/api/v1/streams", headers=env.auth).json()["streams"][0]["frames"] == 160
     done = end(env, s)
     assert done["frames"] == 160 and 80_000 <= done["durationMs"] <= 80_100
-    # One job is the phone's business, the transcription. The reading of the screen is queued behind it.
+    # One job is the phone's business, the transcription. The reading of the screen is queued behind it,
+    # and the finding of the slides behind that: the reading of the screen makes the copy they are found in.
     assert [j["model"] for j in done["jobs"]] == ["fake-best"]
-    assert [(j["kind"], j["status"]) for j in env.app.jobs.for_session(sid)] == [("transcribe", "queued"), ("screen", "queued")]
+    assert [(j["kind"], j["status"]) for j in env.app.jobs.for_session(sid)] == [("transcribe", "queued"), ("screen", "queued"), ("slides", "queued")]
     assert sorted(p.name for p in folder.iterdir()) == ["audiocool-desktop.json", "notes.md", "recording-1.m4a", "screen-1.frames", "session.json"]
     env.app.jobs.start()
     env.wait_jobs()
@@ -135,7 +136,7 @@ def test_a_meeting_sent_with_its_pictures_is_read_like_an_imported_video(env):
     assert sorted(seen) == list(range(160))
     assert seen[0] == seen[75] == [True, False, False, False] and seen[76] == seen[79] == seen[156] == [False] * 4 and seen[80] == seen[155] == [False, True, False, False]
     # It was read as an imported video's is, and the names on the tiles went to the speakers.
-    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done")]
+    assert [(j["kind"], j["status"]) for j in d["jobs"]] == [("transcribe", "done"), ("screen", "done"), ("slides", "done")]
     assert d["jobs"][1]["info"] == "4 tiles on the screen, 4 with a name read. The transcript's speakers were told apart by the screen. 2 of 2 voices point at a name."
     assert shown["read"]["detector"] == "google-meet" and shown["read"]["frames"] == shown["read"]["readFrames"] == 160
     assert [(t["name"], t["markedMs"], t["silentMs"]) for t in shown["read"]["tiles"]] == [(ADA, 38000, 0), (GRACE, 38000, 0), (ALAN, 0, 0), (BOT, 0, 0)]
@@ -314,7 +315,7 @@ def test_a_server_stopped_in_good_order_and_one_whose_sender_never_returns(env):
     env.wait_jobs()
     folder = folder_of(env, s["sessionId"])
     assert shades(folder / "screen-1.mp4") == [40, 80] and not (folder / "screen-1.frames").exists()
-    assert [(j["kind"], j["status"]) for j in env.app.jobs.for_session(s["sessionId"])] == [("transcribe", "done"), ("screen", "done")]
+    assert [(j["kind"], j["status"]) for j in env.app.jobs.for_session(s["sessionId"])] == [("transcribe", "done"), ("screen", "done"), ("slides", "done")]
 
 
 def test_a_job_stopped_while_the_copy_is_made_starts_over(env):
@@ -337,7 +338,7 @@ def test_a_job_stopped_while_the_copy_is_made_starts_over(env):
     # "Work out who is who again" reads the copy again; there is nothing left to make it of.
     assert [j["kind"] for j in env.ui("POST", f"/sessions/{done['sessionId']}/who").json()["jobs"]] == ["screen"]
     env.wait_jobs()
-    assert [j["status"] for j in env.app.jobs.for_session(done["sessionId"])] == ["done", "done", "done"]
+    assert [j["status"] for j in env.app.jobs.for_session(done["sessionId"])] == ["done", "done", "done", "done"]
 
 
 def test_a_session_deleted_while_its_pictures_arrive(env):

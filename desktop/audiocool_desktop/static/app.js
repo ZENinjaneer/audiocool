@@ -52,6 +52,9 @@
     info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5h.01"/></svg>',
     target: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3.2M12 17.8V21M3 12h3.2M17.8 12H21"/></svg>',
     arrowdown: '<svg viewBox="0 0 24 24"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>',
+    right: '<svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>',
+    up: '<svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>',
+    slide: '<svg viewBox="0 0 24 24"><path d="M3 4h18M4.5 4v10a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V4M12 15.5V19m-3.5 2L12 19l3.5 2"/><path d="M8 8.5h8M8 11.5h5"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -147,9 +150,9 @@
   };
   /** What a job that isn't a transcription is doing, what it is for (said while it runs), and
    * what is said when it is done. A summary (the recap) is the session's, not a recording's. */
-  const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart', recap: 'Writing the summary' };
+  const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart', recap: 'Writing the summary', slides: 'Finding the slides' };
   const JOB_AIMS = { screen: 'working out who is who', voices: 'working out who is who', speakers: 'working out who is who' };
-  const JOB_DONE = { screen: 'The screen has been read', voices: 'Voices matched', speakers: 'Voices told apart', recap: 'Summary written' };
+  const JOB_DONE = { screen: 'The screen has been read', voices: 'Voices matched', speakers: 'Voices told apart', recap: 'Summary written', slides: 'The slides have been looked for' };
   const jobDoes = (j, what) => JOB_KINDS[j.kind] || what;
 
   function closeMenus(except) {
@@ -417,8 +420,12 @@
         if (h.atMs != null) p.set('t', h.atMs);
         if (h.noteId) p.set('note', h.noteId);
         if (h.line != null) p.set('line', h.line);
+        // Words on a slide: the session plays from the moment the slide came up, not a hair before.
+        if (h.kind === 'slide') p.set('slide', h.slide != null ? h.slide : h.atMs);
         return `#/session/${encodeURIComponent(h.sessionId)}?${p}`;
       };
+      const KIND_WORDS = { note: 'Note', speech: 'Transcript', title: 'Title', photo: 'On a photo', slide: 'On a slide' };
+      const KIND_ICONS = { note: 'note', speech: 'speech', title: 'heading', photo: 'image', slide: 'slide' };
       el.innerHTML = out(html`
         <div class="page-head"><div><h1>Search</h1>
           <div class="sub">${data.total ? html`${plural(data.total, 'match')} for “${q}”${data.truncated ? ` (showing ${data.hits.length})` : ''}` : html`Nothing matches “${q}”`}</div></div></div>
@@ -428,7 +435,7 @@
             <div class="hit-group-head"><a href="#/session/${encodeURIComponent(sid)}">${hits[0].sessionTitle || 'Untitled'}</a>
               <span class="muted small">${fmtDateTime(hits[0].sessionCreatedAt)}</span><span class="muted small">· ${plural(hits.length, 'match')}</span></div>
             ${hits.map((h) => html`<a class="hit" href="${hitLink(h)}">
-              <span class="kind ${h.kind}" title="${{ note: 'Note', speech: 'Transcript', title: 'Title', photo: 'On a photo' }[h.kind]}">${icon({ note: 'note', speech: 'speech', title: 'heading', photo: 'image' }[h.kind])}</span>
+              <span class="kind ${h.kind}" title="${KIND_WORDS[h.kind]}" role="img" aria-label="${KIND_WORDS[h.kind]}">${icon(KIND_ICONS[h.kind])}</span>
               <span class="chip">${h.kind === 'title' ? 'title' : h.label || '—'}</span>
               <span>${highlight(h.text, h.matches)}</span></a>`)}
           </div>`;
@@ -445,6 +452,31 @@
   const LINE_LEAD_MS = 150; // a transcript line starts a hair early so its first word is heard whole
   /** Within a speaker's turn a new paragraph begins after a pause this long, or this many lines, or this much time. */
   const PARA_PAUSE_MS = 2000, PARA_LINES = 5, PARA_MS = 40000;
+  /** A slide is taken to be up from a hair before its moment: the audio's clock, set to a slide's
+   * start, can read back a little short of it. */
+  const SLIDE_SLACK_MS = 5;
+  /** How near a slide's mark on the seek bar a click has to be to play from that slide, at most
+   * (in pixels): less where the marks are close, so that a click between them still seeks. */
+  const SLIDE_SNAP_PX = 5;
+  /** How many of the slides' small pictures are fetched at once, after the one pointed at. */
+  const SLIDE_THUMBS_AT_ONCE = 4;
+  /** A speaker's picture is a square this share of their tile's shorter side, centred across
+   * it and this far down it (above the middle: the name is along the bottom). */
+  const FACE_SHARE = 0.72, FACE_MIDDLE = 0.45;
+  /** Whether the current slide's picture is folded away, in this browser: for every session.
+   * Until somebody chooses, it is folded on a narrow window, where it would stand over the
+   * transcript and leave little of it in view, and shown on a wide one. */
+  const slideFold = {
+    chosen: (() => { try { const v = localStorage.getItem('ac-slide-folded'); return v === '1' ? true : v === '0' ? false : null; } catch (e) { return null; } })(),
+    get on() { return this.chosen != null ? this.chosen : window.matchMedia('(max-width: 1039px)').matches; },
+    set(on) {
+      this.chosen = on;
+      try { localStorage.setItem('ac-slide-folded', on ? '1' : '0'); } catch (e) { /* kept for this visit only */ }
+    },
+  };
+  /** How wide a speaker's picture is asked for (the server scales it down to that): about four
+   * times the size it is shown at, sharp on a screen of high density. */
+  const FACE_FETCH_PX = 88;
   const audio = $('#audio');
   /** What the models can be given of a meeting recorded with the microphone beside it, as said on the page. */
   const MADE_OF = { both: 'both channels, in step', meeting: 'the meeting\'s sound only', mic: 'the microphone only' };
@@ -626,6 +658,7 @@
               <button class="icon-btn" type="button" data-menu id="more" aria-label="More">${icon('dots')}</button>
               <div class="menu-pop" hidden>
                 ${recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : ''}
+                ${slidesFindable() ? html`<button type="button" data-find-slides>${icon('slide')}<span>${slidesLookedFor() ? 'Find the slides again' : 'Find the slides'}<span class="desc">What was shared, in the screen video kept of ${s().recordings.length > 1 ? 'each recording' : 'this meeting'}</span></span></button>` : ''}
                 <button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>
                 <div class="hr"></div>
                 <button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">Removes the folder from the library</span></span></button>
@@ -645,6 +678,7 @@
         ${recs.length ? html`<div class="player" id="player"></div>` : ''}
         <div class="session-body" id="session-body">
           <aside class="card side" id="side" aria-label="About this session">
+            <section class="slide-now" id="slide-now" aria-label="The slide on screen" hidden></section>
             <div class="tabs" role="tablist" aria-label="About this session" id="side-tabs"></div>
             <div class="tab-panels" id="tab-panels">
               <div class="tab-panel" id="tab-summary" role="tabpanel" hidden></div>
@@ -672,6 +706,7 @@
       renderDetails();
       renderTranscript();
       renderTabs();
+      renderSlide();
       renderBanner();
     }
 
@@ -840,6 +875,9 @@
       const hear = hearing.choices(info);
       const markers = linkedNotes().map((n) => html`<div class="seek-marker" data-note="${n.id}" style="left:${at(n.offsetMs)}%"></div>`);
       const flags = flagged().map((g) => html`<div class="seek-flag" data-review-ms="${g.s}" data-what="${g.what}" style="left:${at(g.s)}%;width:${Math.max(0, at(g.e) - at(g.s))}%"></div>`);
+      // Where a slide came up: a thin cut through the track, as chapters are marked. (Its clicks
+      // are worked out from where the pointer is, not by the mark: they are a few pixels apart.)
+      const cuts = slideList().map((x, k) => html`<div class="seek-slide" data-slide="${k}" style="left:${at(x.t)}%" aria-hidden="true"></div>`);
       box.innerHTML = out(html`
         <div class="player-row">
           <button class="icon-btn" id="back" type="button" title="Back 10 s (the ← key: 5 s)" aria-label="Back 10 seconds">${icon('back')}</button>
@@ -847,8 +885,8 @@
           <button class="icon-btn" id="fwd" type="button" title="Forward 10 s (the → key: 5 s)" aria-label="Forward 10 seconds">${icon('fwd')}</button>
           <span class="time" id="time">00:00</span>
           <div class="seek" id="seek" role="slider" aria-label="Position" aria-valuemin="0" aria-valuemax="${Math.round(total / 1000)}" tabindex="0">
-            <div class="seek-track"></div><div class="seek-fill"></div>${markers}${flags}<div class="seek-thumb"></div>
-            <div class="seek-hover" hidden></div>
+            <div class="seek-track"></div><div class="seek-fill"></div>${cuts}${markers}${flags}<div class="seek-thumb"></div>
+            <div class="seek-hover" hidden><img class="seek-pic" alt="" hidden><span class="seek-said"></span></div>
           </div>
           <span class="time total">${fmtTime(total)}</span>
           <select class="select speed" id="speed" aria-label="Playback speed">
@@ -871,16 +909,56 @@
     }
 
     function bindSeek(bar) {
-      const tip = $('.seek-hover', bar);
+      const tip = $('.seek-hover', bar), pic = $('.seek-pic', tip), said = $('.seek-said', tip);
       const frac = (e) => { const r0 = bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r0.left) / r0.width)); };
-      let dragging = false;
+      let dragging = false, near = null, fetched = false;
+      /** The slide whose mark the pointer is on, if it is on one: within a few pixels of it, and
+       * nearer to it than to the marks beside it. */
+      const slideMarkAt = (e) => {
+        const items = slideList(), total = durationMs();
+        if (!items.length || !total) return -1;
+        const r0 = bar.getBoundingClientRect(), x = e.clientX - r0.left, px = (k) => (items[k].t / total) * r0.width;
+        const { i } = slideAt((x / r0.width) * total);
+        let best = -1, gap = Infinity;
+        for (const k of [i, i + 1]) if (k >= 0 && k < items.length && Math.abs(px(k) - x) < gap) { best = k; gap = Math.abs(px(best) - x); }
+        if (best < 0) return -1;
+        const room = Math.min(best > 0 ? px(best) - px(best - 1) : Infinity, best + 1 < items.length ? px(best + 1) - px(best) : Infinity);
+        return gap <= Math.min(SLIDE_SNAP_PX, room / 3) ? best : -1;
+      };
+      const markNear = (k) => {
+        if (near) near.classList.remove('near');
+        near = k >= 0 ? bar.querySelector(`.seek-slide[data-slide="${k}"]`) : null;
+        if (near) near.classList.add('near');
+      };
       bar.addEventListener('pointerdown', (e) => {
         const m = e.target.closest('.seek-marker');
         if (m) { const n = s().notes.find((x) => x.id === m.dataset.note); if (n) playNote(n); return; }
         const flag = e.target.closest('.seek-flag');
         if (flag) { seekTo(Math.max(0, Number(flag.dataset.reviewMs)), true); return; }
+        const k = slideMarkAt(e);
+        if (k >= 0) { seekTo(slideList()[k].t, true); return; }
         dragging = true; bar.setPointerCapture(e.pointerId);
         seekTo(frac(e) * durationMs());
+      });
+      bar.addEventListener('pointerenter', (e) => {
+        // The small pictures of the slides, fetched the first time the bar is pointed at, so
+        // that running along it shows each at once: the one under the pointer first, alone (the
+        // tip shows it as it arrives), then the others, nearest first, a few at a time.
+        if (fetched) return;
+        fetched = true;
+        const items = slideList(), total = durationMs();
+        if (!items.length || !total) return;
+        const from = Math.max(0, slideAt(frac(e) * total).i);
+        const order = items.map((_, k) => k).filter((k) => k !== from).sort((a, b) => Math.abs(a - from) - Math.abs(b - from));
+        const loading = []; // (kept, so that none is dropped before it has loaded)
+        const fetch = (k, then) => {
+          const img = new Image();
+          loading.push(img);
+          img.onload = img.onerror = then;
+          img.src = items[k].thumb;
+        };
+        const next = () => { if (order.length && bar.isConnected) fetch(order.shift(), next); };
+        fetch(from, () => { for (let n = 0; n < SLIDE_THUMBS_AT_ONCE; n++) next(); });
       });
       bar.addEventListener('pointermove', (e) => {
         const f = frac(e);
@@ -889,12 +967,28 @@
         const m = e.target.closest('.seek-marker');
         const note = m ? s().notes.find((x) => x.id === m.dataset.note) : null;
         const flag = e.target.closest('.seek-flag');
+        // Elsewhere, the slide on screen at that moment; on a slide's mark, that slide from its start.
+        const k = note || flag || dragging ? -1 : slideMarkAt(e);
+        markNear(k);
+        const items = slideList(), up = k >= 0 ? null : slideAt(ms);
+        const slide = note || flag ? null : k >= 0 ? items[k] : up.up ? items[up.i] : null;
+        const n = slide ? items.indexOf(slide) : -1;
+        const when = note ? note.offsetMs : flag ? Number(flag.dataset.reviewMs) : k >= 0 ? slide.t : ms;
+        said.innerHTML = out(html`${fmtTime(when)}${slide ? html`<span class="slide-tip"> · Slide ${n + 1}</span>` : ''}${note ? html`<span class="note-tip">${note.text.slice(0, 120)}</span>` : flag ? html`<span class="note-tip">${flag.dataset.what}</span>` : ''}`);
+        if (slide) {
+          if (pic.getAttribute('src') !== slide.thumb) { pic.style.aspectRatio = `${slide.width || 16} / ${slide.height || 9}`; pic.src = slide.thumb; }
+          pic.alt = `Slide ${n + 1}`;
+        }
+        pic.hidden = !slide;
+        tip.classList.toggle('has-pic', !!slide);
         tip.hidden = false;
-        tip.style.left = `${f * 100}%`;
-        tip.innerHTML = out(html`${fmtTime(note ? note.offsetMs : flag ? Number(flag.dataset.reviewMs) : ms)}${note ? html`<span class="note-tip">${note.text.slice(0, 120)}</span>` : flag ? html`<span class="note-tip">${flag.dataset.what}</span>` : ''}`);
+        // Centred over the pointer, and kept inside the window where the bar runs to its edge.
+        const r0 = bar.getBoundingClientRect(), half = tip.offsetWidth / 2;
+        const x = Math.min(Math.max(e.clientX, half + 6), document.documentElement.clientWidth - half - 6);
+        tip.style.left = `${x - r0.left}px`;
       });
       bar.addEventListener('pointerup', () => { dragging = false; });
-      bar.addEventListener('pointerleave', () => { tip.hidden = true; });
+      bar.addEventListener('pointerleave', () => { tip.hidden = true; markNear(-1); });
       bar.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowLeft') { seekBy(-5000); e.preventDefault(); e.stopPropagation(); }
         if (e.key === 'ArrowRight') { seekBy(5000); e.preventDefault(); e.stopPropagation(); }
@@ -933,7 +1027,246 @@
       if (time) time.textContent = fmtTime(pos);
       if (bar) { bar.setAttribute('aria-valuenow', String(Math.round(pos / 1000))); bar.setAttribute('aria-valuetext', `${fmtTime(pos)} of ${fmtTime(total)}`); }
       markActive(pos);
+      markSlide(pos);
     }
+
+    // -- slides: what was shared on the screen, in step with the audio ---------------------
+    /** The slides found in the recording shown ({at, items}), or null where they haven't been
+     * looked for. A slide is a recording's, as its transcript is. */
+    const slideSet = () => (rec() && data.slides && data.slides[rec().id]) || null;
+    const slideList = () => { const x = slideSet(); return x && Array.isArray(x.items) ? x.items : []; };
+    /** The slide pictured at ``pos``: the last to have come up by then (``i``, -1 before the
+     * first), and whether it is still up then or nothing has been shared since (``up``). */
+    function slideAt(pos) {
+      const items = slideList();
+      let i = -1, lo = 0, hi = items.length - 1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (items[mid].t <= pos + SLIDE_SLACK_MS) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+      return { i, up: i >= 0 && pos + SLIDE_SLACK_MS < items[i].end };
+    }
+    /** Whether a recording of the session has a kept picture to find slides in, and whether every
+     * such one has had them looked for. */
+    const keptPictures = () => s().recordings.filter((x) => data.who.screens[x.id] && data.who.screens[x.id].kept);
+    const slidesFindable = () => keptPictures().length > 0;
+    const slidesLookedFor = () => keptPictures().every((x) => data.slides && data.slides[x.id]);
+    /** Whether the slides of a recording are being looked for (its own job, not another's). */
+    const slidesBusy = (recId) => data.jobs.some((j) => j.kind === 'slides' && j.recordingId === recId && (j.status === 'queued' || j.status === 'running'));
+    /** A slide's words for a screen reader: its number and, where they were read, its first words. */
+    function slideAlt(k) {
+      const x = slideList()[k], words = String((x && x.text) || '').split('\n').map((l) => l.trim()).filter(Boolean).join('. ');
+      return `Slide ${k + 1} of ${slideList().length}${words ? `: ${words.length > 160 ? `${words.slice(0, 157)}…` : words}` : ''}`;
+    }
+    /** The shape of the panel's picture box for a recording's slides: the one most of the time is
+     * spent on (each slide's width over its height, weighed by how long it was up: the shape at
+     * the middle of that time), within reason. A shared screen that is tall, or very wide, or a
+     * slide of another shape, is letterboxed in it. It doesn't change while the audio plays. */
+    function slideShape(items) {
+      const shaped = items.map((x) => ({ r: (x.width || 16) / (x.height || 9), w: Math.max(1, (x.end || 0) - (x.t || 0)) })).sort((a, b) => a.r - b.r);
+      const half = shaped.reduce((sum, x) => sum + x.w, 0) / 2;
+      let seen = 0, shape = shaped.length ? shaped[0].r : 16 / 9;
+      for (const x of shaped) { seen += x.w; shape = x.r; if (seen >= half) break; }
+      return Math.min(2.4, Math.max(1.25, shape));
+    }
+    /** The slide pictured and how (the key markSlide compares), and whether its words are open. */
+    let slideShown = null, slideWords = false;
+
+    /** The current slide, at the top of the panel beside the transcript: its picture (a click
+     * enlarges it), which slide of how many, the way to the one before and after, its words, and
+     * the fold. Only where the recording has slides. The box keeps one size while the audio
+     * plays, so nothing round it moves: where nothing is shared at the moment, it shows the slide
+     * shown last, faded, and says so; before the first, the first, faded, and when it comes up. */
+    function renderSlide() {
+      const box = $('#slide-now', el);
+      if (!box) return;
+      const items = slideList();
+      slideShown = null;
+      box.hidden = !items.length;
+      $('#side', el).classList.toggle('has-slide', items.length > 0);
+      if (!items.length) { box.innerHTML = ''; return; }
+      const folded = slideFold.on, anyWords = items.some((x) => x.text && x.text.trim());
+      // (The words go with the picture: folded away, they are too, and "Text" says so.)
+      const wordsOpen = slideWords && !folded;
+      box.classList.toggle('folded', folded);
+      box.innerHTML = out(html`
+        <div class="slide-head">
+          <h3 class="slide-count" id="slide-count" aria-live="off"></h3>
+          <span class="grow"></span>
+          <button class="icon-btn sm" type="button" id="slide-prev" aria-label="The slide before" title="The slide before">${icon('left')}</button>
+          <button class="icon-btn sm" type="button" id="slide-next" aria-label="The slide after" title="The slide after">${icon('right')}</button>
+          ${anyWords ? html`<button class="slide-words-btn" type="button" id="slide-words-btn" aria-expanded="${wordsOpen ? 'true' : 'false'}" aria-controls="slide-words" title="The words read on the slide">Text</button>` : ''}
+          <button class="icon-btn sm slide-fold" type="button" id="slide-fold" aria-expanded="${folded ? 'false' : 'true'}" aria-label="${folded ? 'Show the slide' : 'Fold the slide away'}" title="${folded ? 'Show the slide' : 'Fold the slide away'}">${icon(folded ? 'down' : 'up')}</button>
+        </div>
+        <button class="slide-pic" type="button" id="slide-pic" style="aspect-ratio: ${slideShape(items).toFixed(3)}" title="Enlarge the slide" ${folded ? 'hidden' : ''}>
+          <img alt="" id="slide-img" decoding="async"><span class="slide-off" id="slide-off" hidden></span></button>
+        ${anyWords ? html`<div class="slide-words" id="slide-words" role="region" aria-label="The words on the slide" tabindex="0" ${wordsOpen ? '' : 'hidden'}></div>` : ''}`);
+      $('#slide-prev', box).addEventListener('click', () => stepSlide(-1));
+      $('#slide-next', box).addEventListener('click', () => stepSlide(1));
+      $('#slide-pic', box).addEventListener('click', () => { const { i } = slideAt(audio.currentTime * 1000); openSlide(Math.max(0, i)); });
+      $('#slide-fold', box).addEventListener('click', () => {
+        slideFold.set(!slideFold.on);
+        renderSlide();
+        const fold = $('#slide-fold', el);
+        if (fold) fold.focus();
+      });
+      const wordsBtn = $('#slide-words-btn', box);
+      if (wordsBtn) wordsBtn.addEventListener('click', () => {
+        // Folded, "Text" shows the picture and the words; else it opens or closes the words.
+        if (slideFold.on) { slideFold.set(false); slideWords = true; } else slideWords = !slideWords;
+        renderSlide();
+        const b = $('#slide-words-btn', el);
+        if (b) b.focus();
+      });
+      markSlide(audio.src ? audio.currentTime * 1000 : 0);
+    }
+
+    /** Brings the current slide up to date with the playback: only where the slide pictured, or
+     * whether it is up, has changed (the picture is swapped, nothing else is drawn again). Folded
+     * away, the picture isn't fetched: it is set when the panel is unfolded (renderSlide). */
+    function markSlide(pos) {
+      const box = $('#slide-now', el), items = slideList();
+      if (!box || box.hidden || !items.length) return;
+      const { i, up } = slideAt(pos);
+      const key = `${i}:${up}`;
+      if (key === slideShown) return;
+      slideShown = key;
+      const k = Math.max(0, i), x = items[k], folded = box.classList.contains('folded');
+      const img = $('#slide-img', box), off = $('#slide-off', box);
+      const faded = !up;
+      off.hidden = !faded;
+      off.textContent = i < 0 ? `First slide at ${fmtTime(x.t)}` : faded ? 'Nothing shared now' : '';
+      // (The picture's words are the button's name, as a screen reader says it: a click on it enlarges it.)
+      img.alt = `${slideAlt(k)}${faded ? ` (${off.textContent.toLowerCase()})` : ''}`;
+      if (!folded) {
+        // (The picture shown stays until the next one has loaded: the browser swaps them then.)
+        if (img.getAttribute('src') !== x.url) img.src = x.url;
+        if (items[k + 1]) new Image().src = items[k + 1].url; // the next, ready for when it comes up
+      }
+      $('#slide-pic', box).classList.toggle('off', faded);
+      $('#slide-count', box).textContent = i < 0 ? plural(items.length, 'slide') : `Slide ${i + 1} of ${items.length}`;
+      $('#slide-prev', box).disabled = i < 0 || (up && i === 0);
+      $('#slide-next', box).disabled = i >= items.length - 1;
+      const words = $('#slide-words', box);
+      if (words) {
+        const text = i >= 0 ? String(x.text || '').trim() : '';
+        words.textContent = text || (i < 0 ? 'No slide is up yet.' : 'No words were read on this slide.');
+        words.classList.toggle('none', !text);
+      }
+    }
+
+    /** Seeks the audio to the start of the slide before the one pictured, or after it. (Where
+     * nothing is shared at the moment, the one before is the faded one pictured.) */
+    function stepSlide(by) {
+      const items = slideList();
+      const { i, up } = slideAt(audio.currentTime * 1000);
+      const k = by < 0 ? (up ? i - 1 : i) : i + 1;
+      if (k < 0 || k >= items.length) return;
+      seekTo(items[k].t);
+    }
+
+    /** A slide enlarged over the page: the arrow keys go through the slides (the audio stays
+     * where it is until "Play from this slide"), Escape or a click beside it closes it. It holds
+     * the slide's id, not its place or its element: the page may be drawn again under it (a
+     * rename, a job that ends, the slides found again), and the slide is found again in what is
+     * drawn then. */
+    let slideView = null; // { box, id, said }
+    const slideViewAt = () => (slideView ? slideList().findIndex((x) => x.id === slideView.id) : -1);
+    function openSlide(k) {
+      closeSlide(false);
+      const box = document.createElement('div');
+      box.className = 'slide-view';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      // What a step says to a screen reader: a polite word of its own, kept while the card is drawn anew.
+      const said = document.createElement('div');
+      said.className = 'sr-only';
+      said.setAttribute('aria-live', 'polite');
+      box.append(said);
+      document.body.append(box);
+      slideView = { box, id: null, said };
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('button'), at = slideViewAt();
+        if (b && b.dataset.go) { stepView(Number(b.dataset.go)); return; }
+        if (b && 'play' in b.dataset) { const x = slideList()[at]; closeSlide(); if (x) seekTo(x.t, true); return; }
+        if (b && 'close' in b.dataset) { closeSlide(); return; }
+        if (b && 'words' in b.dataset) { slideViewWords = !slideViewWords; showSlide(at, false); return; }
+        if (!e.target.closest('.slide-view-card')) closeSlide();
+      });
+      showSlide(k, false);
+      $('[data-close]', box).focus();
+    }
+    /** Goes to the slide before or after the one enlarged; closes the view if that slide is gone. */
+    function stepView(by) {
+      const at = slideViewAt();
+      if (at < 0) { closeSlide(); return; }
+      showSlide(at + by, true);
+    }
+    let slideViewWords = false;
+    function showSlide(k, announce) {
+      const items = slideList();
+      if (!slideView || k < 0 || k >= items.length) return;
+      slideView.id = items[k].id;
+      const x = items[k], first = x.again != null ? items.find((y) => y.id === String(x.again)) : null;
+      const text = String(x.text || '').trim();
+      // The keyboard's place stays where it was (on the arrow it pressed, where that is still
+      // there to press), though the card is drawn anew.
+      const was = document.activeElement, inBox = slideView.box.contains(was);
+      const place = !inBox ? null : was.dataset.go ? `[data-go="${was.dataset.go}"]` : was.dataset.words != null ? '[data-words]' : was.dataset.play != null ? '[data-play]' : '[data-close]';
+      slideView.box.setAttribute('aria-label', `Slide ${k + 1} of ${items.length}`);
+      const made = document.createElement('div');
+      made.innerHTML = out(html`<div class="slide-view-card ${text && slideViewWords ? 'words' : ''}">
+        <img src="${x.url}" alt="${slideAlt(k)}" style="--ar: ${((x.width || 16) / (x.height || 9)).toFixed(3)}">
+        <div class="slide-view-bar">
+          <button class="icon-btn" type="button" data-go="-1" aria-label="The slide before" title="The slide before (←)" ${k === 0 ? 'disabled' : ''}>${icon('left')}</button>
+          <span class="slide-view-what"><strong>Slide ${k + 1} of ${items.length}</strong>
+            <span class="muted">${fmtTime(x.t)}–${fmtTime(x.end)}${first ? ` · shown before at ${fmtTime(first.t)}` : ''}</span></span>
+          <button class="icon-btn" type="button" data-go="1" aria-label="The slide after" title="The slide after (→)" ${k === items.length - 1 ? 'disabled' : ''}>${icon('right')}</button>
+          <span class="grow"></span>
+          ${text ? html`<button class="slide-words-btn" type="button" data-words aria-expanded="${slideViewWords ? 'true' : 'false'}" title="The words read on the slide">Text</button>` : ''}
+          <button class="btn sm primary" type="button" data-play>${icon('play')}Play from this slide</button>
+          <button class="icon-btn" type="button" data-close aria-label="Close" title="Close (Esc)">${icon('x')}</button>
+        </div>
+        ${text && slideViewWords ? html`<div class="slide-words slide-view-words" role="region" aria-label="The words on the slide" tabindex="0">${text}</div>` : ''}
+      </div>`);
+      const card = $('.slide-view-card', slideView.box);
+      if (card) card.replaceWith(made.firstElementChild); else slideView.box.prepend(made.firstElementChild);
+      if (announce) slideView.said.textContent = slideAlt(k);
+      if (items[k + 1]) new Image().src = items[k + 1].url;
+      if (place) ($(`${place}:not([disabled])`, slideView.box) || $('[data-close]', slideView.box)).focus();
+    }
+    /** Closes the enlarged slide, and puts the keyboard back on the panel's picture (``back``),
+     * as it is drawn now; not where the page is being left, or the keyboard has gone elsewhere. */
+    function closeSlide(back = true) {
+      if (!slideView) return;
+      const { box } = slideView;
+      const inside = box.contains(document.activeElement) || document.activeElement === document.body;
+      slideView = null;
+      box.remove();
+      const pic = $('#slide-pic', el);
+      if (back && inside && pic && !pic.hidden) pic.focus({ preventScroll: true });
+    }
+    // While a slide is enlarged its keys are its own: those it takes (Escape, the arrows, Tab
+    // kept inside it), and no other reaches the page's own (the player's, the transcript's, the
+    // search's "/"), though each still does what the browser does with it (a button pressed,
+    // the words scrolled). A key with Alt, Ctrl or Meta is left alone, as is one typed in a
+    // field. (In the capture phase, so that it comes before the page's.)
+    const onSlideKey = (e) => {
+      if (!slideView || e.altKey || e.ctrlKey || e.metaKey || isTyping(e.target)) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeSlide(); return; }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault(); e.stopImmediatePropagation();
+        stepView(e.key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
+      if (e.key === 'Tab') {
+        // The keyboard stays in the enlarged slide while it is open.
+        const all = $$('button:not([disabled]), [tabindex="0"]', slideView.box);
+        if (!all.length) return;
+        const at = all.indexOf(document.activeElement);
+        if (e.shiftKey && at <= 0) { e.preventDefault(); all[all.length - 1].focus(); } else if (!e.shiftKey && at === all.length - 1) { e.preventDefault(); all[0].focus(); }
+        return;
+      }
+      e.stopImmediatePropagation();
+    };
+    document.addEventListener('keydown', onSlideKey, true);
 
     // -- notes -------------------------------------------------------------------------
     /** A note's photo (a slide, say), if its file came with the session (via an imported backup). */
@@ -1207,6 +1540,67 @@
       const room = (data.who.rooms || []).find((x) => x.voices.includes(voice));
       return room || null;
     }
+    // -- a speaker's picture, cut from their own tile in the meeting's screen video ------
+    /** Each voice's picture, by voice: the middle of its tile at a moment it spoke alone while
+     * that tile was marked as speaking (a moment of the screen's evidence for its name), as the
+     * address of that part of the kept picture. A voice has one only where:
+     * - the name in use is the name on the tile: a claim of the screen's is among the evidence
+     *   for it (a name somebody gave that differs from the tile's leaves the tile out);
+     * - the tile is its own: the voice isn't one of a room's, nor is the tile a room (several
+     *   voices speak at it), nor do other voices speak at it (the screen's note says so);
+     * - the picture of that recording is still kept.
+     * A voice of the same name as another that has one (one person heard as two voices) has the
+     * same address, so the picture is fetched once. It is this session's only: a picture is
+     * never carried to another meeting. */
+    let facesOf = null, faces = new Map();
+    const facesFailed = new Set(); // the addresses that couldn't be had (the picture deleted): not asked for again here
+    function faceOf(v) {
+      if (facesOf !== data) { facesOf = data; faces = findFaces(); }
+      return faces.get(v) || null;
+    }
+    function findFaces() {
+      const found = new Map(), byName = new Map(), rooms = data.who.rooms || [];
+      const { order } = voiceColours();
+      for (const v of order) {
+        const w = whoOf(v);
+        if (!w.name || roomOf(v)) continue;
+        const claim = (w.evidence || []).find((c) => c.source === 'screen' && !c.room && !c.note && Array.isArray(c.moments) && c.moments.some(goodMoment)
+          && !rooms.some((r) => r.recording === c.recording && oneName(r.name) === oneName(c.name)));
+        const scr = claim && data.who.screens[claim.recording];
+        if (!scr || !scr.kept) continue;
+        const moments = claim.moments.filter(goodMoment);
+        const key = oneName(w.name);
+        if (!byName.has(key)) byName.set(key, faceAddress(claim.recording, moments[Math.floor(moments.length / 2)]));
+        if (!facesFailed.has(byName.get(key))) found.set(v, byName.get(key));
+      }
+      return found;
+    }
+    const goodMoment = (m) => m && Number.isFinite(m.t) && m.t >= 0 && Array.isArray(m.box) && m.box.length === 4 && m.box.every((x) => Number.isFinite(x) && x >= 0)
+      && m.box[2] - m.box[0] >= 16 && m.box[3] - m.box[1] >= 16;
+    /** The middle of a tile: a square of most of its height, a little above its centre (its name
+     * is along the bottom), inside the tile. */
+    function faceAddress(recId, m) {
+      const [x0, y0, x1, y1] = m.box.map(Math.round), w = x1 - x0, h = y1 - y0;
+      const side = Math.max(8, Math.round(Math.min(w, h) * FACE_SHARE));
+      const left = Math.min(Math.max(Math.round(x0 + (w - side) / 2), x0), x1 - side);
+      const top = Math.min(Math.max(Math.round(y0 + h * FACE_MIDDLE - side / 2), y0), y1 - side);
+      return `/ui/api/sessions/${encodeURIComponent(sid)}/screen/${encodeURIComponent(recId)}/frame?t=${Math.round(m.t)}&box=${left},${top},${left + side},${top + side}&w=${FACE_FETCH_PX}`;
+    }
+    /** A voice's picture as the page draws it: decorative (the name beside it says who), fetched
+     * when it comes into view, in a place of its own size. */
+    const faceImg = (url) => html`<img class="face" src="${url}" alt="" loading="lazy" decoding="async" width="22" height="22">`;
+    // A picture that can't be had hides itself, and isn't drawn again on this page. (In the
+    // capture phase: an image's error doesn't bubble.)
+    const onFaceError = (e) => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || !img.classList.contains('face')) return;
+      const url = img.getAttribute('src');
+      facesFailed.add(url);
+      facesOf = null;
+      $$('img.face', el).forEach((x) => { if (x.getAttribute('src') === url) x.hidden = true; });
+    };
+    el.addEventListener('error', onFaceError, true);
+
     /** The small mark beside a name a machine gave: where it came from, and why on hover. */
     function sourceMark(w) {
       const src = NAME_SOURCES[w.source];
@@ -1326,6 +1720,11 @@
       });
 
       const seen = new Set();
+      // Where any of them has a picture, each row's colour has a place of the picture's size, so
+      // that the names line up; a picture that can't be had leaves the colour showing.
+      const withFaces = order.some((v) => faceOf(v));
+      const mark = (v) => (!withFaces ? html`<span class="swatch"></span>`
+        : html`<span class="face-slot"><span class="swatch"></span>${v != null && faceOf(v) ? faceImg(faceOf(v)) : ''}</span>`);
       const row = (v) => {
         const w = whoOf(v), src = NAME_SOURCES[w.source], stat = statOf(v), room = roomOf(v);
         const machine = src && src.icons && w.source !== 'phone';
@@ -1336,7 +1735,7 @@
         const nobody = !stat && st.nobody && st.nobody.voices.includes(v);
         const also = room && room.person != null && room.person !== v && !w.name;
         return html`<div class="voice ${open ? 'open' : ''}" data-voice="${v}" style="${colour(slots[v])}">
-          <div class="voice-head"><span class="swatch"></span>
+          <div class="voice-head">${mark(v)}
             <button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
             ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
             <span class="grow"></span>
@@ -1361,7 +1760,7 @@
         const open = openRows.has(`m${k}`);
         const name = m.name || "A participant whose name couldn't be read";
         return html`<div class="voice unheard ${open ? 'open' : ''}">
-          <div class="voice-head"><span class="swatch"></span><span class="who">${name}</span><span class="badge warn">not in the recording</span><span class="grow"></span>
+          <div class="voice-head">${mark(null)}<span class="who">${name}</span><span class="badge warn">not in the recording</span><span class="grow"></span>
             <button class="icon-btn sm" type="button" data-expand="m${k}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${name}">${icon('down')}</button></div>
           ${open ? html`<div class="voice-body"><div>Marked as speaking for ${fmtDuration(m.markedMs)}; for ${fmtDuration(m.silentMs)} of that the recording has no speech. If this is your own tile, your microphone was probably not captured by the recorder.</div>
             ${momentsHtml({ recording: rec().id, moments: m.moments })}</div>` : ''}
@@ -1465,7 +1864,7 @@
           const busy = data.jobs.some((j) => j.kind === 'screen' && (j.status === 'queued' || j.status === 'running'));
           let body;
           if (!read) body = html`<p>A reduced copy of this recording's picture is kept (${size}). Its screen ${busy ? 'is being read' : "hasn't been read yet"}.</p>`;
-          else if (!read.detector) body = html`<p>No meeting was found on the screen: nothing in the picture looks like a layout this can read (Google Meet's grid is the one it knows).</p>`;
+          else if (!read.detector) body = html`<p>No meeting was found on the screen: nothing in the picture looks like a layout this can read (Google Meet's grid and Microsoft Teams' strip and gallery, in their dark themes, are the ones it knows).</p>`;
           else {
             const never = read.tiles.filter((t) => !t.markedMs).length;
             body = html`<p>${plural(read.tiles.length, 'tile')} read from the picture.</p>
@@ -1477,6 +1876,18 @@
           parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
             <div class="row wrap">${scr.kept ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>
               <button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
+        }
+        // What was shared on the screen: whether it has been looked for, what was found, and the
+        // way to look (again) where the picture is kept. (Slides outlive the picture.)
+        const found = data.slides && data.slides[info.id];
+        if (found || (scr && scr.kept)) {
+          const busy = slidesBusy(info.id), items = found && Array.isArray(found.items) ? found.items : [];
+          const said = busy ? 'The slides are being looked for in this recording’s picture.'
+            : !found ? 'Nothing shared on the screen has been looked for in this recording’s picture yet.'
+              : items.length ? `${plural(items.length, 'slide')} shared on the screen, found ${found.at ? ago(found.at) : 'in its picture'}. They show on the seek bar and over the tabs here, in step with the audio.`
+                : `Nothing shared was found on this recording’s screen${found.at ? ` (looked for ${ago(found.at)})` : ''}.`;
+          parts.push(html`<div class="detail" id="d-slides"><h3>Slides</h3><p>${said}</p>
+            ${scr && scr.kept ? html`<div class="row wrap"><button class="btn sm" type="button" data-find-slides="${info.id}" ${busy ? 'disabled' : ''}>${icon(found ? 'refresh' : 'slide')}${found ? 'Find the slides again' : 'Find the slides'}</button></div>` : ''}</div>`);
         }
         parts.push(html`<div class="detail" id="d-recording"><h3>Recording</h3>
           <dl class="kv"><dt>File</dt><dd class="mono">${info.file}</dd><dt>Length</dt><dd>${fmtSpan(info.durationMs)}</dd><dt>Folder</dt><dd class="mono">${data.folder}</dd></dl></div>`);
@@ -1586,6 +1997,13 @@
         if (b.dataset.done) { markDone(b); return; }
         if (b.dataset.sample) { playSample(Number(b.dataset.sample)); return; }
         if (b.id === 'read-screen') { queue(b, '/who', 'Reading the screen again'); return; }
+        if ('findSlides' in b.dataset) {
+          // From a recording's Details, that recording's slides; from the page's menu, every recording's.
+          const rid = b.dataset.findSlides;
+          closeMenus();
+          queue(b, rid ? `/slides?recording=${encodeURIComponent(rid)}` : '/slides', 'Finding the slides');
+          return;
+        }
         if (b.id === 'drop-screen') {
           if (!confirm("Delete the picture kept of this recording? The names read from it stay; it can't be read again, and the moments shown as evidence go.")) return;
           if (await changeWho('DELETE', `/screen/${encodeURIComponent(rec().id)}`)) toast('Picture deleted');
@@ -1704,8 +2122,10 @@
           if (person == null) {
             parts.push(raw('<section class="turn plain">'), voices.some((x) => x != null) ? html`<div class="turn-head">${time(seg)}<span class="nobody" title="No voice is known for these words">not attributed</span></div>${raw('<p class="para">')}` : html`${raw('<p class="para">')}${time(seg)}`);
           } else {
-            const w = whoOf(v), room = roomOf(v);
-            parts.push(html`<section class="turn" style="${colour(slots[v])}"><div class="turn-head">${time(seg)}
+            const w = whoOf(v), room = roomOf(v), face = faceOf(v);
+            // (Their picture stands in the margin, over the top of their colour's rail: the names
+            // of turns with a picture and without one line up.)
+            parts.push(html`<section class="turn ${face ? 'has-face' : ''}" style="${colour(slots[v])}"><div class="turn-head">${face ? faceImg(face) : ''}${time(seg)}
               <button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
               ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag">${room.name}’s tile</span>` : ''}
               ${!w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
@@ -1897,7 +2317,7 @@
         const what = nRecs > 1 ? `recording ${recNum(j.recordingId)} of ${nRecs}` : 'the recording';
         // (A summary is the session's: it has no recording.)
         const doing = JOB_KINDS[j.kind] ? `${JOB_KINDS[j.kind]}${nRecs > 1 && j.recordingId ? ` of recording ${recNum(j.recordingId)}` : ''}` : `Transcribing ${what}`;
-        const said = [JOB_KINDS[j.kind] ? (run ? JOB_AIMS[j.kind] : JOB_KINDS[j.kind]) : modelName(j.model), run && j.phase, run && `${done}%`,
+        const said = [JOB_KINDS[j.kind] ? (run ? JOB_AIMS[j.kind] : JOB_KINDS[j.kind]) : modelName(j.model), run && j.phase !== JOB_KINDS[j.kind] && j.phase, run && `${done}%`,
           active.length > 1 && `${active.length - 1} more queued`].filter(Boolean);
         box.innerHTML = out(html`<div class="card job-banner">
           <div class="grow"><strong>${run ? doing : 'Waiting in the queue'}</strong>
@@ -1924,20 +2344,24 @@
     /** What the page is drawn from, to tell when to draw it again: the session, and whether the
      * jobs that parts of the page speak of are at work (the model that tells voices apart, the
      * reading of the screen). A job of those starts and ends without the session changing. */
-    const atWork = (d) => ['speakers', 'screen'].filter((kind) => d.jobs.some((j) => j.kind === kind && (j.status === 'queued' || j.status === 'running')));
+    const atWork = (d) => ['speakers', 'screen', 'slides'].filter((kind) => d.jobs.some((j) => j.kind === kind && (j.status === 'queued' || j.status === 'running')));
     /** The summary as the page is drawn from it: its job by whether it waits or runs (how far it
      * has got is brought up to date where it is shown, without drawing the page again). */
     const recapSig = (rc) => (rc ? { ...rc, job: rc.job ? rc.job.status : null } : null);
-    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d), recapSig(d.recap)]);
+    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d), recapSig(d.recap), d.slides || null]);
 
+    let gone = false; // the page has been left: what a refresh still on its way brings is dropped
     async function refresh(force = false) {
       const fresh = await api(`/sessions/${encodeURIComponent(sid)}`);
+      if (gone) return;
       const sessionSig = signature(fresh);
       const changed = sessionSig !== lastSig;
       // Job news first, so nothing is missed while an edit holds back the redraw.
       for (const j of fresh.jobs.filter((x) => wasActive.has(x.id) && x.status === 'done')) {
         wasActive.delete(j.id);
-        toast(JOB_KINDS[j.kind] ? JOB_DONE[j.kind] : `Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
+        const found = j.kind === 'slides' && fresh.slides && fresh.slides[j.recordingId];
+        toast(found ? ((found.items || []).length ? `${plural(found.items.length, 'slide')} found` : 'Nothing shared was found on the screen')
+          : JOB_KINDS[j.kind] ? JOB_DONE[j.kind] : `Transcript ready (${(INFO && INFO.models.find((m) => m.id === j.model)?.name) || j.model})`);
         // The same work failing before it (a summary tried again, say) is no longer news.
         fresh.jobs.filter((x) => x.status === 'error' && x.kind === j.kind && x.recordingId === j.recordingId && x.createdAt <= j.createdAt).forEach((x) => wasActive.delete(x.id));
       }
@@ -2010,7 +2434,10 @@
         follow = true;
         const f = $('#follow', el); if (f) f.checked = true;
         const note = noteId && s().notes.find((n) => n.id === noteId && n.recId === rec().id && n.offsetMs != null);
+        // Words found on a slide: from the moment it came up, so that it is the slide shown.
+        const wanted = params.get('slide'), slide = wanted != null && slideList().find((x) => x.id === wanted || x.t === Number(t));
         if (note) playNote(note); // from just before the note, as when clicking it
+        else if (slide) seekTo(slide.t, true);
         else seekTo(Math.max(0, Number(t) - LINE_LEAD_MS), true);
         setTimeout(() => scrollToActive(true), 150);
       }
@@ -2035,6 +2462,10 @@
         document.removeEventListener('keydown', onKey);
         document.removeEventListener('click', onOutside);
         document.removeEventListener('keydown', onEscape);
+        document.removeEventListener('keydown', onSlideKey, true);
+        el.removeEventListener('error', onFaceError, true);
+        closeSlide(false); // (the keyboard stays where it went: the page is being left)
+        gone = true;
         window.removeEventListener('wheel', stopFollow);
         window.removeEventListener('touchmove', stopFollow);
         window.removeEventListener('scroll', onScroll);

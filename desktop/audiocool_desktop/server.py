@@ -16,6 +16,7 @@ one of this machine's addresses or names.
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import ipaddress
 import json
@@ -44,8 +45,8 @@ from . import APP_ID, API_VERSION, __version__
 from . import agents, media, models_cache, naming, netinfo, people, screen, screenread
 from . import sessionfmt as fmt
 from .app import App
-from .jobs import RECAP, SCREEN, SPEAKERS, TRANSCRIBE, VOICES
-from .library import HEAR, PHONE_MODEL, PHOTO_NAME, Entry, NotFound
+from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES
+from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
 from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_format
@@ -198,7 +199,74 @@ def latest_jobs(jobs: list[dict]) -> list[dict]:
 
 
 #: What the jobs that aren't transcriptions are called where a model's name would stand.
-JOB_NAMES = {SCREEN: "Reading the screen", VOICES: "Matching voices", SPEAKERS: "Telling voices apart", RECAP: "Writing the recap"}
+JOB_NAMES = {SCREEN: "Reading the screen", VOICES: "Matching voices", SPEAKERS: "Telling voices apart", RECAP: "Writing the recap",
+             SLIDES: "Finding the slides"}
+#: The width a small picture (a slide's, a moment of the screen) is asked for at (?w=) may be
+#: from 16 to this many pixels.
+SLIDE_WIDTH_MAX = 4096
+
+
+def picture_width(w: str | None) -> int | None:
+    """?w= of a route that serves a picture: a width of 16 to SLIDE_WIDTH_MAX pixels, or None."""
+    if w is None:
+        return None
+    if not (w.isascii() and w.isdigit() and len(w) <= 5 and 16 <= int(w) <= SLIDE_WIDTH_MAX):
+        raise BadInput(f"w must be a width of 16 to {SLIDE_WIDTH_MAX} pixels")
+    return int(w)
+
+
+def slides_info(entry: Entry) -> dict:
+    """For the session page: the slides found in each recording's picture whose slides have
+    been looked for (none found: no ``items``), each with its picture at full size and small,
+    and the words read on it. A slide whose picture isn't here (a sidecar that came without
+    them) is left out; one shown again whose first showing is left out stands for itself."""
+    out = {}
+    for rec in entry.session.get("recordings", []):
+        found = entry.slides(rec["id"])
+        if found is None:
+            continue
+        items, here = [], {}
+        for item in found["items"]:
+            if not (entry.folder / SLIDES_DIR / item["file"]).is_file():
+                continue
+            here[item["id"]] = item
+            first = here.get(item["again"])
+            url = f"/ui/api/sessions/{quote(entry.id)}/slides/{quote(rec['id'])}/{quote(item['file'])}"
+            items.append({"id": item["id"], "t": item["t"], "end": item["end"], "url": url, "thumb": f"{url}?w=320",
+                          "width": item["width"], "height": item["height"],
+                          "again": first["id"] if first else None, "text": first["text"] if first else item["text"]})
+        out[rec["id"]] = {"at": found["at"], "items": items}
+    return out
+
+
+def scaled_jpeg(data: bytes, width: int) -> bytes | None:
+    """A JPEG scaled down to ``width`` pixels across; None if it is that narrow already. The
+    decoder is asked for the picture already reduced as near that size as it can make it
+    (``draft``), which takes a fraction of the time of decoding it whole."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        if image.width <= width:
+            return None
+        height = max(1, round(image.height * width / image.width))
+        image.draft("RGB", (width, height))
+        small = image.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    small.save(out, format="JPEG", quality=82)
+    return out.getvalue()
+
+
+@functools.lru_cache(maxsize=512)
+def _small_slide(path: str, changed: int, width: int) -> bytes | None:
+    return scaled_jpeg(Path(path).read_bytes(), width)
+
+
+def small_picture(path: Path, width: int) -> bytes | None:
+    """A slide's picture ``width`` pixels across (``scaled_jpeg``). A picture's name is never
+    used for another, so the last few hundred made are kept in memory, by the file as it is
+    (``changed``: its time), for the next browser that asks."""
+    return _small_slide(str(path), path.stat().st_mtime_ns, width)
+
 
 #: Names for the models the app transcribes with on the phone (its SpeechModel.ID).
 PHONE_MODELS = {"parakeet-unified-en-0.6b": "Parakeet 0.6B (phone)"}
@@ -478,9 +546,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         library already has is a 200 with the session it made the first time, left as it is."""
         jobs = submit_jobs(entry, None) if created and transcribe else []
         if created:
-            # A video's screen is read without asking, after the transcription. (The transcription
-            # itself has the voices told apart afterwards, where a model for that is set up.)
+            # A video's screen is read without asking, after the transcription, and its slides are
+            # looked for. (The transcription itself has the voices told apart afterwards, where a
+            # model for that is set up.)
             app.queue_screen(entry.id)
+            app.queue_slides(entry.id)
         body = {"id": entry.id, "title": entry.session.get("title", ""), "created": created, "jobs": [queued_job(j) for j in jobs]}
         return JSONResponse(body, status_code=201 if created else 200)
 
@@ -821,6 +891,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # Photo notes whose file is here (they come with imported backups or the upload extension).
             "photos": {name: f"/ui/api/sessions/{quote(entry.id)}/photo/{quote(name)}"
                        for name in entry.photo_names() if (entry.folder / name).is_file()},
+            # The slides found in each recording's picture, by recording, once they have been looked for.
+            "slides": slides_info(entry),
         }
 
     @api.get("/ui/api/sessions/{sid}")
@@ -1016,9 +1088,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return jobs
 
     @api.get("/ui/api/sessions/{sid}/screen/{rid}/frame")
-    async def ui_screen_frame(sid: str, rid: str, t: int = 0, box: str | None = None):
+    async def ui_screen_frame(sid: str, rid: str, t: int = 0, box: str | None = None, w: str | None = None):
         """The picture ?t= ms into a recording (the part ?box=x0,y0,x1,y1 of it), as a JPEG:
-        the moments the session page shows as evidence."""
+        the moments the session page shows as evidence; ?w=N scales it down to N pixels wide
+        at most (a speaker's small picture)."""
+        width = picture_width(w)
         path = entry_or_404(sid).screen_file(rid)
         if path is None:
             raise NotFound("no picture of this recording is kept")
@@ -1033,6 +1107,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         image = await run_in_threadpool(screenread.crop, path, t, corners)
         if image is None:
             raise NotFound("no picture at that moment")
+        if width is not None:
+            image = await run_in_threadpool(scaled_jpeg, image, width) or image
         return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @api.delete("/ui/api/sessions/{sid}/screen/{rid}")
@@ -1041,6 +1117,37 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         entry_or_404(sid)
         await run_in_threadpool(lib.drop_screen, sid, rid)
         return ui_detail(entry_or_404(sid))
+
+    @api.post("/ui/api/sessions/{sid}/slides")
+    def ui_slides(sid: str, recording: str | None = None):
+        """Finds the slides in the picture kept of each of the session's recordings (?recording=
+        that one's alone), again where they were found before (what is found then takes the
+        place of what was). 404 for a recording the session doesn't have; 400 when no recording
+        asked about has its picture kept."""
+        entry = entry_or_404(sid)
+        if recording is not None and entry.recording(recording) is None:
+            raise NotFound("no such recording in this session")
+        jobs = app.queue_slides(sid, again=True, rec_id=recording)
+        if not jobs:
+            raise BadInput("this recording's picture isn't kept, so there is nothing to find slides in" if recording is not None
+                           else "none of this session's recordings has its picture kept, so there is nothing to find slides in")
+        return {"jobs": jobs}
+
+    @api.get("/ui/api/sessions/{sid}/slides/{rid}/{name}")
+    async def ui_slide(sid: str, rid: str, name: str, w: str | None = None):
+        """The picture of a slide, as a JPEG; ?w=N for one N pixels wide at most (the small one
+        the page shows over its scrubber). A picture's name is never used for another, so the
+        browser may keep it."""
+        width = picture_width(w)
+        path = entry_or_404(sid).slide_file(rid, name)
+        if path is None:
+            raise NotFound("no such slide in this recording")
+        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+        if width is not None:
+            small = await run_in_threadpool(small_picture, path, width)
+            if small is not None:
+                return Response(small, media_type="image/jpeg", headers=headers)
+        return FileResponse(path, media_type="image/jpeg", headers=headers)
 
     @api.post("/ui/api/sessions/{sid}/recap")
     def ui_recap(sid: str):
@@ -1350,7 +1457,8 @@ class _Fresh(StaticFiles):
 
 
 def _import_zip(lib, archive: Path, dest: Path) -> dict:
-    """Unpacks only what a session needs (session.json, notes.md, audio, sidecar), safely."""
+    """Unpacks only what a session needs (session.json, notes.md, audio, photos, sidecar, and
+    the pictures of its slides in their folder), safely."""
     allowed = {"session.json", "notes.md", "audiocool-desktop.json"}
     try:
         zf = zipfile.ZipFile(archive)
@@ -1365,7 +1473,8 @@ def _import_zip(lib, archive: Path, dest: Path) -> dict:
             if not parts or any(p == ".." or p.startswith(".") for p in parts) or len(parts) > 6:
                 continue
             name = parts[-1]
-            if name not in allowed and not AUDIO_NAME.fullmatch(name) and not PHOTO_NAME.fullmatch(name):
+            slide = len(parts) >= 2 and parts[-2] == SLIDES_DIR and SLIDE_NAME.fullmatch(name)
+            if name not in allowed and not AUDIO_NAME.fullmatch(name) and not PHOTO_NAME.fullmatch(name) and not slide:
                 continue
             target = dest.joinpath(*parts)
             target.parent.mkdir(parents=True, exist_ok=True)

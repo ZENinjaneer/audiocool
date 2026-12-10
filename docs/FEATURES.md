@@ -215,7 +215,18 @@ desktop* below.
 
 Pair with [AudioCool Desktop](../desktop/README.md) on the same Wi-Fi and send a session to be
 transcribed by bigger models on your PC's GPU; the transcript comes back to the phone. It can also
-write the phone's summaries, with Gemma 4 26B (see *On your desktop* under Summaries).
+write the phone's summaries, with Gemma 4 26B (see *On your desktop* under Summaries). From a
+recorded meeting's screen it reads who the meeting app marked as speaking and the names on the
+tiles, and names the voices with them: Google Meet's grid, and Microsoft Teams' desktop client in
+its dark theme (the strip of tiles over a shared screen, the column beside it, and the gallery);
+see [The screen](../desktop/README.md#the-screen).
+
+A meeting the desktop has with its screen (an imported video, or a meeting recorded in a browser on
+its Record page) has the slides that were shared in it taken out of the picture, one for each slide,
+as the photos you take of slides are on the phone: marks on the session page's scrubber show them,
+the slide that was up shows beside the transcript as the recording plays, and the words on them are
+searched. They stay on the desktop ([Slides](../desktop/README.md#slides)); the phone doesn't get
+them.
 
 ## Backup and sharing
 
