@@ -12,7 +12,7 @@ in_server() { k -n "$NAMESPACE" exec deploy/"$RELEASE" -c server -- "$@"; }
 
 say "Sign-in, from outside (http://$APP_HOST:$APP_PORT)"
 python3 -I "$KIND_DIR/check.py" --state "$STATE" --app "http://$APP_HOST:$APP_PORT" --issuer "$ISSUER" \
-  --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" || failed=1
+  --logins "$LOGINS" --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" || failed=1
 
 say "Pods"
 [ "$(k get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" = restricted ] \

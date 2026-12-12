@@ -69,6 +69,9 @@ APP_PORT="${AUDIOCOOL_KIND_APP_PORT:-28480}"
 KEYCLOAK_PORT="${AUDIOCOOL_KIND_KEYCLOAK_PORT:-28481}"
 REALM=demo
 ISSUER="http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM"
+# Who may sign in to the realm besides the checks' invented people: logins.json (admin, with the
+# password "password"), or a file of the same shape of one's own (fill-realm.py says what's in it).
+LOGINS="${AUDIOCOOL_KIND_LOGINS:-$KIND_DIR/logins.json}"
 
 say() { printf '\n== %s\n' "$*"; }
 

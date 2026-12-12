@@ -186,12 +186,16 @@ fi
 
 say "Keycloak, realm $REALM"
 k create namespace keycloak --dry-run=client -o yaml | k apply -f - >/dev/null
-# The realm's passwords and client secret are read from their files by the script, not given to it.
-(umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" < "$KIND_DIR/realm.json" > "$STATE/realm.json")
+# The realm's passwords and client secret are read from their files by the script, not given to it,
+# and so are the logins' ($LOGINS, env.sh).
+(umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" "$LOGINS" < "$KIND_DIR/realm.json" > "$STATE/realm.json")
 k -n keycloak create secret generic keycloak-realm --from-file=demo-realm.json="$STATE/realm.json" --dry-run=client -o yaml | k apply -f - >/dev/null
 k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/keycloak-admin" --dry-run=client -o yaml | k apply -f - >/dev/null
+# Keycloak imports the realm only as it starts: the realm's sum in its pod's annotations starts it
+# again when the realm has changed (other logins, say), and leaves it be when it hasn't.
+realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"
 sed -e "s|KEYCLOAK_IMAGE|$KEYCLOAK_IMAGE|" -e "s|ISSUER_BASE|http://$KEYCLOAK_HOST:$KEYCLOAK_PORT|" \
-    -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" "$KIND_DIR/keycloak.yaml" | k apply -f - >/dev/null
+    -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" -e "s|REALM_SUM|$realm_sum|" "$KIND_DIR/keycloak.yaml" | k apply -f - >/dev/null
 k -n keycloak rollout status deployment/keycloak --timeout=600s
 
 say "Namespace $NAMESPACE (restricted pod security, enforced)"
@@ -226,3 +230,5 @@ k -n "$NAMESPACE" rollout status deployment/"$RELEASE" --timeout=600s
 k -n "$NAMESPACE" rollout status deployment/"$RELEASE"-oauth2-proxy --timeout=300s
 wait_entrance
 say "Up: http://$APP_HOST:$APP_PORT/ (resolve both names to 127.0.0.1); deploy/kind/check.sh checks it"
+if [ "$LOGINS" = "$KIND_DIR/logins.json" ]; then echo "Sign in as admin, with the password \"password\" (deploy/kind/logins.json)."
+else echo "Sign in with a login of $LOGINS."; fi

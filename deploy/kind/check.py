@@ -100,6 +100,18 @@ def sign_in(app: str, user: str, password: str):
     return b, status, body, url
 
 
+def read_logins(path: Path) -> list:
+    """The logins of a logins file, as fill-realm.py reads them for the realm (by its path:
+    python -I puts no folder on the path)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audiocool_kind_fill_realm", Path(__file__).with_name("fill-realm.py"))
+    fill_realm = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = fill_realm  # (its dataclass looks itself up there as it is made)
+    spec.loader.exec_module(fill_realm)
+    return fill_realm.read_logins(path)
+
+
 RESULTS: list[tuple[bool, str]] = []
 
 
@@ -114,6 +126,7 @@ def main() -> int:
     p.add_argument("--state", type=Path, help="(the cluster) the folder of the test realm's passwords")
     p.add_argument("--app", help="(the cluster) where AudioCool is, e.g. http://audiocool.audiocool.test:28480")
     p.add_argument("--issuer", help="(the cluster) the test realm's issuer")
+    p.add_argument("--logins", type=Path, help="(the cluster) the logins file up.sh gave the realm (env.sh's LOGINS): each signs in too")
     p.add_argument("--copied", metavar="ID", action="append",
                    help="(the cluster) only check that ada has the meeting of this id, copied in, and grace hasn't")
     p.add_argument("--local", type=Path, metavar="DESKTOP",
@@ -188,6 +201,18 @@ def main() -> int:
                   f"{user} (not in the groups) is refused after signing in ({' -> '.join(b.trail)})")
             status, _, _ = b.one(app + "/ui/api/info", headers={"X-AudioCool": "1"})
             check(status in (401, 403), f"... and {user}'s session gets nothing from the API ({status})")
+
+    # The logins of the logins file: each signs in through the browser as itself, an admin or not
+    # as the file says.
+    for login in read_logins(args.logins) if args.logins else []:
+        b, status, body, url = sign_in(app, login.username, login.password)
+        check(status == 200 and "<title>AudioCool Desktop</title>" in body and url.startswith(app),
+              f"{login.username} (a login of {args.logins.name}) signs in and gets the app's page ({' -> '.join(b.trail)})")
+        status, _, body = b.one(app + "/ui/api/info", headers={"X-AudioCool": "1"})
+        signed = (json.loads(body).get("signedIn") or {}) if status == 200 else {}
+        check(signed.get("username") == login.username and (signed.get("admin") is True) == login.admin,
+              f"... as {login.username}, {'an admin' if login.admin else 'not an admin'}"
+              f" ({status}: {signed.get('username')!r}, admin {signed.get('admin')!r})")
 
     # A wrong password stays at Keycloak.
     b, status, body, url = sign_in(app, "grace", "wrong-" + password["grace"])

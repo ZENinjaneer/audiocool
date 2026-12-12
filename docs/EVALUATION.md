@@ -1194,7 +1194,9 @@ rolled to the new image. The Job is now named by a hash of its pod as well, as t
 (8.51 GB) in 29 s. `check-gpu.sh`, `check.sh`, `cluster_check.py` and `two_people_check.py`
 with real speech on a GPU did not run: in the three hours that followed, every GPU of the
 machine was in other people's use or held by another server, and none was taken from them. Two
-people at once with real speech models on a GPU is still not measured.
+people at once with real speech models on a GPU is still not measured. (`check.sh` and
+`check-gpu.sh` ran later on stage 1e as committed: see the end of [The server on a GPU, in a
+cluster](#the-server-on-a-gpu-in-a-cluster).)
 Marks: agent-run (the build and the upgrade); the Job's naming is automated
 (`deploy/tests/test_models_job.py`, `tests/models_test.yaml`). Not agent-checked, not
 person-checked.
@@ -1251,8 +1253,8 @@ microphone. The kind harness's three invented people (`deploy/kind/realm.json`).
 
 **What ran.** Stage 1d ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) with the
 GPUs' part of the harness that stage 1e has (`AUDIOCOOL_KIND_GPUS`, `AUDIOCOOL_KIND_NODE_DATA`, the
-node's CDI spec made in the node), on 12 December 2026; stage 1e itself on the GPUs is at the end
-of that section.
+node's CDI spec made in the node), on 12 December 2026; stage 1e's first try on the GPUs is at the
+end of that section, and stage 1e as committed at the end of this one.
 
 **Method.** On a shared machine with eight RTX A5000s (24 GB each, driver 595.112.07, NVIDIA
 Container Toolkit 1.20.2), of which one was free: this account's rootless docker (29.9.3) given
@@ -1300,6 +1302,38 @@ from `up.sh --gpu` and `check-gpu.sh`, which were made twice.
 **Marks.** Agent-run, 12 December 2026. The scripts' own rules (the GPUs chosen, the mounts, the
 seeding and emptying of the node's folders) are automated, in `deploy/tests/test_kind_scripts.py`.
 The cluster runs are not part of the suite. Not agent-checked, not person-checked.
+
+**Stage 1e as committed, on a GPU, with Qwen3-ASR alone** (12 December 2026). The `cuda` image of
+the commit (its 51 `audiocool_desktop` files the commit's, by SHA-256) on a new kind cluster, made
+by `up.sh --gpu` with the one RTX A5000 that had room (`AUDIOCOOL_KIND_GPUS`, by UUID) and a values
+file of the cluster's own on top of `values-gpu.yaml`, whose speech models are Qwen3-ASR 1.7B and
+its aligner alone. Parakeet was left out at the owner's word: they want the best transcription
+there is, and take Qwen3-ASR for the better of the two, which has not been measured on open data.
+`up.sh --gpu` made the
+cluster in 6 min 11 s, the speech models downloaded into its volume. `check.sh` passed 79 checks
+and failed none, `check-gpu.sh`'s among them, and `check-gpu.sh` on its own 9: the volume held the
+text reader, the voiceprint model, Qwen3-ASR 1.7B and its aligner, every file as pinned, and no
+Parakeet; the server's pod had the one GPU given to the node; Qwen3-ASR 1.7B transcribed the clip
+on `cuda:0`. Then `up.sh` ran again with the logins of `deploy/kind/logins.json`, in 45 s: the
+realm had changed, so Keycloak started again, and the speech models were not fetched again.
+`check.sh` passed 81 and failed none, the two more being the login `admin`, which signed in through
+Keycloak's form, got the app's page, and was `admin`, an admin, by the server's word. Last, a
+headless Chrome (muted) on another machine of the network, through an HTTPS proxy in front of the
+cluster's two ports (the machine, the proxy and the script that drove the browser are not in the
+repository), went through the whole way three times, 41 checks each, none failed: ada signed in
+(0.3 to 0.5 s after the click, as everybody did), recorded 25 s with live text from Qwen3-ASR,
+and got a session as long as the time recorded (25.2 s for 25.1 to 25.2 s) and its transcript
+5 s after Stop; she uploaded a 65.0 s file (12.5 MB) from the Import page, transcribed 8 to 10 s
+after she chose it; grace saw none of it; mallory was refused, on a page with a way to sign out,
+and the API refused her (403); admin signed in, was an admin, got the admin settings and signed
+out; ada deleted what she had made and signed out; every request stayed on the proxy's address,
+none got a 5xx, none failed. The browser check's first three rounds had each stopped at mallory's
+step, on a fault of its own: it asked the API from the refusal page, whose policy
+(`default-src 'none'`) lets it make no request, and Chrome kept to that; it now opens the API's
+address as a page instead. `cluster_check.py` and `two_people_check.py` did not run on this
+cluster, so two people at once with real speech on a GPU is still not measured.
+Marks: agent-run. The logins' rules are automated (`deploy/tests/test_kind_logins.py`). Not
+agent-checked, not person-checked.
 
 ## Automated tests
 

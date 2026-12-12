@@ -1,0 +1,6 @@
+{
+  "about": "Who may sign in to the kind cluster's test realm besides the checks' invented people (ada, grace and mallory, whose passwords up.sh makes). For trying it out on a development machine: this password is no secret. AUDIOCOOL_KIND_LOGINS names a file of this shape to use instead, where a password can also be a file of its own (passwordFile). fill-realm.py says what each login may have.",
+  "logins": [
+    {"username": "admin", "password": "password", "admin": true}
+  ]
+}

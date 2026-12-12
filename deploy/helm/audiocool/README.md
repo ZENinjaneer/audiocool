@@ -453,8 +453,9 @@ says how to start the server once the Job has ended.
 ## Trying it on this machine
 
 `deploy/kind/` makes a one-node kind cluster with ingress-nginx, a Keycloak with a realm of
-invented people (two who may use AudioCool, one of them an admin, and one who may not) and a
-command-line client for them, installs this chart against them, and checks it from outside with
+invented people (two who may use AudioCool, one of them an admin, and one who may not), a login
+to try it with yourself (`admin`, with the password `password`) and a command-line client,
+installs this chart against them, and checks it from outside with
 real requests: each of the two sends a meeting from their phone's own code and sees only their
 own, in lists, search and by id, by page, phone code, agent token and command-line token; the
 admin gets the admin settings through the browser and not by a command-line token; the third
@@ -573,6 +574,20 @@ for AudioCool, 28481 for Keycloak) under invented names: point `audiocool.audioc
 its values (`deploy/kind/values.yaml`) set `https: false` and `auth.oidc.insecureHttp`; a
 cluster people use sets neither.
 
+**Signing in yourself.** Besides the checks' people, whose passwords `up.sh` makes, the realm has
+the logins of `deploy/kind/logins.json`: one, `admin` with the password `password`, an admin of
+AudioCool, for trying the cluster out on a development machine. That password is no secret:
+anybody who can reach the cluster's two ports can sign in with it, and on a machine other people
+have accounts on, all of them can reach 127.0.0.1. `AUDIOCOOL_KIND_LOGINS=FILE` gives the realm
+the logins of a file of the same shape instead (`{"logins": [...]}`), each with its password in
+the file or in a file of its own (`"passwordFile"`, from the file's folder), and `"admin": true`
+for an admin; `deploy/kind/fill-realm.py` says what else a login may have. Keycloak imports the
+realm only as it starts, so `up.sh` starts it again when the realm has changed, and a login's id
+in the realm is made from its username, so that what a person keeps in AudioCool stays theirs
+across those starts. `check.sh` signs each login in, and checks that it is an admin or not as the
+file says. (Keycloak's own administrator, of its admin console, is another account: its password
+is the state folder's `keycloak-admin`.)
+
 ### The whole way, in order
 
 From a machine whose administrator has added the account's lines to `/etc/subuid` and
@@ -620,7 +635,8 @@ with the GPUs, nor `--summaries` at all.
 
 3. **The cluster, and its checks.** `up.sh` makes the cluster with ingress-nginx, Keycloak and
    its realm of invented people, the proxy and the chart, with new passwords for the people (one
-   file each in the state folder, `~/.local/state/audiocool-kind/<name>-password`). Its first
+   file each in the state folder, `~/.local/state/audiocool-kind/<name>-password`) and the
+   logins of `deploy/kind/logins.json` (`admin`, with the password `password`). Its first
    volume has no speech model (`models.allowNoSpeech` in `deploy/kind/values.yaml`), which
    `check.sh` says.
 

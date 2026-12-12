@@ -1,5 +1,6 @@
 # A Keycloak for trying the chart against, in development mode with its data in the pod: the
-# realm in realm.json (invented people) is imported each time it starts. Not for anything else.
+# realm in realm.json (invented people) and the logins of logins.json are imported each time it
+# starts. Not for anything else.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,6 +14,8 @@ spec:
   template:
     metadata:
       labels: {app: keycloak}
+      # The realm's sum (up.sh): a changed realm starts Keycloak again, which imports it only then.
+      annotations: {audiocool.test/realm: "REALM_SUM"}
     spec:
       automountServiceAccountToken: false
       securityContext:
