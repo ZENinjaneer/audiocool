@@ -1,0 +1,169 @@
+suite: the way in (oauth2-proxy, Services, Ingress, route)
+templates:
+  - templates/oauth2-proxy.yaml
+  - templates/service.yaml
+  - templates/ingress.yaml
+  - templates/httproute.yaml
+values: [values/base.yaml]
+release:
+  name: ac
+tests:
+  - it: puts oauth2-proxy in front, handing the server the access token only
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - isKind: {of: Deployment}
+      - equal: {path: "spec.template.spec.containers[0].image", value: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--upstream=http://ac-audiocool:8765/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--oidc-issuer-url=https://sso.corp.test/realms/demo"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--redirect-url=https://audiocool.corp.test/oauth2/callback"}
+      # Nobody is turned away by the proxy for their groups: the server does that, and sees the
+      # browser sign-in of somebody who has left the users group, which stops their codes at once.
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--allowed-group=/audiocool-users"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--allowed-group=/audiocool-admins"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--pass-access-token=true"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--pass-authorization-header=true"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--pass-authorization-header"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-jwt-bearer-tokens=true"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-refresh=4m"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--http-address=0.0.0.0:4180"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--email-domain=*"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-secure=true"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--api-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--api-route=^/ui/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/(healthz|readyz)$"}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+
+  - it: lets the phone's API and the agents through to the server's own codes, dropping any token a client sent
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-strip-headers=true"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/ui/api/"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/"}
+
+  - it: gives the proxy its secrets as files, never as arguments or variables
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--client-secret-file=/etc/oauth2-proxy/client-secret"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-secret-file=/etc/oauth2-proxy/cookie-secret"}
+      - notExists: {path: "spec.template.spec.containers[0].env"}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: secrets, mountPath: /etc/oauth2-proxy, readOnly: true}
+      - equal: {path: "spec.template.spec.volumes[0].secret.secretName", value: audiocool-oauth2-proxy}
+      - equal: {path: "spec.template.spec.volumes[0].secret.defaultMode", value: 0440}
+
+  - it: lets through only what it is told to
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      oauth2Proxy.skipAuthRoutes: ["^/(healthz|readyz)$"]
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-strip-headers=true"}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  - it: sends people back over plain HTTP only when told to
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      https: false
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--redirect-url=http://audiocool.corp.test/oauth2/callback"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-secure=false"}
+
+  - it: keeps the server's Service inside when the proxy is the entrance
+    template: templates/service.yaml
+    set:
+      service.type: LoadBalancer
+    asserts:
+      - equal: {path: spec.type, value: ClusterIP}
+      - equal: {path: "spec.ports[0].port", value: 8765}
+
+  - it: sends the Ingress to the proxy
+    template: templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.tls: [{secretName: audiocool-tls}]
+    asserts:
+      - equal: {path: "spec.rules[0].host", value: audiocool.corp.test}
+      - equal: {path: "spec.rules[0].http.paths[0].backend.service.name", value: ac-audiocool-oauth2-proxy}
+      - equal: {path: "spec.tls[0].hosts[0]", value: audiocool.corp.test}
+      - equal: {path: spec.ingressClassName, value: nginx}
+
+  - it: sends the Ingress to the server when there is no proxy (the server checks sign-ins itself)
+    template: templates/ingress.yaml
+    set:
+      ingress.enabled: true
+      oauth2Proxy.enabled: false
+    asserts:
+      - equal: {path: "spec.rules[0].http.paths[0].backend.service.name", value: ac-audiocool}
+
+  - it: attaches a route to the platform's gateway
+    template: templates/httproute.yaml
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: shared, namespace: gateway-system, sectionName: https}]
+    asserts:
+      - isKind: {of: HTTPRoute}
+      - equal: {path: "spec.parentRefs[0].name", value: shared}
+      - equal: {path: "spec.hostnames[0]", value: audiocool.corp.test}
+      - equal: {path: "spec.rules[0].backendRefs[0].name", value: ac-audiocool-oauth2-proxy}
+      - equal: {path: "spec.rules[0].backendRefs[0].port", value: 80}
+
+  - it: makes neither an Ingress nor a route unless asked
+    template: templates/ingress.yaml
+    asserts:
+      - hasDocuments: {count: 0}
+
+  # R1, the owner's decision 4: Sign out ends the provider's session too.
+  - it: ends the person's session at the provider when they sign out, with their ID token
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].args"
+          content: "--backend-logout-url=https://sso.corp.test/realms/demo/protocol/openid-connect/logout?id_token_hint={id_token}"
+      # Sign out goes back to the page by a relative address: no other host is let in as a redirect.
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--whitelist-domain=audiocool.corp.test"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--whitelist-domain=sso.corp.test"}
+
+  - it: calls the end-session address it is given
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      oauth2Proxy.endSessionUrl: https://sso.corp.test/logout?id_token_hint={id_token}
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--backend-logout-url=https://sso.corp.test/logout?id_token_hint={id_token}"}
+
+  - it: leaves the provider's session alone only when told to
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      oauth2Proxy.endProviderSession: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", any: true, content: "--backend-logout-url"}
+
+  - it: believes nobody's X-Forwarded-* headers unless told whose to believe
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--reverse-proxy=false"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--reverse-proxy=true"}
+
+  - it: believes them from the addresses named only
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      oauth2Proxy.trustedProxyIps: [10.244.0.0/16, 10.96.0.10]
+      oauth2Proxy.trustedProxySetsForwardedUri: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--reverse-proxy=true"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--trusted-proxy-ip=10.244.0.0/16"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--trusted-proxy-ip=10.96.0.10"}

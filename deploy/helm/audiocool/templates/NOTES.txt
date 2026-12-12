@@ -1,0 +1,34 @@
+AudioCool is at {{ include "audiocool.publicUrl" . }}/
+{{- if .Values.oauth2Proxy.enabled }}
+People sign in through {{ .Values.auth.oidc.issuerUrl }}; those in {{ .Values.auth.oidc.usersGroup }}{{ with .Values.auth.oidc.adminsGroup }} or {{ . }}{{ end }} get in.
+{{- end }}
+{{- if not .Values.auth.oidc.issuerUrl }}
+Nobody signs in to this server (allowNoSignIn): it is one person's. Its web UI answers only through
+  kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ include "audiocool.fullname" . }} {{ .Values.app.port }}
+and then http://localhost:{{ .Values.app.port }}/ ; its pairing code is in its log.
+{{- end }}
+{{- if .Values.copyIn.enabled }}
+
+The copy-in Job waits for a library (README.md, "Moving a library in"):
+  pod=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=copy-in -o name | head -1)
+  kubectl -n {{ .Release.Namespace }} cp copy-in.tar ${pod#pod/}:/incoming/copy-in.tar
+  kubectl -n {{ .Release.Namespace }} cp copy-in.tar.sha256 ${pod#pod/}:/incoming/copy-in.tar.sha256
+  kubectl -n {{ .Release.Namespace }} logs -f ${pod#pod/}     # until it says to stop the server
+  kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "audiocool.fullname" . }} --replicas=0
+  kubectl -n {{ .Release.Namespace }} wait --for=delete pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server --timeout=300s
+  kubectl -n {{ .Release.Namespace }} exec ${pod#pod/} -- touch /incoming/go
+  kubectl -n {{ .Release.Namespace }} wait --for=condition=complete job -l app.kubernetes.io/component=copy-in --timeout=3600s
+  kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "audiocool.fullname" . }} --replicas=1
+{{- end }}
+{{- if not (or .Values.ingress.enabled .Values.httpRoute.enabled) }}
+No Ingress or route was made: send {{ .Values.host }} to the Service {{ include "audiocool.entrance" . }} yourself.
+{{- end }}
+
+The server starts once the models volume holds what models.parts and models.speech name:
+  kubectl -n {{ .Release.Namespace }} logs -f job/{{ include "audiocool.modelsJobName" . }}
+{{- if and .Values.models.fill.enabled (eq .Values.models.fill.source "bundle") (not .Values.models.fill.bundle.url) }}
+The Job waits for the bundle. Copy it in, the .sha256 last:
+  pod=$(kubectl -n {{ .Release.Namespace }} get pod -l job-name={{ include "audiocool.modelsJobName" . }} -o name | head -1)
+  kubectl -n {{ .Release.Namespace }} cp audiocool-models.tar ${pod#pod/}:/models/.incoming/audiocool-models.tar
+  kubectl -n {{ .Release.Namespace }} cp audiocool-models.tar.sha256 ${pod#pod/}:/models/.incoming/audiocool-models.tar.sha256
+{{- end }}

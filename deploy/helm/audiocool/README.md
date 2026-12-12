@@ -1,0 +1,744 @@
+# AudioCool in Kubernetes
+
+This chart runs AudioCool Desktop's server (`desktop/` in this repository) for several people:
+one pod, behind [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) and a sign-in
+provider such as Keycloak, with its models on a volume filled once by a Job.
+
+> **How people are kept apart.** The proxy has people sign in at the provider; the server
+> verifies each sign-in itself (`auth.oidc`), lets in only people in the groups, and gives each
+> person a space of their own:
+> their meetings, voice library, settings, phone pairing code and agent token. A phone and an
+> agent get in by their owner's own code or token, which the server checks. An admin, signed in
+> through the browser, sees whose each space is, never what is in it. `deploy/kind/check.sh`
+> checks all of that through the whole stack.
+
+## What it makes
+
+| | |
+|---|---|
+| Deployment `<release>-audiocool` | the server: one pod, **replaced, not rolled** (`Recreate`), as its volumes are mounted by one pod at a time and its job queue is one SQLite file |
+| Deployment `<release>-audiocool-oauth2-proxy` | the sign-in: the browser's through the provider, and the provider's access token passed on to the server with every request |
+| Job `<release>-audiocool-models-<hash>` | fills the models volume with what `models.parts` and `models.speech` name, every file checked; named by a hash of its pod and its settings, so other models or another image are another Job (a Job's pod can't be changed) |
+| PersistentVolumeClaims `-library`, `-settings`, `-models` | kept when the release is uninstalled (`helm.sh/resource-policy: keep`) |
+| Services, and as options an Ingress or a Gateway API HTTPRoute, and NetworkPolicies | |
+| Job `<release>-audiocool-copy-in-<hash>` (off unless `copyIn.enabled`) | moves one person's single-user library into their space (below, "Moving a library in") |
+
+Every pod meets the **restricted** pod security standard: not root (user 10001), seccomp
+`RuntimeDefault`, every capability dropped, no privilege escalation, a read-only root file
+system. The server writes only to its volumes and an `emptyDir` at `/tmp`. Images are pinned by
+tag and pulled `IfNotPresent`.
+
+## Before installing
+
+1. **The image.** Build it from the repository and push it to your registry (the chart pushes
+   nothing, and nobody's registry is named in it):
+
+   ```sh
+   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu  -t <registry>/audiocool-desktop:1.1.0-cpu  desktop
+   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t <registry>/audiocool-desktop:1.1.0-cuda desktop
+   ```
+
+   `cpu` (1.9 GB) is for nodes without a GPU; `cuda` (PyTorch's CUDA 12.8 build; the driver
+   comes from the node) for NVIDIA GPUs. Every Python package is pinned with its SHA-256
+   (`desktop/docker/requirements-*.lock`, written by `desktop/docker/lock.sh`).
+
+2. **A client at the provider** for oauth2-proxy, confidential, with the standard flow, its
+   redirect URI `https://<host>/oauth2/callback`. Its access tokens must carry:
+   - `aud` holding the value of `auth.oidc.audience` (in Keycloak, an *Audience* mapper,
+     *Add to access token* on);
+   - the groups, in the claim `auth.oidc.groupsClaim` (in Keycloak, a *Group Membership*
+     mapper with *Full group path* on and *Add to access token* on, in a client scope called
+     `groups` given to the client: the proxy asks for the scopes in `oauth2Proxy.scope`);
+   - `sub` (Keycloak's `basic` scope).
+
+   Keep the access token's lifespan above `oauth2Proxy.cookieRefresh` (4 minutes; Keycloak's
+   default lifespan is 5), or the token the proxy passes on runs out between renewals.
+
+   The server takes only tokens issued to the clients in `auth.oidc.clients` (their `azp`),
+   which is the proxy's `oauth2Proxy.clientId` unless set.
+
+3. **Two groups** at the provider: the people who may use it (`auth.oidc.usersGroup`) and those
+   who manage it (`auth.oidc.adminsGroup`), as Keycloak's full paths with the leading slash
+   (`/audiocool-users`): that is how the token writes them, and the chart refuses a bare name.
+
+4. **A Secret for the proxy**, named by `oauth2Proxy.existingSecret`. The proxy reads both
+   values from the Secret mounted as files (`--client-secret-file`, `--cookie-secret-file`), so
+   they are on no command line and in no environment:
+
+   ```sh
+   umask 077; mkdir proxy-secret
+   printf %s '<the client secret>' > proxy-secret/client-secret     # (with an editor, to keep it out of the shell's history)
+   openssl rand -base64 32 | tr -- '+/' '-_' | tr -d '\n' > proxy-secret/cookie-secret
+   kubectl -n audiocool create secret generic audiocool-oauth2-proxy \
+     --from-file=client-secret=proxy-secret/client-secret --from-file=cookie-secret=proxy-secret/cookie-secret
+   rm -r proxy-secret
+   ```
+
+   From files, the secrets are on no command line while the Secret is made either: on a machine
+   shared with other accounts, anybody can read a running program's arguments.
+
+## Installing
+
+The least a values file names (the names here are examples: the chart refuses `example.com`):
+
+```yaml
+image:
+  repository: registry.example.com/audiocool/audiocool-desktop
+  tag: 1.1.0-cpu
+host: audiocool.example.com
+auth:
+  oidc:
+    issuerUrl: https://sso.example.com/realms/example
+    usersGroup: /audiocool-users
+    adminsGroup: /audiocool-admins
+oauth2Proxy:
+  existingSecret: audiocool-oauth2-proxy
+models:
+  speech:
+    - repo: nvidia/parakeet-tdt-0.6b-v3
+      revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"   # a meeting's recording is uploaded whole
+  tls:
+    - secretName: audiocool-tls
+```
+
+```sh
+helm install audiocool deploy/helm/audiocool --namespace audiocool --create-namespace -f my-values.yaml
+kubectl -n audiocool logs -f job/<the models Job>     # the server starts when it has finished
+```
+
+A value the chart needs that is missing, still an example, or at odds with another stops the
+render with a message saying which; `values.schema.json` checks their types and forms. The
+forms of the server's settings below are the ones the server takes at start, so that the chart
+never renders a pod that stops with exit 2 (`deploy/tests/test_chart_settings.py` compares the
+two).
+
+**Sign-in is not optional.** Without `auth.oidc.issuerUrl` the chart refuses to render, as a
+server without sign-in is one person's: whoever reaches it has everything in it. For one person
+who wants it in a cluster anyway, `allowNoSignIn: true` renders it, and then only as something
+reached by `kubectl port-forward`: the chart still refuses an Ingress, a route, or a Service
+other than `ClusterIP` with it, no proxy is made, and the server keeps its web UI to its own
+loopback (the chart never renders `--remote-ui`, and refuses it in `app.extraArgs`, as it
+refuses `AUDIOCOOL_REMOTE_UI`, `AUDIOCOOL_HOST` and `AUDIOCOOL_OIDC_*` in `app.extraEnv`). Its
+probes are then TCP ones, as the server's HTTP answers only its loopback.
+
+With sign-in on, the chart also sets:
+
+| Server setting | From | Default |
+|---|---|---|
+| `AUDIOCOOL_PUBLIC_URL` | `app.publicUrl`, `scheme://name[:port]` with no path | the base of `oauth2Proxy.redirectUrl`, or `https://<host>` |
+| `AUDIOCOOL_TRUSTED_PROXIES` | `app.trustedProxies`, IPv4 or IPv6 addresses or networks, rendered comma-separated | unset; set it to the cluster's pod network |
+| `AUDIOCOOL_TOKENS_LAPSE_DAYS` | `app.tokensLapseDays`, 1 to 99999 | `30`: a person's pairing code and agent tokens stop working after this many days without a browser sign-in (the server's `0`, no lapse, isn't offered) |
+| `AUDIOCOOL_SIGNOUT_URL` | `app.signOutUrl`, an http(s) address or a path on the server | with the proxy, `<public URL>/oauth2/sign_out?rd=%2F`: the page's Sign out |
+| `AUDIOCOOL_OIDC_JWKS_FILE` | `auth.oidc.jwksFile` | unset: the keys are fetched from the provider |
+
+## The models
+
+The server never downloads a model in the cluster: it runs with `HF_HUB_OFFLINE=1` and its
+models volume mounted read-only. The Job fills that volume once
+(`python -m audiocool_desktop.model_volume`, in the same image), and the server's pod waits
+until the volume's manifest lists everything the values name, at those revisions.
+
+| Part | What | Size |
+|---|---|---|
+| `text-reader` | PaddleOCR's finder and reader: names and slides on a meeting's screen | 36 MB |
+| `voiceprint` | the phone's voiceprint model: the voice library | 26 MB |
+| `summaries` | Gemma 4 26B (14.4 GB) and llama.cpp's CUDA build (171 MB, and 213 MB unpacked): GPU only | 14.8 GB |
+| `models.speech` | Hugging Face repositories at commits, e.g. Parakeet TDT 0.6B v3, the server's model without a GPU | Parakeet 2.5 GB; Qwen3-ASR 1.7B with its aligner 5.9 GB |
+
+The first three are pinned by the server itself (revision and SHA-256), and each file is checked
+against those pins. The speech models are named by the values, as `repo` and `revision` (a
+commit's 40 hex digits), because which ones and at which revisions is the deployment's choice;
+the server knows them by name (desktop/README.md, "Models"), so they must be ones it knows. Of
+each, the files Transformers loads are fetched, each checked against what the commit says of it
+(its SHA-256 for a file in LFS, its git object id otherwise), and the server is told that
+revision is the one to load. The render stops when `models.speech` is empty, as the server
+would then install and start and fail at its first transcription; `models.allowNoSpeech: true`
+lets a volume be filled without one (the kind cluster's first install, which carries a speech
+model in later). The silence detector needs nothing: it is inside the image's
+`silero-vad` package. The voice-activity, text-reader and voiceprint models run on the CPU.
+
+`models.verifyOnStart: true` reads every file again each time the server starts (an init
+container): about a second a gigabyte.
+
+Size the volume for what goes in it, and for a bundle (below), twice that while it is unpacked.
+
+### No internet
+
+Where the cluster can reach Hugging Face through a mirror, `models.fill.hfEndpoint` names it.
+Where it can reach nothing, carry the models in as a **bundle**, made on a machine that can:
+
+```sh
+cd desktop
+python -m audiocool_desktop.model_volume bundle --out audiocool-models.tar text-reader voiceprint \
+    --speech nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+# writes audiocool-models.tar and audiocool-models.tar.sha256
+# --from-cache ~/.cache/huggingface/hub copies what a Hugging Face cache holds instead of downloading it
+```
+
+Then either put the bundle where the cluster can fetch it over http(s) and set
+`models.fill.source: bundle`, `models.fill.bundle.url` and `models.fill.bundle.sha256`; or set
+only `models.fill.source: bundle`, and the Job waits for it to be copied into its pod, the
+`.sha256` last:
+
+```sh
+pod=$(kubectl -n audiocool get pod -l job-name=<the models Job> -o name | head -1)
+kubectl -n audiocool cp audiocool-models.tar      ${pod#pod/}:/models/.incoming/audiocool-models.tar
+kubectl -n audiocool cp audiocool-models.tar.sha256 ${pod#pod/}:/models/.incoming/audiocool-models.tar.sha256
+```
+
+The Job checks the bundle's SHA-256, unpacks it beside what the volume has, checks every file,
+moves them in, and then checks that the volume holds what the values name. A bundle that doesn't
+check out changes nothing. The image itself has no model in it, so it is all the cluster needs
+from outside besides the bundle.
+
+## GPUs
+
+```yaml
+image:
+  tag: 1.1.0-cuda
+gpu:
+  enabled: true            # asks for gpu.resourceName (nvidia.com/gpu) × gpu.count
+  count: 1                 # or 2: see below
+  runtimeClassName: nvidia # if the cluster's GPU nodes need one
+nodeSelector: {nvidia.com/gpu.present: "true"}
+tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+models:
+  parts: [text-reader, voiceprint, summaries]
+  speech:
+    - {repo: Qwen/Qwen3-ASR-1.7B-hf, revision: bcd2b5b7f32b480ab5790554cfa8347f246a14f3}
+    - {repo: Qwen/Qwen3-ForcedAligner-0.6B-hf, revision: c07281df297b9905d24a508279258cccf987a064}
+    - {repo: nvidia/parakeet-tdt-0.6b-v3, revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b}
+summaries:
+  enabled: true            # the summary model, on the same GPU (14.8 GB of its memory)
+```
+
+With `summaries.enabled` the server's summaries folder is the pod's own, with llama.cpp and the
+model mounted into it read-only from the models volume (which must then allow running a program
+from it). Without a GPU, leave summaries off: the summary model doesn't run on a CPU.
+
+**Two GPUs go to the one server pod** (`gpu.count: 2`), not a pod each: the server is one pod
+(its job queue is one SQLite file and its volumes are mounted by one pod at a time), and it
+places each model it loads on the GPU with the most free memory at the time (`gpus.py`), the
+speech model and the summary model each in turn, so that with both loaded they are on
+different GPUs. A second server pod would be a second server, with its own queue and volumes,
+which the app doesn't share. The CUDA image's PyTorch (2.8, built for CUDA 12.8) runs on Ampere
+cards such as the RTX A5000 (sm_86) and needs a node driver new enough for CUDA 12.8 (570 or
+later).
+
+Without a GPU, set `app.threads` to the CPUs the pod is given: PyTorch otherwise starts a thread
+for every core of the node, whatever the pod's limit.
+
+Without a GPU, size the server's memory (`app.resources.limits.memory`) for two speech models at
+once. While somebody records, the live text has the server's loaded model on the processor, and
+a job of somebody else's that runs beside it loads a second model, its own, for as long as it
+runs; nothing checks first whether it fits. With Parakeet for both, the server's container
+reached 1.0 GiB at most in one run of two people at once on the kind cluster and 2.5 GiB in
+another (`docs/EVALUATION.md`, stage 1e; the figure counts the model files the kernel keeps in
+memory as well). A larger model a person may choose adds its own weights: Qwen3-ASR 1.7B and its
+aligner, 2.3 billion weights of four bytes each on the processor, are about 9 GB more. A pod that
+goes over its limit is stopped, and everybody's recordings and jobs with it.
+
+## The way in
+
+- **Ingress** (`ingress.enabled`), or a **Gateway API HTTPRoute** (`httpRoute.enabled`, with
+  `httpRoute.parentRefs` naming the platform's gateway), or neither (point your own at the
+  Service `<release>-audiocool-oauth2-proxy`, port `service.port`). Not both.
+- The proxy has people sign in at the provider, whatever their groups, and the server turns away
+  whoever is in neither, on every request. The proxy is given no `--allowed-group` on purpose: a
+  browser sign-in of somebody who has left the users group then reaches the server, which stops
+  their phone's code and agents' token at once (`app.tokensLapseDays`); turned away at the
+  proxy, it never would, and they would work on until the days run out. The proxy passes the
+  server the access token (`X-Forwarded-Access-Token`), never the ID token (`--pass-authorization-header` is left off,
+  and the chart refuses it in `oauth2Proxy.extraArgs`). Requests to the paths in
+  `oauth2Proxy.apiRoutes` (`/ui/api/`, `/api/`, `/mcp`) get 401 rather than a sign-in page. A
+  program with a provider token in `Authorization: Bearer` gets through, and the server checks
+  it again. The paths in `oauth2Proxy.skipAuthRoutes` pass with no sign-in at the proxy: the
+  server's `/healthz` and `/readyz`, the phone's API (`/api/`) and the agents' endpoint
+  (`/mcp`), where the server takes each person's own pairing code or agent token in
+  `Authorization: Bearer` and checks it itself (or a provider token, which it verifies). On
+  those the proxy drops any `X-Forwarded-Access-Token` a client sent
+  (`--skip-auth-strip-headers=true`, which the chart sets and won't let `extraArgs` undo).
+  Every other path needs the proxy's sign-in.
+- The proxy believes no `X-Forwarded-*` header unless `oauth2Proxy.trustedProxyIps` names whose
+  (the ingress controller's pods): with `--reverse-proxy` on and none named, oauth2-proxy
+  believes anybody's, and matches `skipAuthRoutes` against a caller's own `X-Forwarded-Uri`, so
+  that `X-Forwarded-Uri: /api/x` would take any path past its sign-in (the server would still ask
+  for a token). Every address the proxy sends people to is set, so nothing needs them: leave
+  `trustedProxyIps` empty. A controller named there passes on a client's own `X-Forwarded-Uri`
+  unless it sets that header itself, and ingress-nginx passes it on (its `proxy-set-headers`
+  ConfigMap can set it to `$request_uri`; that hasn't been tried here). So the chart takes
+  `trustedProxyIps` only with `oauth2Proxy.trustedProxySetsForwardedUri: true`, your word that
+  each controller named sets it, and never a network of every address (`/0`).
+- `oauth2Proxy.extraArgs` comes after the chart's own flags, and oauth2-proxy takes the last of a
+  flag given twice, so the chart refuses there the flags that decide who gets past the proxy and
+  what it believes, which are its own: `--allowed-group`, `--allowed-role` and the old Keycloak
+  provider's `--keycloak-group` (the server checks the groups, so that it sees a person who has
+  left the users group and stops their codes), `--provider` and `--oidc-issuer-url`,
+  `--email-domain`, `--reverse-proxy`, `--trusted-proxy-ip`, `--trusted-ip`, `--skip-auth-route`,
+  `--skip-auth-regex`, `--upstream`, `--config` and `--alpha-config`, with the secrets' and the
+  tokens' flags. A `--whitelist-domain` there is taken (the kind cluster needs one for its port),
+  and adds to where the proxy may send a browser after sign-in and sign-out: the sign-out's `rd`
+  below can then send the person's ID token to that domain too, so name only AudioCool's own host.
+- Every value the chart renders into a container is quoted or held to a pattern by the schema
+  (the images' repositories and tags among them), so that none can end its line and add a key
+  of its own, such as an environment the guards above don't see.
+- `app.publicUrl` is the address the Pair page shows the phone (`AUDIOCOOL_PUBLIC_URL`; by
+  default the base of `oauth2Proxy.redirectUrl`, or `https://<host>`). `app.trustedProxies`
+  names the addresses whose `X-Forwarded-For` the server believes (`AUDIOCOOL_TRUSTED_PROXIES`):
+  the proxy's pods, whose addresses change, so in practice the cluster's pod network, which
+  with `networkPolicy` on reaches the server only from the proxy.
+- **Sign out** ends the provider's session too, not just the proxy's cookie. The page's Sign out
+  goes to the proxy's `/oauth2/sign_out`, which clears its cookie and, from the proxy itself,
+  calls the provider's end-session endpoint with the person's ID token
+  (`--backend-logout-url`, by default
+  `<issuer>/protocol/openid-connect/logout?id_token_hint={id_token}`, Keycloak's; set
+  `oauth2Proxy.endSessionUrl` for another provider, or `oauth2Proxy.endProviderSession: false`
+  to leave the provider's session alone). Going back to AudioCool then asks for the password
+  again. The browser is sent back to `/` on AudioCool's own host, so no other host is added to
+  the proxy's allowed redirects. A copy of the proxy's cookie taken before signing out works
+  until the proxy next renews its token (`oauth2Proxy.cookieRefresh`), when the provider refuses.
+  oauth2-proxy puts the person's ID token in place of `{id_token}` in the `rd` it sends the
+  browser to, as well as in the end-session address, and takes as `rd` a path on AudioCool's own
+  host, or an address on that host with `http://` or `https://`: so a link to
+  `/oauth2/sign_out?rd=/%7Bid_token%7D` that somebody is given signs them out and lands their
+  browser on `/<their ID token>`, which their history and the proxy's and ingress's request logs
+  then hold, until it expires; and one with `rd=http://<host>/%7Bid_token%7D` sends the token
+  there unencrypted, on port 80, unless the browser already has the host's HSTS. So send HSTS
+  from the ingress (ingress-nginx does when it ends TLS). The chart can't stop either; the token
+  can't be sent to another host (unless a `--whitelist-domain` in `oauth2Proxy.extraArgs` names
+  one), and the server refuses an ID token in place of an access token, so it opens nothing here.
+- With sign-in on, the kubelet checks the server at `/healthz` (started, alive) and `/readyz`
+  (ready), which need no token; `app.probePath` sets one path for all three, for an image whose
+  server has neither.
+- The server fetches the provider's keys over https only; the chart refuses an http
+  `auth.oidc.jwksUrl` or `auth.oidc.issuerUrl` unless `auth.oidc.insecureHttp` is set, which is
+  for a test cluster's provider (the kind cluster's). `auth.oidc.jwksFile` instead names a
+  ConfigMap holding the provider's JWK Set (`key`, by default `jwks.json`), for a server that
+  fetches nothing; the keys are then changed by changing the ConfigMap and restarting the
+  server. Not both.
+- `https: false` only for a test cluster: browsers give the Record page the microphone only over
+  HTTPS, and the session cookie is then sent over plain HTTP.
+- `auth.oidc.caBundle` names a ConfigMap with the provider's CA, for a provider whose certificate
+  a private CA signed; both the proxy and the server trust it.
+- The proxy waits up to an hour for the server, for uploads; an Ingress or gateway in front needs
+  a body size and timeout to match (`nginx.ingress.kubernetes.io/proxy-body-size: "0"`, and
+  `proxy-read-timeout`).
+
+## NetworkPolicies
+
+`networkPolicy.enabled` makes three:
+
+- the **server** is reached only by the proxy's pods (or, without the proxy, by what
+  `networkPolicy.ingressFrom` names), and reaches only DNS and what `networkPolicy.egressTo`
+  names: the provider's keys, which the server fetches to verify tokens (`auth.oidc.jwksUrl`
+  points it at an address inside the cluster). It needs no internet;
+- the **proxy** is reached by what `networkPolicy.ingressFrom` names (the ingress controller's or
+  gateway's namespace); it reaches the provider and the server;
+- the **models Job** is reached by nothing; it may go anywhere to download, and nowhere but DNS
+  when it waits for a bundle copied in.
+
+With them on and sign-in on, the chart refuses an empty `networkPolicy.egressTo` unless
+`auth.oidc.jwksFile` is set: the server would otherwise have no way to the provider's keys and
+would turn everybody away. The copy-in Job, when there is one, gets a policy of its own that lets
+nothing in or out (`kubectl cp` and `exec` go through the kubelet, not the pod's network).
+
+## Moving a library in
+
+One person's library from the single-user app (its sessions, voice library and own settings) is
+moved into their space by the copy-in Job, in the server's image. It needs the person's subject
+at the provider (`sub`: in Keycloak, the user's ID), their username there, and the chart's own
+issuer, and it takes
+nothing that lets anybody in: the single-user app's pairing code and agent token are left out,
+and the person pairs their phone again with the code their space has. The server runs while the
+library is copied into the Job's pod and checked; it is stopped only while the copy into the
+space is made, which takes seconds to minutes for the size of the library.
+
+1. Where the single-user app's folders are (only Python's standard library is needed):
+
+   ```sh
+   python3 deploy/helm/audiocool/files/copy-in.py pack \
+       --from-home ~/.config/audiocool-desktop --from-library "$HOME/AudioCool Library" --out copy-in.tar
+   # writes copy-in.tar and copy-in.tar.sha256, readable by you alone
+   ```
+
+2. Start the Job, for that person:
+
+   ```sh
+   helm upgrade audiocool deploy/helm/audiocool -n audiocool --reuse-values \
+       --set copyIn.enabled=true --set-string copyIn.subject=<their sub> --set-string copyIn.username=<their username>
+   kubectl -n audiocool wait --for=condition=Ready pod --timeout=300s \
+       -l app.kubernetes.io/component=copy-in,app.kubernetes.io/instance=audiocool
+   pod=$(kubectl -n audiocool get pod -l app.kubernetes.io/component=copy-in,app.kubernetes.io/instance=audiocool \
+       --field-selector=status.phase=Running -o name)
+   kubectl -n audiocool cp copy-in.tar        ${pod#pod/}:/incoming/copy-in.tar        -c copy-in
+   kubectl -n audiocool cp copy-in.tar.sha256 ${pod#pod/}:/incoming/copy-in.tar.sha256 -c copy-in
+   kubectl -n audiocool logs -f ${pod#pod/}     # until "checked and unpacked"
+   ```
+
+   The Job checks the tar's SHA-256 (a copy cut short is deleted, and it waits for another),
+   unpacks it into its own `emptyDir` (`copyIn.sizeLimit`), taking only folders and files (no
+   links), and deletes the tar. Then it says whose the space of that subject is ("the space is
+   <username>'s", or that there is none yet), before anything is copied: check that it is the
+   person's you meant. A space that somebody other than `copyIn.username` has signed in to is
+   refused there and then, and the Job ends having copied nothing.
+
+3. Stop the server, tell the Job, start the server again:
+
+   ```sh
+   kubectl -n audiocool scale deploy/audiocool --replicas=0
+   kubectl -n audiocool wait --for=delete pod -l app.kubernetes.io/component=server --timeout=300s
+   kubectl -n audiocool exec ${pod#pod/} -c copy-in -- touch /incoming/go
+   kubectl -n audiocool logs -f ${pod#pod/} -c copy-in    # until the Job ends: what it copied, or why it failed
+   kubectl -n audiocool get job -l app.kubernetes.io/component=copy-in    # Complete, or Failed
+   kubectl -n audiocool scale deploy/audiocool --replicas=1
+   helm upgrade audiocool deploy/helm/audiocool -n audiocool --reuse-values --set copyIn.enabled=false
+   rm copy-in.tar copy-in.tar.sha256     # the whole library, every meeting of it
+   ```
+
+A session the space has already (by its id or its folder's name) is left as it is, and so is a
+voice library that has somebody in it, and so is each setting the space has (one the person has
+set since they signed in); the Job's log says what was copied and what was left. A copy that was
+stopped half-way (the pod killed, the volume full) leaves a hidden folder, which the next run
+deletes before it copies that session again.
+The Job waits up to `copyIn.waitSeconds` (a day) for the tar and the word, in all, and ends
+without changing anything if they don't come.
+
+(The log is followed to the Job's end rather than waited on with `kubectl wait
+--for=condition=Complete`, which on a Job that failed waits out its whole timeout, with the
+server stopped.) Start the server again only once the Job has ended: the copy into the space
+reads the space's settings and voice library and writes them over at its end.
+
+**If the Job refuses, or fails.** A Job that refused the space (the wrong subject or username)
+or ran out of time has ended, and one still waiting for a tar or the word can be given up; none
+of them has copied anything into the space. One that failed during the copy has copied some
+sessions (its log says which); the next run leaves those as they are and copies the rest. Take
+it out of the release before anything else, start the server again if it was stopped, and wait
+for the Job's pod to go:
+
+```sh
+helm upgrade audiocool deploy/helm/audiocool -n audiocool --reuse-values --set copyIn.enabled=false
+kubectl -n audiocool scale deploy/audiocool --replicas=1
+kubectl -n audiocool wait --for=delete pod -l app.kubernetes.io/component=copy-in --timeout=300s
+```
+
+Then put right what the Job's log said and start again at step 2 (the `copy-in.tar` made in step
+1 serves again; delete it, and its `.sha256`, once you are done or give up: it is the whole
+library). Taking the Job out first matters: the Job is named by a hash of everything in its pod
+(the subject, the username, the image and the rest) and of its script, so a Job with a value put
+right is a new one that Helm puts in the place of the old, but the same values again give the
+same Job, which Helm leaves as it is: ended, with no pod to copy into. A Job that was told to
+copy and is still running is copying: leave it to end (its log says what it copied) before taking
+it out, and change nothing of the release meanwhile, since either stops the copy half-way (which
+the next run tidies, as above).
+
+**A library copied in for a subject nobody has.** Where the Job said "there is none yet" and the
+subject was a mistake that belongs to nobody, the library is in a space nobody can reach (it
+waits for that username's sign-in). The corrected try copies it again into the right space; the
+first one is removed by hand, with the server stopped: its folder is named by the key that
+`python -m audiocool_desktop.spaces key --issuer <the chart's issuer> --subject <the wrong sub>`
+prints, under `spaces/` in the settings volume and in the library volume (`spaces whose` says
+whose a space is first, changing nothing: a space somebody has signed in to is theirs).
+
+`deploy/kind/copy-in.sh` does all of this on the kind cluster: it takes an ended Job an earlier
+try left out of the release first, and whenever it fails it takes its own Job out again and
+deletes the packed library. It leaves a Job that is copying to end, with the server stopped, and
+says how to start the server once the Job has ended.
+`deploy/kind/check-copy-in.sh` checks it.
+
+## Trying it on this machine
+
+`deploy/kind/` makes a one-node kind cluster with ingress-nginx, a Keycloak with a realm of
+invented people (two who may use AudioCool, one of them an admin, and one who may not) and a
+command-line client for them, installs this chart against them, and checks it from outside with
+real requests: each of the two sends a meeting from their phone's own code and sees only their
+own, in lists, search and by id, by page, phone code, agent token and command-line token; the
+admin gets the admin settings through the browser and not by a command-line token; the third
+gets nothing; and after Sign out, going back asks for the password again.
+
+It runs on the account's own **rootless docker**, never root's. `deploy/kind/host-setup.sh`
+sets that up once, without sudo: it first checks what only an administrator can give (the
+account's lines in `/etc/subuid` and `/etc/subgid`, cgroup controllers delegated to it, the
+kernel modules kind needs, the NVIDIA Container Toolkit) and stops, saying exactly what to ask
+for, if anything is missing (`--check` only checks). Then it fetches kind (the release the node
+image is made for, by its SHA-256), sets up rootless docker with its data under the home folder,
+gives it the GPUs (a CDI spec of them and the NVIDIA runtime with settings of the account's
+own: a container gets a GPU only by asking), and tries it with hello-world and a container that
+lists the GPUs. It wants 100 GB free under the home folder for docker's data, room for both
+images and the models with the GPUs'; with fewer of them, `--free-gb N` wants N instead.
+
+```sh
+deploy/kind/host-setup.sh           # once
+docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu -t audiocool-desktop:1.1.0-cpu desktop
+deploy/kind/up.sh                   # about 5 minutes the first time
+deploy/kind/check.sh                # sign-in, sign-out, pods, models, the network closed
+deploy/kind/check-copy-in.sh        # a made-up library moved into a person's space
+deploy/kind/carry-bundle.sh F R@C   # carry a bundle in, as without the internet
+deploy/kind/down.sh                 # takes the cluster and its network away
+```
+
+With the GPUs (the `cuda` image, 7.8 GB; `--summaries` adds the summary model, 14.8 GB to fetch,
+which wants a second GPU):
+
+```sh
+docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop
+deploy/kind/up.sh --gpu --summaries
+deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs: the pod has its GPUs; speech and summaries run on them
+```
+
+`host-setup.sh` makes the NVIDIA Container Runtime this account's docker's default runtime, with
+settings of the account's own and a CDI spec of the machine's GPUs, in
+`~/.config/docker/audiocool-gpu/` (`AUDIOCOOL_DOCKER_GPU_DIR`), beside the `daemon.json` that
+names it. That folder is outside every cluster's state folder on purpose: docker starts every
+container with that runtime, so if the folder went, no container would start. `down.sh` never
+touches it. To take the GPUs out of docker again: `host-setup.sh --no-gpu`.
+
+`up.sh --gpu` gives kind's node the GPUs as NVIDIA's own kind recipe does: the node asks for them
+by a mount, the host's NVIDIA Container Runtime is mounted into it and made a runtime of its
+containerd (the RuntimeClass `nvidia`), and NVIDIA's device plugin, its manifest checked by
+SHA-256 and its image pinned by digest, offers them to the cluster as `nvidia.com/gpu`. The node's
+CDI spec, from which its runtime gives pods their GPUs, is made in the node (the host's runtime
+puts some of the driver's files elsewhere in the node than on the host), and each run of `up.sh`
+makes both specs again, so that they match the driver as it is then.
+`deploy/kind/values-gpu.yaml` asks for two GPUs, with the speech models at pinned revisions.
+
+**On a machine whose GPUs other people use,** give the node only the free ones, by nvidia-smi's
+index or by UUID:
+
+```sh
+AUDIOCOOL_KIND_GPUS=0 deploy/kind/up.sh --gpu        # or 0,3, or GPU-<uuid>; unset is all
+```
+
+The node then asks for those GPUs alone, its CDI spec names only them, the device plugin offers
+only them, and the server's pod asks for as many as there are (`gpu.count`); `check-gpu.sh` checks
+that the pod's GPUs are among them. (The node, a privileged container, still has every GPU's
+device file; its pods have only their own.) A GPU named twice, by its index and its UUID too, is
+refused. The cluster keeps the GPUs it was made with: a later `up.sh --gpu` without
+`AUDIOCOOL_KIND_GPUS` takes the node's own (from its mounts), and one with another choice is
+refused, as a node's GPUs can't be changed (`down.sh` first, then `up.sh --gpu` with the new
+choice). A GPU given to the cluster is used only while the server has a model loaded; between
+runs, `kubectl --context kind-$AUDIOCOOL_KIND_CLUSTER -n audiocool scale deployment/audiocool
+--replicas=0` frees it, and `--replicas=1` brings the server back (so does `up.sh`). Look at the
+GPU first (`nvidia-smi`): the cluster doesn't know who else is using it.
+
+**A new image on a cluster that is up** is the same command again: `up.sh` upgrades the release,
+and the models Job runs again with the new image, checking the volume it filled before:
+
+```sh
+docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:<tag>-cuda desktop
+AUDIOCOOL_IMAGE=audiocool-desktop:<tag>-cuda deploy/kind/up.sh --gpu
+```
+
+**Where there is little room under the home folder** (docker's data is there): with
+`AUDIOCOOL_KIND_NODE_DATA=/a/folder/on/a/big/disk`, the node's images (its containerd, which holds
+the cuda image twice over, packed and unpacked) and the cluster's volumes (the models) are kept
+there instead. `up.sh` fills the images folder from the node image the first time, as docker would
+a volume of its own, and writes the cluster's name into the folder (`cluster-name`). `down.sh`
+empties both once the cluster is gone (their files belong to the node's users, so it does that
+with a container), and only a folder that names its own cluster, only when kind runs and docker
+has no node of that cluster left: the variable may be left over in a shell from another cluster,
+whose node is still running on it. On the machine this was tried on, the GPU cluster with the
+speech models took 28 GB there (17 GB of images, 11 GB of volumes), and building the cuda image
+about 8 GB of the home folder.
+
+**A second cluster beside the first,** e.g. a GPU one beside a CPU one, needs its own name, state
+folder, docker network and ports:
+
+```sh
+export AUDIOCOOL_KIND_CLUSTER=audiocool-gpu AUDIOCOOL_KIND_STATE=~/.local/state/audiocool-gpu \
+       AUDIOCOOL_KIND_NETWORK=audiocool-gpu AUDIOCOOL_KIND_APP_PORT=28490 AUDIOCOOL_KIND_KEYCLOAK_PORT=28491
+deploy/kind/up.sh --gpu
+deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs
+desktop/.venv/bin/python desktop/tools/cluster_check.py --app http://audiocool.audiocool.test:28490 \
+    --issuer http://keycloak.audiocool.test:28491/realms/demo --state ~/.local/state/audiocool-gpu
+```
+
+(The kubeconfig follows the state folder.) Restarting docker to give it the GPUs restarts the
+nodes of the clusters it already runs; they come back by themselves, and `check.sh` says when.
+
+`check.py --local desktop` runs the checks of people kept apart, and of a library moved in,
+against a server started on the machine with no container at all: sign-in on, a provider's keys
+made up for it in a file, and tokens made as the realm and the proxy would hand them on (it needs
+PyJWT and cryptography, which the server has).
+
+Everything it makes is named `audiocool-…`; it uses a kubeconfig of its own
+(`~/.local/state/audiocool-kind/kubeconfig`, or `$KUBECONFIG_AUDIOCOOL`) and stops before any
+change if the current context isn't its cluster. It publishes two ports on 127.0.0.1 only (28480
+for AudioCool, 28481 for Keycloak) under invented names: point `audiocool.audiocool.test` and
+`keycloak.audiocool.test` at 127.0.0.1 to open it in a browser. It is plain HTTP throughout, so
+its values (`deploy/kind/values.yaml`) set `https: false` and `auth.oidc.insecureHttp`; a
+cluster people use sets neither.
+
+### The whole way, in order
+
+From a machine whose administrator has added the account's lines to `/etc/subuid` and
+`/etc/subgid` (`host-setup.sh --check` prints them, with a range of ids nobody else has) to two
+people signed in, recording, and kept apart. Every step runs from the repository's root, as the
+account that is to have the cluster, and stops, saying why, if something is missing.
+
+Steps 3 to 6 and step 8 have run on a kind cluster on CPU, with candidates of this chart, the
+last time with the chart and scripts as they are here (`docs/EVALUATION.md`, ["The chart, on a kind
+cluster"](../../../docs/EVALUATION.md#the-chart-on-a-kind-cluster)), and passed once the faults
+the runs found were fixed: among them, `check.sh` run the moment `up.sh` ended got 503 from the
+ingress for everything, which `up.sh` now waits out. `copy-in.sh` ran as `check-copy-in.sh` runs
+it, and was refused as it should be, leaving nothing behind, so that the next try went through.
+Of step 1 only `--check` has run, and the GPUs' part of the setup by hand, on a machine whose
+rootless docker was there already; both images of step 2 have been built. Step 7 has run on one
+GPU, with a candidate before the last (`up.sh --gpu`, `check-gpu.sh`, `check.sh` and
+`cluster_check.py`; ["The server on a GPU, in a
+cluster"](../../../docs/EVALUATION.md#the-server-on-a-gpu-in-a-cluster)); with the next only
+the image and the upgrade to it ran, and with the chart as it is here the image and `up.sh
+--gpu`'s refusal of another choice of GPUs, as no GPU of the machine was free. Step 8 has not run
+with the GPUs, nor `--summaries` at all.
+
+1. **The machine.** `--check` changes nothing: it says what is there and what is missing,
+   among it the free space it wants under the home folder for docker's data. Then the setup
+   itself: this account's rootless docker with its GPUs, and kind (`--no-gpu` leaves the GPUs
+   out, and step 7 with them).
+
+   ```sh
+   deploy/kind/host-setup.sh --check
+   deploy/kind/host-setup.sh
+   ```
+
+   If it says lingering is off and it can't turn it on, the administrator's
+   `loginctl enable-linger <account>` keeps the docker, and the cluster, running when the
+   account logs out.
+
+2. **The two images**, built by this account's docker (the scripts use the same socket). The
+   `cuda` one is for step 7 only.
+
+   ```sh
+   export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
+   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu  -t audiocool-desktop:1.1.0-cpu  desktop
+   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop
+   ```
+
+3. **The cluster, and its checks.** `up.sh` makes the cluster with ingress-nginx, Keycloak and
+   its realm of invented people, the proxy and the chart, with new passwords for the people (one
+   file each in the state folder, `~/.local/state/audiocool-kind/<name>-password`). Its first
+   volume has no speech model (`models.allowNoSpeech` in `deploy/kind/values.yaml`), which
+   `check.sh` says.
+
+   ```sh
+   deploy/kind/up.sh
+   deploy/kind/check.sh
+   ```
+
+4. **A speech model carried in**, as into a cluster without the internet, and the checks again,
+   which now have Parakeet transcribe the public-domain clip in the pod with no network. The
+   bundle is made with the desktop's own environment (2.5 GB to fetch; `--from-cache` takes it
+   from a Hugging Face cache instead).
+
+   ```sh
+   (cd desktop && .venv/bin/python -m audiocool_desktop.model_volume bundle --out ~/parakeet.tar \
+       --speech nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b)
+   deploy/kind/carry-bundle.sh ~/parakeet.tar nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+   deploy/kind/check.sh
+   ```
+
+5. **A person's whole way through it in a browser** (headless Chrome, muted): ada signs in at
+   Keycloak, records, gets the transcript, sends a meeting from her phone's code and signs out;
+   grace, on the same browser, sees nothing of hers; mallory is refused, on a page with a way to
+   sign out, and ada signs in again after her. Its addresses and the
+   passwords are the kind cluster's by default (`--state DIR` if the state folder is
+   elsewhere), and `--shots DIR` keeps a screenshot of each step.
+
+   ```sh
+   (cd desktop && .venv/bin/python tools/cluster_check.py)
+   ```
+
+6. **A library moved in.** `copy-in.sh` moves a single-user library into one person's space
+   with the chart's copy-in Job, as [Moving a library in](#moving-a-library-in) does by hand;
+   here a made-up one, into ada's space (her subject is fixed in `deploy/kind/realm.json`). The
+   Job says whose the space is before it copies anything. What to do when it refuses is in
+   [Moving a library in](#moving-a-library-in). `check-copy-in.sh` then does the same with a
+   library of its own, and checks what ada and grace have afterwards.
+
+   ```sh
+   made=$(mktemp -d)
+   python3 -I deploy/kind/check.py --make-library "$made"     # two meetings with nothing in them, a pairing code, an agent token
+   deploy/kind/copy-in.sh --subject 0f8fad5b-d9cb-469f-a165-70867728950e --username ada \
+       --from-home "$made/home" --from-library "$made/library"
+   rm -r "$made"
+   deploy/kind/check-copy-in.sh
+   ```
+
+   A real person's library goes into a cluster people use, not into this one: its people's
+   passwords are files on this machine, and it is plain HTTP.
+
+7. **The GPUs.** `up.sh` gives GPUs only to a cluster it makes, so the CPU cluster goes first
+   (`down.sh` takes its state folder too, and `up.sh` makes new passwords). `--gpu` installs the
+   `cuda` image with the machine's GPUs for the one server pod (two, or those named below) and
+   the speech models of `deploy/kind/values-gpu.yaml`, downloaded by the models Job;
+   `--summaries` adds the summary model on the second GPU (14.8 GB more to fetch). `check-gpu.sh` checks, from inside the
+   server's pod, that the node offers the GPUs, the pod has them, PyTorch sees CUDA, a speech
+   model transcribes the clip on a GPU and the summary model answers on the other.
+
+   On a machine whose GPUs other people use, give the node only the free ones, by nvidia-smi's
+   index or UUID (`AUDIOCOOL_KIND_GPUS=0`, `0,3` or `GPU-<uuid>`; unset is all), and look again
+   before each run that loads a model: the cluster doesn't know who else is using a GPU, and a
+   GPU that was free when the cluster was made may not be later. Then the server's pod asks for
+   as many GPUs as the node has, and `check-gpu.sh` checks that it got only those. Later runs of
+   `up.sh --gpu` keep the GPUs the cluster was made with.
+
+   ```sh
+   deploy/kind/down.sh
+   deploy/kind/up.sh --gpu --summaries
+   deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs
+   (cd desktop && .venv/bin/python tools/cluster_check.py)
+   ```
+
+8. **Two people at once.** `desktop/tools/two_people_check.py`: two people signed in at the
+   same time, one recording while the other's work goes on, each seeing only their own. With the
+   speech model of step 4 it checks the clip's words in the live text and every transcript too.
+   It has run once on the CPU cluster, with Parakeet carried in as in step 4: 67 checks, none
+   failed.
+
+   ```sh
+   (cd desktop && .venv/bin/python tools/two_people_check.py)
+   ```
+
+   It goes to the kind cluster's ports and state folder (`AUDIOCOOL_KIND_APP_PORT`,
+   `AUDIOCOOL_KIND_KEYCLOAK_PORT` and `AUDIOCOOL_KIND_STATE`, or `--app-port`, `--keycloak-port`
+   and `--state`); `--stand-in` runs it against a stand-in server started on this machine
+   instead, with no cluster.
+
+`deploy/kind/down.sh` takes it all away again (`--keep-state` keeps the state folder, and with it
+the people's passwords).
+
+## Tests of the chart
+
+```sh
+helm unittest deploy/helm/audiocool        # the helm-unittest plugin
+helm lint deploy/helm/audiocool -f deploy/helm/audiocool/ci/full-values.yaml
+helm template t deploy/helm/audiocool -f deploy/helm/audiocool/ci/full-values.yaml >/dev/null
+```
+
+(Helm 4's `lint` reports a template's `fail` only as a line of its log, not as a failure: the
+`template` line is the one that fails.)
+
+The scripts' parts that need no docker (the copy-in script, the copy-in and models Jobs' names,
+what `copy-in.sh` leaves behind when the Job refuses or fails, the kind cluster's config with the
+GPUs, the GPUs chosen for the node (`AUDIOCOOL_KIND_GPUS`) and kept by a cluster, the node's
+folders on another disk and when `down.sh` empties them, the pinning of the device plugin, what
+`host-setup.sh --check` says of the subordinate ids and the free space) have tests of their own, as has the schema's agreement with the server's
+checks of its settings, run with the desktop's Python:
+
+```sh
+desktop/.venv/bin/python -m pytest -p no:cacheprovider deploy/tests -q
+```
+
+Tried on a kind cluster, with candidates before this chart (["The whole way, in
+order"](#the-whole-way-in-order) says which steps): on CPU, `up.sh`, `check.sh`, `carry-bundle.sh`,
+`cluster_check.py`, Sign out ending Keycloak's session, the copy-in Job (`check-copy-in.sh`), and
+two people at once (`two_people_check.py`); on one GPU, the `cuda` image, `up.sh --gpu`,
+`check-gpu.sh`, `check.sh` and `cluster_check.py`. Not tried on a cluster yet: `host-setup.sh`
+setting a machine up as a whole, two GPUs for one pod, the summary model and its mounts, two
+people at once on a GPU, a Gateway API route, and a cluster that really has no internet (the kind
+cluster stands in for one by closing the NetworkPolicies). Without a cluster, `check.py --local` has run the checks of people kept apart
+and of a library moved in, and `gpu/check_in_pod.py` has run on the host's GPUs.

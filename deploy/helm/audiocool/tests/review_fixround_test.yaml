@@ -1,0 +1,234 @@
+suite: deploy review of the stage-1d fix round (the tests marked "finding" are the behaviour a finding asked for, and failed on the tree as reviewed; the others pin what the fixes got right)
+templates:
+  - templates/validate.yaml
+  - templates/deployment.yaml
+  - templates/oauth2-proxy.yaml
+tests:
+  # What holds: D1's guard takes every start of --remote-ui of three or more characters, with or
+  # without a value, and leaves the server's other options alone.
+  - it: (D1, holds) refuses --re
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--re]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  - it: (D1, holds) refuses --remote-u
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--remote-u]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  - it: (D1, holds) refuses --rem=x
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--rem=x]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  - it: (D1, holds) refuses --remote-ui=1
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--log-level=debug, --remote-ui=1]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  - it: (D1, holds) takes --allow-host and --log-level
+    template: templates/deployment.yaml
+    values: [values/base.yaml]
+    set:
+      app.extraArgs: [--allow-host=other.corp.test, --log-level=debug]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --allow-host=other.corp.test
+
+  # Finding: A1's fix took --allowed-group out of the proxy's args so that a refused browser
+  # sign-in reaches the server (decision 6), but the guard on oauth2Proxy.extraArgs lets it back
+  # in, and with it the stage-1c bug: a person who has left the group keeps their code and token.
+  - it: (finding) refuses --allowed-group in oauth2Proxy.extraArgs
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--allowed-group=/audiocool-users]
+    asserts:
+      - failedTemplate:
+          errorPattern: "allowed-group"
+
+  # The second review of stage 1e (C3): with the old keycloak provider, --keycloak-group sets
+  # the proxy's allowed groups, which brings back the group check at the proxy that
+  # --allowed-group was refused for; and the provider, its issuer and an alpha config are the
+  # chart's too.
+  - it: (second review) refuses --provider, --keycloak-group, --oidc-issuer-url and --alpha-config in oauth2Proxy.extraArgs
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--provider=keycloak, --keycloak-group=/audiocool-users, "--oidc-issuer-url=http://other.test/realms/x", --alpha-config=/tmp/a.yaml]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--provider=\\.\\.\\. is not allowed(.|\\n)*--keycloak-group=\\.\\.\\. is not allowed(.|\\n)*--oidc-issuer-url=\\.\\.\\. is not allowed(.|\\n)*--alpha-config=\\.\\.\\. is not allowed"
+  - it: (second review) still takes a --whitelist-domain in oauth2Proxy.extraArgs (the kind cluster's port)
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--whitelist-domain=audiocool.corp.test:28480]
+    asserts:
+      - notFailedTemplate: {}
+
+  # Finding: D2's fix renders --reverse-proxy=false unless trustedProxyIps is set, but a
+  # --reverse-proxy=true in extraArgs comes after it and wins, with every address trusted.
+  - it: (finding) refuses --reverse-proxy in oauth2Proxy.extraArgs
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--reverse-proxy=true]
+    asserts:
+      - failedTemplate:
+          errorPattern: "reverse-proxy"
+
+  # Finding: --trusted-ip lets the addresses it names past the proxy's sign-in altogether.
+  - it: (finding) refuses --trusted-ip in oauth2Proxy.extraArgs
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--trusted-ip=0.0.0.0/0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "trusted-ip"
+
+  # Finding: D3 quoted every value in the args, but the image is still rendered as it is given:
+  # a newline in image.tag adds keys of its own to every container (envFrom here, which could
+  # carry AUDIOCOOL_REMOTE_UI past the extraEnv and extraArgs guards).
+  - it: (finding) a newline in image.tag adds nothing to the container
+    template: templates/deployment.yaml
+    values: [values/base.yaml]
+    set:
+      image.tag: "1.1.0-cpu\n          envFrom: [{configMapRef: {name: my-settings}}]"
+    asserts:
+      - failedTemplate:
+          errorPattern: "image/tag"
+
+  # Finding: D2's fix believes X-Forwarded-* only from trustedProxyIps, but the schema takes a
+  # network that is every address, which is the stage-1c proxy again (anybody's X-Forwarded-Uri
+  # matched against skipAuthRoutes).
+  - it: (finding) refuses trustedProxyIps that trust every IPv4 address
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.trustedProxyIps: [0.0.0.0/0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "trustedProxyIps"
+
+  - it: (finding) refuses trustedProxyIps that trust every IPv6 address
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.trustedProxyIps: ["::/0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "trustedProxyIps"
+
+  # What holds: D2's default, and a named proxy, render as FIXES.md says.
+  - it: (D2, holds) believes nobody's X-Forwarded-* by default
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    values: [values/base.yaml]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: --reverse-proxy=false}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: --reverse-proxy=true}
+
+  - it: (D2, holds) believes them from the named addresses only
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.trustedProxyIps: [10.244.0.0/16]
+      oauth2Proxy.trustedProxySetsForwardedUri: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: --reverse-proxy=true}
+      - contains: {path: "spec.template.spec.containers[0].args", content: --trusted-proxy-ip=10.244.0.0/16}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: --reverse-proxy=false}
+
+  # What holds: A1/F1's fix, the proxy filters by no group.
+  - it: (A1/F1, holds) the proxy is given no --allowed-group
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    values: [values/base.yaml]
+    asserts:
+      - notMatchRegex: {path: "spec.template.spec.containers[0].args[*]", pattern: "^--allowed-group"}
+
+  # Finding: the same for the proxy's image: a newline in oauth2Proxy.image.tag gives the proxy
+  # an environment of its own, and oauth2-proxy takes every flag as OAUTH2_PROXY_* too (here
+  # --trusted-ip, which the extraArgs guard is meant to keep out).
+  - it: (finding) a newline in oauth2Proxy.image.tag adds nothing to the proxy's container
+    template: templates/oauth2-proxy.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.image.tag: "v7.15.6\n          env: [{name: OAUTH2_PROXY_TRUSTED_IPS, value: 0.0.0.0/0}]"
+    asserts:
+      - failedTemplate:
+          errorPattern: "oauth2Proxy/image/tag"
+
+  # What was done about the findings, beyond the tests above.
+  - it: (finding 1) refuses a flag the chart sets given bare, with no value (each argument starts with --)
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--skip-auth-route]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--skip-auth-route is not allowed"
+
+  - it: (finding 1) still takes a flag that is not the chart's own
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--request-logging=false]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: (finding 2) refuses trustedProxyIps without the word that the controllers set X-Forwarded-Uri
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.trustedProxyIps: [10.244.0.0/16]
+    asserts:
+      - failedTemplate:
+          errorPattern: "trustedProxySetsForwardedUri"
+
+  - it: (finding 4) the server's image is one quoted value
+    template: templates/deployment.yaml
+    values: [values/base.yaml]
+    asserts:
+      - matchRegex: {path: "spec.template.spec.containers[0].image", pattern: "^[^\\s]+:[^\\s]+$"}
+
+  - it: (finding 4) a newline in a size limit is refused
+    template: templates/deployment.yaml
+    values: [values/base.yaml]
+    set:
+      tmp.sizeLimit: "1Gi}\n          envFrom: [{configMapRef: {name: my-settings}}]"
+    asserts:
+      - failedTemplate:
+          errorPattern: "tmp/sizeLimit"

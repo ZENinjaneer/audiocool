@@ -83,6 +83,12 @@ class LiveEngine:
     device = "cpu"
 
     @property
+    def chosen(self) -> tuple[str, str, str]:
+        """The id, name and device of the model the settings choose for live text, whatever is
+        in use now (an engine that keeps one model: its own)."""
+        return self.id, self.name, self.device
+
+    @property
     def loaded(self) -> bool:
         return True
 
@@ -415,8 +421,11 @@ class SharedLive(RerunLive):
 
     The registry's engine may be in the middle of a job when a recording starts (jobs that are
     queued wait for the recording; one that is running doesn't): ``busy()`` says so, and
-    loading waits for it. If recognizing takes longer than the second between two updates,
-    the updates come less often; no weaker model takes over.
+    loading waits for it, even where the model is loaded already (the job has it). No round of
+    live text is recognized while it says so either: the round is left for the next, so that
+    the engine is never used by the live text and a job at once, nor heard with the glossary a
+    job of somebody else's has set on it. If recognizing takes longer than the second between
+    two updates, the updates come less often; no weaker model takes over.
     """
 
     def __init__(self, registry, wanted: Callable[[], str | None], detector: Callable[[], Detector],
@@ -457,6 +466,14 @@ class SharedLive(RerunLive):
         return self.registry.name_of(self.model_id)
 
     @property
+    def chosen(self) -> tuple[str, str, str]:
+        # (``id``, ``name`` and ``device`` are the model's in use, which stays the one chosen
+        # when the first of the recordings under way began, until the last of them ends.)
+        model = self.choice()
+        spec = self.registry.get(model)
+        return f"live-{model}", self.registry.name_of(model), self.registry.device_for(spec) if spec else "cpu"
+
+    @property
     def device(self) -> str:
         spec = self.registry.get(self.model_id)
         return self.registry.device_for(spec) if spec else "cpu"
@@ -466,10 +483,10 @@ class SharedLive(RerunLive):
         return self._model is not None and self.registry.is_loaded(self._model)
 
     def load(self) -> None:
-        if self.loaded:
-            return
         while self._busy():  # a job has the engine: it is let finish, then live text begins
             time.sleep(0.25)
+        if self.loaded:
+            return
         model = self._model or self.choice()
         self.registry.engine(model, starting=True)
         self._model = model
@@ -482,6 +499,10 @@ class SharedLive(RerunLive):
 
     def step(self, sessions: list[LiveSession]) -> None:
         self.registry.touch()  # in use for as long as a recording runs, however quiet: not to be unloaded as idle
+        if self._busy():
+            # A job has the engine (one that started while nobody was recording): what has been
+            # heard waits in each session for a round after it.
+            return
         super().step(sessions)
 
     def _recognize(self, chunks: list[np.ndarray], offsets_s: list[float]) -> list[tuple[list[Word] | None, str]]:

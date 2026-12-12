@@ -70,6 +70,8 @@ SAVE_LENGTH_EVERY_S = 15.0
 TICK_S = 0.25
 #: Streams that may run at once.
 MAX_STREAMS = 4
+#: Streams that one person may run at once, on a server people sign in to (spaces.py).
+MAX_OWN_STREAMS = 2
 #: The longest piece taken in one append, and the longest a stream may get.
 MAX_APPEND_S = 30
 MAX_STREAM_S = 12 * 3600
@@ -150,6 +152,13 @@ class Stream:
         self.saved_lines = len(self.lines)
         self.saved_ms = 0
         self.saved_at = time.monotonic()
+        #: Whose it is, on a server people sign in to (spaces.py): their space's key, the library
+        #: its session is in, what queues its job, and whether its pictures are kept. The
+        #: manager gives it its own (one library for everything) when it makes or picks it up.
+        self.owner = ""
+        self.library: Library | None = None
+        self.queue: Callable[[str, str], dict | None] | None = None
+        self.keep_pictures: Callable[[], bool] = lambda: True
 
     @property
     def position_ms(self) -> int:
@@ -235,19 +244,25 @@ class StreamManager:
 
     ``queue(session id, recording id)`` queues a finished recording's transcription and returns
     the job. ``live`` is the engine for live text (None: streams are only recorded);
-    ``before_live`` is called before it is loaded. ``keep_pictures`` says whether the pictures
-    a stream sends are kept (a setting).
+    ``before_live`` is called before it is loaded, and ``after_end`` after a stream has ended.
+    ``keep_pictures`` says whether the pictures a stream sends are kept (a setting).
+
+    On a server that people sign in to, the streams of every space are here, so that the one
+    live engine hears them all and they count together; each stream has its space's library,
+    queue and setting, and ``OwnStreams`` is what one space sees of them.
     """
 
     def __init__(self, library: Library, queue: Callable[[str, str], dict | None], live: LiveEngine | None = None,
                  before_live: Callable[[], None] | None = None, tick_s: float = TICK_S, idle_close_s: float = IDLE_CLOSE_S,
-                 max_streams: int = MAX_STREAMS, keep_pictures: Callable[[], bool] = lambda: True):
+                 max_streams: int = MAX_STREAMS, keep_pictures: Callable[[], bool] = lambda: True, max_own: int = MAX_OWN_STREAMS,
+                 after_end: Callable[[], None] | None = None):
         self.library, self._queue, self.live, self._before_live = library, queue, live, before_live
+        self._after_end = after_end
         self.keep_pictures = keep_pictures
-        self.tick_s, self.idle_close_s, self.max_streams = tick_s, idle_close_s, max_streams
+        self.tick_s, self.idle_close_s, self.max_streams, self.max_own = tick_s, idle_close_s, max_streams, max_own
         self._lock = threading.RLock()  # guards the two dicts and the live engine's state
         self._streams: dict[str, Stream] = {}
-        self._ended: dict[str, dict] = {}  # the answers of streams ended lately, for an end asked twice
+        self._ended: dict[str, tuple[str, dict]] = {}  # whose and the answers of streams ended lately, for an end asked twice
         self._live_lock = threading.Lock()  # one thread in the live engine at a time
         self._live_state = "off" if live is None else "idle"  # idle, loading, ready or failed
         self._live_error: str | None = None
@@ -258,8 +273,20 @@ class StreamManager:
 
     @property
     def busy(self) -> bool:
-        """Whether any stream is running (transcription jobs wait while one is)."""
+        """Whether any stream is running."""
         return bool(self._streams)
+
+    @property
+    def live_loading(self) -> bool:
+        """Whether the live engine is being loaded for the streams now (it waits for a job that
+        has the registry's engine, then loads)."""
+        return self._live_state == "loading"
+
+    def owners(self) -> set[str]:
+        """Whose streams are running: the keys of their spaces ("" for the single-user app's).
+        The jobs of each wait while theirs runs (App)."""
+        with self._lock:
+            return {stream.owner for stream in self._streams.values()}
 
     def all(self) -> list[Stream]:
         with self._lock:
@@ -275,24 +302,40 @@ class StreamManager:
             raise NotFound("no such stream: it has ended, or never was")
         return stream
 
+    def _own(self, stream: Stream, space: OwnStreams | None) -> Stream:
+        """Gives a stream its space's library, queue and setting (the manager's own without one)."""
+        if space is None:
+            stream.library, stream.queue, stream.keep_pictures = self.library, self._queue, self.keep_pictures
+        else:
+            stream.owner, stream.library, stream.queue, stream.keep_pictures = space.owner, space.library, space.queue, space.keep_pictures
+        return stream
+
     def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
-               roles: list[str] | None = None) -> Stream:
+               roles: list[str] | None = None, space: OwnStreams | None = None) -> Stream:
         """Starts a stream into ``session_id``, or into a new session. ``roles`` says what its
-        two channels are, where the sender knows."""
+        two channels are, where the sender knows. ``space``: the space it is made in."""
+        library = self.library if space is None else space.library
         with self._lock:
-            if len(self._streams) >= self.max_streams:
+            if space is not None:
+                # In a person's space: their own limit, within the server's, and nothing said
+                # of what anybody else is recording.
+                if sum(1 for s in self._streams.values() if s.owner == space.owner) >= self.max_own:
+                    raise BadInput(f"{self.max_own} of your recordings are streaming already; end one of them first")
+                if len(self._streams) >= self.max_streams:
+                    raise BadInput("this server can't take another recording just now; try again shortly")
+            elif len(self._streams) >= self.max_streams:
                 raise BadInput(f"{self.max_streams} recordings are streaming already; end one of them first")
             stream_id = secrets.token_hex(8)
             about = {"id": stream_id, "format": PCM, "sampleRate": sample_rate, "channels": channels, "source": source}
             if roles:
                 about["channelRoles"] = list(roles)
-            entry, rec = self.library.start_recording(session_id, about, title)
+            entry, rec = library.start_recording(session_id, about, title)
             try:
                 writer = adts.Writer(entry.folder / rec["file"], sample_rate, channels)
             except BaseException:
-                self.library.discard_recording(entry.id, rec["id"])
+                library.discard_recording(entry.id, rec["id"])
                 raise
-            stream = Stream(stream_id, entry.id, rec, entry.folder, sample_rate, channels, source, writer, roles=roles)
+            stream = self._own(Stream(stream_id, entry.id, rec, entry.folder, sample_rate, channels, source, writer, roles=roles), space)
             self._streams[stream_id] = stream
         log.info("Stream %s: %s, %d Hz, %d channel(s)%s, into %s/%s", stream_id, source or "unnamed source", sample_rate, channels,
                  f" ({' and '.join(roles)})" if roles else "", entry.folder.name, rec["file"])
@@ -321,7 +364,7 @@ class StreamManager:
         recording, and none from further on than its audio has got (``Ahead``). The answer says
         whether this one was kept and how many are."""
         stream = self.get(stream_id)
-        if not self.keep_pictures():
+        if not stream.keep_pictures():
             with stream.lock:
                 stream.last_seen = time.monotonic()
             return {"kept": False, "frames": 0, "at": at_ms}
@@ -342,16 +385,16 @@ class StreamManager:
         stream = self.get(stream_id)
         with stream.lock:
             stream.last_seen = time.monotonic()
-            kept = (self.library.require(stream.session_id).stream_info(stream.rec_id) or {}).get("capture")
+            kept = (stream.library.require(stream.session_id).stream_info(stream.rec_id) or {}).get("capture")
             if isinstance(kept, dict) and isinstance(kept.get("recordingMs"), int) and kept["recordingMs"] > report["recordingMs"]:
                 return kept
-            self.library.update_stream(stream.session_id, stream.rec_id, capture=report)
+            stream.library.update_stream(stream.session_id, stream.rec_id, capture=report)
         return report
 
     def add_note(self, stream_id: str, text: str, offset_ms: int | None = None) -> dict:
         """A note in the stream's session, linked to ``offset_ms`` of its recording (else to now)."""
         stream = self.get(stream_id)
-        return self.library.add_note(stream.session_id, text, stream.rec_id, stream.position_ms if offset_ms is None else offset_ms)
+        return stream.library.add_note(stream.session_id, text, stream.rec_id, stream.position_ms if offset_ms is None else offset_ms)
 
     def state(self, stream: Stream, have: int = 0) -> dict:
         """What a sender is told after each piece: where the stream is, and its live text from
@@ -360,7 +403,13 @@ class StreamManager:
         have = min(max(have, 0), len(lines))
         tail = session.tail if session is not None else None
         with self._lock:
-            live = {"state": self._live_state, "model": self.live.name if self.live else None,
+            shown = self._live_state
+            if stream.owner and shown == "ready" and stream.session is None and stream.live_note is None:
+                # Signed in, a stream's live text is ready once the engine hears it, not when the
+                # engine is: one loaded already for somebody else's recording would say there is one.
+                shown = "loading"
+            model = self.live_model(stream.owner)
+            live = {"state": shown, "model": model[1] if model else None,
                     "error": self._live_error if self._live_state == "failed" else stream.live_note}
         return {
             "id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id,
@@ -369,7 +418,7 @@ class StreamManager:
             # Whether this server keeps pictures a stream sends, and how: how many a second of the
             # recording, how large each may be, and how many it has. None: it keeps none.
             "picture": {"fps": screen.FPS, "maxBytes": screen.MAX_PICTURE_BYTES, "maxWidth": screen.MAX_WIDTH,
-                        "frames": stream.pictures.count if stream.pictures is not None else 0} if self.keep_pictures() else None,
+                        "frames": stream.pictures.count if stream.pictures is not None else 0} if stream.keep_pictures() else None,
             "lines": [{"id": i, "s": line["s"], "e": line["e"], "t": line["t"]} for i, line in enumerate(lines[have:], have)],
             "buffer": tail["t"] if tail else "",
             "bufferStart": tail["s"] if tail else None,
@@ -377,16 +426,30 @@ class StreamManager:
             "live": live,
         }
 
+    def live_model(self, owner: str = "") -> tuple[str, str, str] | None:
+        """The live text's model: its id, name and device ("cuda" or "cpu"); None where there is
+        no live text. Signed in (``owner``, a space's key), the one the settings choose
+        (LiveEngine.chosen), not the one in use: that one was chosen when the first of the
+        recordings under way began, and so may say that somebody else's is."""
+        live = self.live
+        if live is None:
+            return None
+        return live.chosen if owner else (live.id, live.name, live.device)
+
     # -- ending -----------------------------------------------------------------------------
 
-    def end(self, stream_id: str, closed: str = "ended") -> dict:
+    def end(self, stream_id: str, closed: str = "ended", owner: str | None = None) -> dict:
         """Ends a stream: its recording becomes an .m4a with a length and is queued for
-        transcription. ``closed`` says what ended it. Asking again gets the same answer."""
+        transcription. ``closed`` says what ended it. Asking again gets the same answer.
+        ``owner``: only a stream of that space's (another's is no such stream)."""
         with self._lock:
             stream = self._streams.get(stream_id)
+            if stream is not None and owner is not None and stream.owner != owner:
+                stream = None
             if stream is None:
-                if stream_id in self._ended:
-                    return self._ended[stream_id]
+                ended = self._ended.get(stream_id)
+                if ended is not None and (owner is None or ended[0] == owner):
+                    return ended[1]
                 raise NotFound("no such stream: it has ended, or never was")
         with stream.lock:
             if stream.result is None:
@@ -406,12 +469,14 @@ class StreamManager:
             result = stream.result
         with self._lock:
             self._streams.pop(stream_id, None)
-            self._ended[stream_id] = result
+            self._ended[stream_id] = (stream.owner, result)
             for old in list(self._ended)[:-50]:
                 del self._ended[old]
             last = not self._streams
         if last:
             self._rest_live()
+        if self._after_end is not None:
+            self._after_end()
         log.info("Stream %s ended (%s): %s ms", stream_id, closed, result["durationMs"])
         return result
 
@@ -422,7 +487,7 @@ class StreamManager:
         folder, aac = stream.folder, stream.folder / stream.file
         frames, valid = adts.whole_frames(aac) if aac.is_file() else (0, 0)
         if frames == 0:  # nothing ever arrived: no recording was made
-            if not self.library.discard_recording(stream.session_id, stream.rec_id):
+            if not stream.library.discard_recording(stream.session_id, stream.rec_id):
                 answer["sessionId"] = None
             return {**answer, "recordingId": None, "discarded": True, "frames": 0}
         if valid != aac.stat().st_size:  # a frame the server was killed in the middle of
@@ -441,14 +506,14 @@ class StreamManager:
             log.warning("Couldn't turn %s/%s into an .m4a (%s); keeping the .aac", folder.name, stream.file, e)
         finally:
             tmp.unlink(missing_ok=True)
-        self.library.finish_recording(stream.session_id, stream.rec_id, name, duration, closed)
-        job = self._queue(stream.session_id, stream.rec_id)
+        stream.library.finish_recording(stream.session_id, stream.rec_id, name, duration, closed)
+        job = stream.queue(stream.session_id, stream.rec_id)
         return {**answer, "durationMs": duration, "jobs": [job] if job else []}
 
-    def forget_session(self, session_id: str) -> None:
-        """Lets go of the streams into a session that is being deleted."""
+    def forget_session(self, session_id: str, owner: str | None = None) -> None:
+        """Lets go of the streams into a session that is being deleted (``owner``: of that space)."""
         for stream in self.all():
-            if stream.session_id == session_id:
+            if stream.session_id == session_id and (owner is None or stream.owner == owner):
                 with stream.lock:
                     stream.closed, stream.session = "deleted", None
                     stream.writer.abandon()
@@ -459,8 +524,10 @@ class StreamManager:
         if not self._streams:
             self._rest_live()
 
-    def end_all(self, closed: str = "ended") -> None:
+    def end_all(self, closed: str = "ended", owner: str | None = None) -> None:
         for stream in self.all():
+            if owner is not None and stream.owner != owner:
+                continue
             try:
                 self.end(stream.id, closed)
             except Exception:  # noqa: BLE001 - one stream's trouble mustn't keep the others open
@@ -468,12 +535,14 @@ class StreamManager:
 
     # -- across restarts --------------------------------------------------------------------
 
-    def recover(self) -> None:
-        """Picks up the streams that a server which stopped left unfinished. One whose sender
-        has been gone for ten minutes ends here and now; the others wait for theirs."""
-        for entry, rec_id, about in self.library.unfinished_streams():
+    def recover(self, space: OwnStreams | None = None) -> None:
+        """Picks up the streams that a server which stopped left unfinished (``space``: in that
+        space's library). One whose sender has been gone for ten minutes ends here and now; the
+        others wait for theirs."""
+        library = self.library if space is None else space.library
+        for entry, rec_id, about in library.unfinished_streams():
             try:
-                stream = self._reopen(entry, rec_id, about)
+                stream = self._reopen(entry, rec_id, about, library, space)
             except Exception:  # noqa: BLE001 - one bad folder mustn't keep the server from starting
                 log.exception("Couldn't pick up the stream into %s", entry.folder.name)
                 continue
@@ -482,7 +551,10 @@ class StreamManager:
         if self._streams:
             self._look_after()
 
-    def _reopen(self, entry: Entry, rec_id: str, about: dict) -> Stream:
+    def _reopen(self, entry: Entry, rec_id: str, about: dict, library: Library, space: OwnStreams | None = None) -> Stream:
+        """A stream picked up again, in the manager's streams with its owner, library and queue
+        (``_own``) from the moment it is there: the thread that looks after the streams may be
+        running already (another space's are picked up first), and may end it as idle at once."""
         rec = entry.recording(rec_id)
         path = entry.folder / rec["file"]
         rate, channels = about.get("sampleRate"), about.get("channels")
@@ -498,13 +570,16 @@ class StreamManager:
         frames_then, offset_then = int(base.get("frames") or 0), int(base.get("offset") or 0)
         since = max(writer.frames - frames_then - 1, 0) * adts.SAMPLES_PER_FRAME * rate // writer.rate
         offset = offset_then + since * frame_bytes
-        self.library.update_stream(entry.id, rec_id, base={"frames": writer.frames, "offset": offset})
+        library.update_stream(entry.id, rec_id, base={"frames": writer.frames, "offset": offset})
         live = entry.desktop_transcript(rec_id)
         lines = live["segments"] if live and live.get("live") else []
         stream_id = about.get("id") if isinstance(about.get("id"), str) and about.get("id") else secrets.token_hex(8)
+        if stream_id in self._streams:  # (a sidecar copied from elsewhere: the id another stream has here)
+            stream_id = secrets.token_hex(8)
         roles = check_roles(about.get("channelRoles"), channels, strict=False)
         stream = Stream(stream_id, entry.id, rec, entry.folder, rate, channels, str(about.get("source") or ""), writer, base=offset, lines=lines, roles=roles)
         stream.last_seen = time.monotonic() - idle
+        self._own(stream, space)
         with self._lock:
             self._streams[stream.id] = stream
         log.info("Picked up stream %s into %s/%s at offset %d (%d ms)", stream.id, entry.folder.name, rec["file"], offset, stream.position_ms)
@@ -527,7 +602,7 @@ class StreamManager:
                         stream.pictures.close()
                     stream.writer.close()
                     self._save(stream, force=True)
-                    self.library.update_stream(stream.session_id, stream.rec_id, base={"frames": stream.writer.frames, "offset": stream.offset})
+                    stream.library.update_stream(stream.session_id, stream.rec_id, base={"frames": stream.writer.frames, "offset": stream.offset})
                 except Exception:  # noqa: BLE001 - shutting down goes on
                     log.exception("Couldn't close stream %s cleanly", stream.id)
         with self._lock:
@@ -566,9 +641,11 @@ class StreamManager:
 
     def _rest_live(self) -> None:
         """Unloads the live engine when no stream is left, so the jobs that follow have the
-        memory (the GPU's, above all) to themselves."""
+        memory (the GPU's, above all) to themselves. Live text that failed is let go of too:
+        the next recording loads it again from the start, waiting for a job that has the
+        engine as a first load does, rather than taking up a model a job may have by then."""
         with self._lock:
-            if self.live is None or self._streams or self._live_state != "ready":
+            if self.live is None or self._streams or self._live_state not in ("ready", "failed"):
                 return
             self._live_state = "idle"
         with self._live_lock:
@@ -655,13 +732,83 @@ class StreamManager:
         count, length = len(stream.lines), stream.position_ms
         if not force and count == stream.saved_lines and length == stream.saved_ms:
             return
-        live = self.live
-        self.library.set_live_text(
+        live = self.live_model(stream.owner)
+        stream.library.set_live_text(
             stream.session_id, stream.rec_id, stream.lines[:count],
-            model=live.id if live else "live", model_name=f"Live text ({live.name})" if live else "Live text",
-            duration_ms=length, device=live.device if live else None,
+            model=live[0] if live else "live", model_name=f"Live text ({live[1]})" if live else "Live text",
+            duration_ms=length, device=live[2] if live else None,
         )
         stream.saved_lines, stream.saved_ms, stream.saved_at = count, length, time.monotonic()
+
+
+class OwnStreams:
+    """The streams as one person's space sees them (spaces.py): the calls of ``StreamManager``
+    that the app and the server make, for that space's streams alone, made in its library. A
+    stream of another space is no such stream to it, whatever its id. Whether any stream is
+    running (``busy``) is everybody's: the one live engine hears all of them."""
+
+    def __init__(self, manager: StreamManager, owner: str, library: Library, queue: Callable[[str, str], dict | None],
+                 keep_pictures: Callable[[], bool]):
+        if not owner:
+            raise ValueError("a space's streams need its key")
+        self.manager, self.owner, self.library, self.queue, self.keep_pictures = manager, owner, library, queue, keep_pictures
+
+    @property
+    def busy(self) -> bool:
+        return self.manager.busy
+
+    @property
+    def live(self) -> LiveEngine | None:
+        return self.manager.live
+
+    def all(self) -> list[Stream]:
+        return [s for s in self.manager.all() if s.owner == self.owner]
+
+    def for_session(self, session_id: str) -> list[dict]:
+        return [s.info() for s in self.all() if s.session_id == session_id and s.closed is None]
+
+    def get(self, stream_id: str) -> Stream:
+        stream = self.manager.get(stream_id)
+        if stream.owner != self.owner:
+            raise NotFound("no such stream: it has ended, or never was")
+        return stream
+
+    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
+               roles: list[str] | None = None) -> Stream:
+        return self.manager.create(sample_rate, channels, source, session_id, title, roles, space=self)
+
+    def append(self, stream_id: str, offset: int | None, data: bytes) -> Stream:
+        return self.manager.append(self.get(stream_id).id, offset, data)
+
+    def finalize(self, stream_id: str) -> Stream:
+        return self.manager.finalize(self.get(stream_id).id)
+
+    def add_picture(self, stream_id: str, at_ms: int, data: bytes) -> dict:
+        return self.manager.add_picture(self.get(stream_id).id, at_ms, data)
+
+    def note_capture(self, stream_id: str, report: dict) -> dict:
+        return self.manager.note_capture(self.get(stream_id).id, report)
+
+    def add_note(self, stream_id: str, text: str, offset_ms: int | None = None) -> dict:
+        return self.manager.add_note(self.get(stream_id).id, text, offset_ms)
+
+    def state(self, stream: Stream, have: int = 0) -> dict:
+        return self.manager.state(stream, have)
+
+    def live_model(self) -> tuple[str, str, str] | None:
+        return self.manager.live_model(self.owner)
+
+    def end(self, stream_id: str, closed: str = "ended") -> dict:
+        return self.manager.end(stream_id, closed, owner=self.owner)
+
+    def forget_session(self, session_id: str) -> None:
+        self.manager.forget_session(session_id, owner=self.owner)
+
+    def end_all(self, closed: str = "ended") -> None:
+        self.manager.end_all(closed, owner=self.owner)
+
+    def recover(self) -> None:
+        self.manager.recover(space=self)
 
 
 def check_roles(value: Any, channels: int, strict: bool = True) -> list[str] | None:

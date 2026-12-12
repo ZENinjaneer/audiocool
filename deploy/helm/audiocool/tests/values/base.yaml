@@ -1,0 +1,15 @@
+# The least a working install names (invented): the rendering tests start from it.
+image:
+  repository: registry.test/audiocool/audiocool-desktop
+host: audiocool.corp.test
+auth:
+  oidc:
+    issuerUrl: https://sso.corp.test/realms/demo
+    usersGroup: /audiocool-users
+    adminsGroup: /audiocool-admins
+oauth2Proxy:
+  existingSecret: audiocool-oauth2-proxy
+models:
+  speech:
+    - repo: nvidia/parakeet-tdt-0.6b-v3
+      revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b

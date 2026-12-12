@@ -1,0 +1,87 @@
+{
+  "realm": "demo",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 300,
+  "groups": [
+    {"name": "audiocool-users"},
+    {"name": "audiocool-admins"},
+    {"name": "other-team"}
+  ],
+  "users": [
+    {
+      "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "username": "ada", "enabled": true, "email": "ada@audiocool.test", "emailVerified": true,
+      "firstName": "Ada", "lastName": "Example",
+      "credentials": [{"type": "password", "value": "__ADA_PASSWORD__", "temporary": false}],
+      "groups": ["/audiocool-users", "/audiocool-admins"]
+    },
+    {
+      "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "username": "grace", "enabled": true, "email": "grace@audiocool.test", "emailVerified": true,
+      "firstName": "Grace", "lastName": "Example",
+      "credentials": [{"type": "password", "value": "__GRACE_PASSWORD__", "temporary": false}],
+      "groups": ["/audiocool-users"]
+    },
+    {
+      "id": "9b2d4b4e-3c1a-4f6e-8a5d-2e7f1c3b6a90",
+      "username": "mallory", "enabled": true, "email": "mallory@audiocool.test", "emailVerified": true,
+      "firstName": "Mallory", "lastName": "Example",
+      "credentials": [{"type": "password", "value": "__MALLORY_PASSWORD__", "temporary": false}],
+      "groups": ["/other-team"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "audiocool",
+      "name": "AudioCool (oauth2-proxy)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "__CLIENT_SECRET__",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://audiocool.audiocool.test:__APP_PORT__/oauth2/callback"],
+      "webOrigins": ["http://audiocool.audiocool.test:__APP_PORT__"],
+      "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+"},
+      "protocolMappers": [
+        {
+          "name": "audience audiocool",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.client.audience": "audiocool", "access.token.claim": "true", "id.token.claim": "false"}
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {"claim.name": "groups", "full.path": "true", "access.token.claim": "true", "id.token.claim": "true", "userinfo.token.claim": "true"}
+        }
+      ]
+    },
+    {
+      "clientId": "audiocool-cli",
+      "name": "AudioCool (command line; test realm only)",
+      "description": "Takes a password straight (direct access grant) so that check.py can get a person's command-line token; a real realm gives a command-line client the device flow instead.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience audiocool",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.client.audience": "audiocool", "access.token.claim": "true", "id.token.claim": "false"}
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {"claim.name": "groups", "full.path": "true", "access.token.claim": "true", "id.token.claim": "true", "userinfo.token.claim": "true"}
+        }
+      ]
+    }
+  ]
+}

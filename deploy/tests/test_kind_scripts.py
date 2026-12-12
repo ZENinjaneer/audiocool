@@ -1,0 +1,558 @@
+"""The kind scripts' parts that run without docker or a cluster: the cluster's config with and
+without the GPUs, the pinning of NVIDIA's device plugin (on its released manifest,
+data/nvidia-device-plugin.yml, which is checked against the SHA-256 env.sh pins), what
+host-setup.sh --check says of the account's subordinate ids and free space, and what copy-in.sh
+leaves behind when the Job refuses or fails (against a kubectl and a helm of the tests' own)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+KIND = Path(__file__).resolve().parents[1] / "kind"
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def bash(script: str, tmp: Path, **env: str) -> subprocess.CompletedProcess:
+    """Runs ``script`` after sourcing env.sh, with the state folder in ``tmp`` and no kind,
+    docker or kubeconfig of anybody's reachable."""
+    full = {**{k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_"))},
+            "AUDIOCOOL_KIND_STATE": str(tmp / "state"), "KIND": "/bin/false", **env}
+    return subprocess.run(["bash", "-c", f'source "{KIND}/env.sh"\n{script}'], env=full, capture_output=True, text=True, timeout=60)
+
+
+def env_value(name: str, tmp: Path) -> str:
+    return bash(f'printf %s "${name}"', tmp).stdout
+
+
+def test_cluster_config_without_gpus(tmp_path):
+    done = bash('cluster_config 0 "$AUDIOCOOL_KIND_STATE.yaml"', tmp_path, AUDIOCOOL_KIND_APP_PORT="31001")
+    assert done.returncode == 0, done.stderr
+    config = yaml.safe_load((tmp_path / "state.yaml").read_text())
+    node = config["nodes"][0]
+    ports = {m["hostPort"]: m for m in node["extraPortMappings"]}
+    assert 31001 in ports and all(m["listenAddress"] == "127.0.0.1" for m in ports.values())
+    assert not node.get("extraMounts")
+
+
+def test_cluster_config_with_gpus(tmp_path):
+    done = bash('cluster_config 1 "$AUDIOCOOL_KIND_STATE.yaml"', tmp_path)
+    assert done.returncode == 0, done.stderr
+    node = yaml.safe_load((tmp_path / "state.yaml").read_text())["nodes"][0]
+    mounts = {m["containerPath"]: m for m in node["extraMounts"]}
+    # kind's node asks for every GPU as NVIDIA's runtime reads a request from a mount.
+    assert device_requests(node) == ["all"]
+    assert mounts["/var/run/nvidia-container-devices/all"]["hostPath"] == "/dev/null"
+    # The node's CDI spec is made in the node (up.sh), not mounted from the host: the host's runtime
+    # puts some of the driver's files elsewhere in the node than they are on the host.
+    assert "/etc/cdi/nvidia.yaml" not in mounts and not any("CDI" in m["hostPath"] for m in node["extraMounts"])
+    assert mounts["/etc/nvidia-container-runtime/config.toml"]["hostPath"] == str(KIND / "gpu" / "node-runtime.toml")
+    for tool in ("nvidia-container-runtime", "nvidia-ctk", "nvidia-cdi-hook"):
+        assert mounts[f"/usr/bin/{tool}"]["readOnly"] is True
+    assert ports_ok(node)
+    assert not (tmp_path / "state.yaml.mounts").exists()
+
+
+def ports_ok(node: dict) -> bool:
+    return all(m["listenAddress"] == "127.0.0.1" for m in node["extraPortMappings"])
+
+
+def device_requests(node: dict) -> list[str]:
+    """The GPUs the node asks the host's NVIDIA runtime for, in order: a mount each."""
+    prefix = "/var/run/nvidia-container-devices/"
+    return [m["containerPath"][len(prefix):] for m in node.get("extraMounts", []) if m["containerPath"].startswith(prefix)]
+
+
+@pytest.mark.parametrize("gpus, wanted", [
+    ("0", ["0"]),
+    ("0,3", ["0", "3"]),
+    (" 1  2 ", ["1", "2"]),
+    ("GPU-1c2acf28-2a2c-6378-86f5-4fe85a08a70a,7", ["GPU-1c2acf28-2a2c-6378-86f5-4fe85a08a70a", "7"]),
+    ("all", ["all"]),
+])
+def test_cluster_config_with_chosen_gpus(tmp_path, gpus, wanted):
+    # On a machine whose other GPUs are in other people's use, the node asks for only these: one
+    # mount each, the rest of the GPUs' mounts as without a choice.
+    done = bash('cluster_config 1 "$AUDIOCOOL_KIND_STATE.yaml"', tmp_path, AUDIOCOOL_KIND_GPUS=gpus)
+    assert done.returncode == 0, done.stderr
+    node = yaml.safe_load((tmp_path / "state.yaml").read_text())["nodes"][0]
+    assert device_requests(node) == wanted
+    assert all(m["hostPath"] == "/dev/null" for m in node["extraMounts"] if m["containerPath"].startswith("/var/run/nvidia-container-devices/"))
+    paths = [m["containerPath"] for m in node["extraMounts"]]
+    assert len(paths) == len(set(paths))
+    assert {"/etc/nvidia-container-runtime/config.toml", "/usr/bin/nvidia-ctk"} <= set(paths)
+    assert ports_ok(node)
+
+
+@pytest.mark.parametrize("gpus", ["", "  ", "all,0", "0;rm -rf /", "../all", "GPU-zz", "-1"])
+def test_cluster_config_refuses_gpus_it_cant_name(tmp_path, gpus):
+    done = bash('cluster_config 1 "$AUDIOCOOL_KIND_STATE.yaml" && echo made', tmp_path, AUDIOCOOL_KIND_GPUS=gpus)
+    if gpus == "":
+        # Set but empty is unset: every GPU, as before there was a choice.
+        assert done.returncode == 0, done.stderr
+        node = yaml.safe_load((tmp_path / "state.yaml").read_text())["nodes"][0]
+        assert device_requests(node) == ["all"]
+        return
+    assert done.returncode != 0 and "made" not in done.stdout
+    assert "AUDIOCOOL_KIND_GPUS" in done.stderr
+
+
+def test_chosen_uuids(tmp_path):
+    # What check-gpu.sh allows the server's pod: the host's UUIDs of the GPUs chosen, by index or UUID.
+    smi = "0, GPU-aaaa-0000\n1, GPU-bbbb-1111\n2, GPU-cccc-2222\n"
+    def uuids(gpus: str | None) -> list[str]:
+        env = {"AUDIOCOOL_KIND_GPUS": gpus} if gpus is not None else {}
+        return bash(f"chosen_uuids <<'EOF'\n{smi}EOF", tmp_path, **env).stdout.split()
+    assert uuids("0") == ["GPU-aaaa-0000"]
+    assert uuids("2,GPU-bbbb-1111") == ["GPU-bbbb-1111", "GPU-cccc-2222"]
+    assert uuids("7") == []
+    assert uuids(None) == ["GPU-aaaa-0000", "GPU-bbbb-1111", "GPU-cccc-2222"]
+
+
+def test_gpu_ids_one_a_line(tmp_path):
+    assert bash("gpu_ids", tmp_path, AUDIOCOOL_KIND_GPUS="0, 1").stdout == "0\n1\n"
+    assert bash("gpu_ids", tmp_path).stdout == "all\n"
+
+
+@pytest.mark.parametrize("gpu", ["0", "1"])
+def test_cluster_config_keeps_the_nodes_data_on_another_disk(tmp_path, gpu):
+    # AUDIOCOOL_KIND_NODE_DATA: the node's images and the cluster's volumes in a folder on a disk
+    # with room, rather than with docker's data; with the GPUs' mounts or without.
+    data = tmp_path / "big disk" / "node"
+    done = bash(f'cluster_config {gpu} "$AUDIOCOOL_KIND_STATE.yaml"', tmp_path, AUDIOCOOL_KIND_NODE_DATA=str(data), AUDIOCOOL_KIND_GPUS="0")
+    assert done.returncode == 0, done.stderr
+    node = yaml.safe_load((tmp_path / "state.yaml").read_text())["nodes"][0]
+    mounts = {m["containerPath"]: m["hostPath"] for m in node["extraMounts"]}
+    assert mounts["/var/lib/containerd"] == str(data / "containerd")
+    assert mounts["/var/local-path-provisioner"] == str(data / "local-path")
+    assert (data / "containerd").is_dir() and (data / "local-path").is_dir()
+    assert device_requests(node) == (["0"] if gpu == "1" else [])
+    assert ports_ok(node)
+
+
+def test_cluster_config_wants_the_nodes_data_folder_absolute(tmp_path):
+    done = bash('cluster_config 0 "$AUDIOCOOL_KIND_STATE.yaml"', tmp_path, AUDIOCOOL_KIND_NODE_DATA="node-data")
+    assert done.returncode != 0 and "absolute" in done.stderr
+
+
+def test_up_asks_for_the_chosen_gpus_and_a_spec_of_only_them():
+    # up.sh --gpu with AUDIOCOOL_KIND_GPUS: the node's CDI spec is made in the node, of only those
+    # GPUs (nvidia-ctk's --device-id), before the device plugin, and the server's pod asks for as
+    # many as there are.
+    up = (KIND / "up.sh").read_text()
+    assert 'generate+=(--device-id="$id")' in up
+    made = 'docker exec "$node" nvidia-ctk --quiet cdi generate "${generate[@]}" --output=/etc/cdi/nvidia.yaml'
+    assert made in up and up.index('"$KIND" create cluster') < up.index(made) < up.index("NVIDIA's device plugin")
+    assert "--set gpu.count=${#generate[@]}" in up
+
+
+def test_up_refreshes_docker_s_cdi_spec_in_one_step():
+    # The spec docker reads is made again for the driver as it is now, outside the folder docker
+    # reads every spec of (nvidia-ctk ends what it writes in .yaml, so a second spec there would
+    # name every GPU twice), and then renamed over it, never written in place.
+    up = (KIND / "up.sh").read_text()
+    assert '--output="$DOCKER_GPU_DIR/nvidia.new.yaml"' in up
+    assert 'mv "$DOCKER_GPU_DIR/nvidia.new.yaml" "$DOCKER_GPU_DIR/cdi/nvidia.yaml"' in up
+    assert not any("cdi generate" in line and "$DOCKER_GPU_DIR/cdi/" in line for line in up.splitlines())
+
+
+def test_up_seeds_the_nodes_containerd_folder_once():
+    # A folder mounted at the node's /var/lib/containerd hides the images kind's node image brings
+    # there: up.sh copies them in from the node image (by its digest) while the folder is empty.
+    up = (KIND / "up.sh").read_text()
+    assert '[ -z "$(ls -A "$AUDIOCOOL_KIND_NODE_DATA/containerd")" ]' in up
+    assert '-v "$AUDIOCOOL_KIND_NODE_DATA/containerd:/seed" "$NODE_IMAGE" -a /var/lib/containerd/. /seed/' in up
+    assert up.index("/seed/") < up.index('"$KIND" create cluster')
+
+
+def test_down_empties_the_nodes_data_folder_once_the_cluster_is_gone():
+    # (When it does and doesn't is run in test_kind_gpus_kept.py.)
+    down = (KIND / "down.sh").read_text()
+    clear = '-v "$AUDIOCOOL_KIND_NODE_DATA:/data" "$NODE_IMAGE" -rf /data/containerd /data/local-path'
+    assert down.index('"$KIND" delete cluster') < down.index(clear)
+
+
+def test_docker_s_gpu_runtime_is_kept_outside_every_state_folder(tmp_path):
+    # docker starts every container with the runtime host-setup.sh writes: down.sh, which empties
+    # the state folder, must not be able to take it away.
+    folder = env_value("DOCKER_GPU_DIR", tmp_path)
+    assert folder and not folder.startswith(str(tmp_path))
+    setup = (KIND / "host-setup.sh").read_text()
+    assert '"$DOCKER_GPU_DIR/nvidia-container-runtime"' in setup and "$STATE/gpu" not in setup
+
+
+def test_the_released_device_plugin_is_the_one_pinned(tmp_path):
+    assert hashlib.sha256((DATA / "nvidia-device-plugin.yml").read_bytes()).hexdigest() == env_value("DEVICE_PLUGIN_SHA256", tmp_path)
+
+
+def test_pin_device_plugin(tmp_path):
+    done = bash(f'pin_device_plugin "{DATA / "nvidia-device-plugin.yml"}" "{tmp_path / "pinned.yml"}"', tmp_path)
+    assert done.returncode == 0, done.stderr
+    spec = yaml.safe_load((tmp_path / "pinned.yml").read_text())["spec"]["template"]["spec"]
+    image = env_value("DEVICE_PLUGIN_IMAGE", tmp_path)
+    assert "@sha256:" in image
+    assert spec["runtimeClassName"] == "nvidia" and spec["priorityClassName"] == "system-node-critical"
+    (container,) = spec["containers"]
+    assert container["image"] == image
+    assert container["env"] == [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}]
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+
+
+def test_pin_device_plugin_stops_on_a_manifest_it_doesnt_know(tmp_path):
+    changed = tmp_path / "changed.yml"
+    changed.write_text((DATA / "nvidia-device-plugin.yml").read_text().replace("env: []", "env:\n        - {name: X, value: y}"))
+    done = bash(f'pin_device_plugin "{changed}" "{tmp_path / "pinned.yml"}" && echo pinned', tmp_path)
+    assert done.returncode != 0 and "pinned" not in done.stdout
+    assert "isn't as expected" in done.stderr
+
+
+def check_py(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["python3", "-I", str(KIND / "check.py"), *args], capture_output=True, text=True, timeout=60)
+
+
+def test_check_py_makes_up_a_library_that_copy_in_packs(tmp_path):
+    made = check_py("--make-library", str(tmp_path / "made"))
+    assert made.returncode == 0, made.stderr
+    ids = made.stdout.split()
+    assert len(ids) == 2
+    for sid in ids:
+        (folder,) = (tmp_path / "made" / "library").glob(f"*_{sid}")
+        assert (folder / "session.json").is_file()
+    # With the machine's own Python, as copy-in.sh packs it.
+    packed = subprocess.run(["python3", "-I", str(KIND.parent / "helm" / "audiocool" / "files" / "copy-in.py"), "pack",
+                             "--from-home", str(tmp_path / "made" / "home"), "--from-library", str(tmp_path / "made" / "library"),
+                             "--out", str(tmp_path / "copy-in.tar")], capture_output=True, text=True, timeout=60)
+    assert packed.returncode == 0, packed.stderr
+    assert b"made-up-pairing-code" not in (tmp_path / "copy-in.tar").read_bytes()
+
+
+def test_check_py_wants_a_clip_or_its_cluster(tmp_path):
+    assert "--clip is needed" in check_py("--app", "http://x").stderr
+    assert "--state, --app and --issuer are needed" in check_py("--clip", "x").stderr
+
+
+def check_ids(tmp: Path, subuid: str, subgid: str, *more: str) -> str:
+    (tmp / "subuid").write_text(subuid)
+    (tmp / "subgid").write_text(subgid)
+    done = subprocess.run(["bash", str(KIND / "host-setup.sh"), "--check", "--no-gpu", *more], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "AUDIOCOOL_KIND_STATE": str(tmp / "state"), "KIND": "/bin/false",
+                               "AUDIOCOOL_SUBUID": str(tmp / "subuid"), "AUDIOCOOL_SUBGID": str(tmp / "subgid")})
+    assert done.returncode in (0, 1), done.stderr
+    assert not (tmp / "state").exists(), "--check changes nothing"
+    return done.stdout
+
+
+ME = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+
+
+def test_host_setup_says_which_line_to_add(tmp_path):
+    out = check_ids(tmp_path, "someone:100000:65536\nother:165536:724564\n", "someone:100000:65536\n")
+    assert f"{tmp_path / 'subuid'} has no line for {ME}. As root: echo '{ME}:900000:90100'" in out
+    assert f"{tmp_path / 'subgid'} has no line for {ME}. As root: echo '{ME}:200000:90100'" in out
+    assert "nothing was set up" in out
+
+
+def test_host_setup_refuses_too_few_or_overlapping_ids(tmp_path):
+    out = check_ids(tmp_path, f"someone:100000:65536\n{ME}:150000:65536\n", f"{ME}:300000:1000\n")
+    assert f"{ME}'s ids overlap those of someone" in out
+    assert f"gives {ME} 1000 ids from 300000" in out
+
+
+def test_host_setup_takes_a_good_range(tmp_path):
+    out = check_ids(tmp_path, f"someone:100000:65536\n{ME}:900000:90100\n", f"{ME}:900000:90100\n")
+    assert f"ok   {tmp_path / 'subuid'}: {ME} has ids 900000 to 990099" in out
+    assert f"ok   {tmp_path / 'subgid'}: {ME} has ids 900000 to 990099" in out
+
+
+GOOD_IDS = (f"someone:100000:65536\n{ME}:900000:90100\n", f"{ME}:900000:90100\n")
+
+
+def test_host_setup_wants_100_gb_free_unless_told_otherwise(tmp_path):
+    out = check_ids(tmp_path, *GOOD_IDS, "--free-gb", "99999999")
+    assert f"GB free under {Path.home()}: the images, the node and the models want 99999999 GB" in out
+    assert "--free-gb N wants N" in out and "nothing was set up" in out
+    out = check_ids(tmp_path, *GOOD_IDS, "--free-gb", "0")
+    assert re.search(rf"^ok   [0-9]+ GB free under {re.escape(str(Path.home()))} \(wanted: 0\)$", out, re.M)
+    out = check_ids(tmp_path, *GOOD_IDS)  # (ok or not, as this machine has room)
+    assert "(wanted: 100)" in out or "the models want 100 GB" in out
+
+
+def test_host_setup_wants_a_number_of_gb(tmp_path):
+    done = subprocess.run(["bash", str(KIND / "host-setup.sh"), "--check", "--free-gb", "lots"], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "AUDIOCOOL_KIND_STATE": str(tmp_path / "state"), "KIND": "/bin/false"})
+    assert done.returncode == 2 and "--free-gb wants a number of GB" in done.stderr
+
+
+def entrance(tmp: Path, codes: list[str], seconds: int) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Runs wait_entrance against a curl of the test's own that answers ``codes`` in turn (the
+    last one from then on), and gives what it was asked."""
+    bin_ = tmp / "bin"
+    bin_.mkdir()
+    (bin_ / "codes").write_text("\n".join(codes) + "\n")
+    (bin_ / "curl").write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+with open(here / "calls.log", "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+codes = (here / "codes").read_text().split()
+asked = len((here / "calls.log").read_text().splitlines())
+print(codes[min(asked, len(codes)) - 1], end="")
+""")
+    (bin_ / "curl").chmod(0o755)
+    done = bash(f"wait_entrance {seconds}", tmp, PATH=f"{bin_}:{os.environ['PATH']}")
+    return done, (bin_ / "calls.log").read_text().splitlines()
+
+
+def test_up_waits_until_the_ingress_hands_requests_on():
+    # (The kind cluster run of stage1e: up.sh ended with the rollouts over, and check.sh, started
+    # at once, got 503 from ingress-nginx for every request from outside.)
+    up = (KIND / "up.sh").read_text()
+    assert up.index("wait_entrance") > up.index("rollout status deployment/\"$RELEASE\"-oauth2-proxy") and up.index("wait_entrance") < up.index('say "Up:')
+
+
+def test_wait_entrance_waits_out_the_ingress_answering_503(tmp_path):
+    done, calls = entrance(tmp_path, ["000", "503", "503", "502", "200"], 60)
+    assert done.returncode == 0, done.stderr
+    assert len(calls) == 5
+    assert all("--resolve audiocool.audiocool.test:28480:127.0.0.1 http://audiocool.audiocool.test:28480/healthz" in c for c in calls)
+
+
+def test_wait_entrance_takes_any_answer_of_the_proxy_or_server(tmp_path):
+    done, calls = entrance(tmp_path, ["302"], 60)
+    assert done.returncode == 0 and len(calls) == 1
+
+
+def test_wait_entrance_gives_up_and_says_where_to_look(tmp_path):
+    done, calls = entrance(tmp_path, ["503"], 2)
+    assert done.returncode == 1 and 2 <= len(calls) <= 4
+    assert "still answers 503" in done.stderr and "ingress-nginx" in done.stderr
+
+
+def test_every_up_sh_option_named_is_one_it_takes():
+    # (The kind cluster run of stage1e: values.yaml said "up.sh --speech carries Parakeet in", an
+    # option up.sh doesn't have and would hand on to helm. carry-bundle.sh is the way.)
+    up = (KIND / "up.sh").read_text()
+    taken = set(re.findall(r"^\s*(--[a-z-]+)\)", up, re.M))
+    assert taken == {"--gpu", "--summaries"}
+    root = KIND.parents[1]
+    named = {}
+    for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", root / "docs" / "EVALUATION.md"]:
+        if path.is_file() and path.suffix in {".sh", ".yaml", ".toml", ".py", ".md", ".json"}:
+            for line in path.read_text(errors="replace").splitlines():
+                for options in re.findall(r"(?<![\w-])up\.sh((?:\s+--[a-z-]+)+)", line):
+                    for option in options.split():
+                        named.setdefault(option, path.relative_to(root).as_posix())
+    assert "--gpu" in named
+    assert {o: p for o, p in named.items() if o not in taken} == {}
+
+
+# copy-in.sh against a cluster that is only a kubectl and a helm of the test's own (FAKE, on the
+# PATH before the real ones): they answer as the cluster would and write down what they were
+# asked, in the order asked. The state they keep (copyIn.enabled in the release, the Jobs) is in
+# cluster.json.
+FAKE = r'''
+import json, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+state_file = here / "cluster.json"
+state = json.loads(state_file.read_text())
+args = sys.argv[1:]
+tool = Path(sys.argv[0]).name
+with open(here / "calls.log", "a") as log:
+    log.write(tool + " " + " ".join(args) + "\n")
+def save():
+    state_file.write_text(json.dumps(state))
+out = ""
+if tool == "kubectl" and args[:2] == ["config", "current-context"]:
+    out = "kind-audiocool-kind"
+elif tool == "kubectl" and args[:2] == ["config", "view"]:
+    out = "https://127.0.0.1:6443"
+elif tool == "helm" and "upgrade" in args:
+    if "copyIn.enabled=true" in args:
+        state["enabled"] = True
+        state["jobs"] = {"audiocool-copy-in-0a1b2c3d": state.get("new_job", "running")}
+    elif "copyIn.enabled=false" in args:
+        state["enabled"] = False
+        state["jobs"] = {}
+    save()
+elif tool == "helm" and "values" in args:
+    out = json.dumps({"copyIn": {"enabled": state["enabled"]}})
+elif tool == "kubectl":
+    verb = args[4]
+    if verb == "get" and args[5] == "job":
+        out = "\n".join("job.batch/" + j for j in state["jobs"])
+    elif verb == "get" and args[5].startswith("job.batch/") and "jsonpath={.metadata.uid}" in args:
+        out = "0a1b2c3d-uid"
+    elif verb == "get" and args[5].startswith("job.batch/") and any('@.type=="Complete"' in a for a in args):
+        out = "True" if state["jobs"].get(args[5].removeprefix("job.batch/")) == "complete" else ""
+    elif verb == "get" and args[5].startswith("job.batch/"):
+        name = args[5].removeprefix("job.batch/")
+        if name in state["jobs"]:
+            out = name + " " + {"running": "", "failed": "FailureTarget Failed ", "complete": "SuccessCriteriaMet Complete "}[state["jobs"][name]]
+    elif verb == "get" and args[5] == "pod":
+        assert args[6:8] == ["-l", "batch.kubernetes.io/controller-uid=0a1b2c3d-uid"], args
+        out = "audiocool-copy-in-0a1b2c3d-x1y2z" if "running" in state["jobs"].values() else ""
+    elif verb == "get" and args[5] == "deploy":
+        out = "1"
+    elif verb == "logs":
+        out = state["log"]
+    elif verb == "exec":
+        # Told to copy: the Job completes, fails, or goes on copying (``after_go``).
+        state["jobs"] = {name: state["after_go"] for name in state["jobs"]}
+        save()
+print(out)
+'''
+
+
+def copy_in(tmp: Path, *, log: str, jobs: dict | None = None, enabled: bool = False, completes: bool = True,
+            username: str = "grace", new_job: str = "running", stop_at: str = "", after_go: str | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Runs copy-in.sh for ada's subject on the made-up library, against the fake cluster; with
+    ``stop_at``, it is sent SIGTERM once it has asked the fake cluster for that. Told to copy,
+    the Job completes (``after_go``: "complete"), fails ("failed"), or is still copying when
+    the script's wait for it (a second here) runs out ("running"; ``completes`` False)."""
+    bin_ = tmp / "bin"
+    bin_.mkdir()
+    for tool in ("kubectl", "helm"):
+        (bin_ / tool).write_text(f"#!{sys.executable}\n{FAKE}")
+        (bin_ / tool).chmod(0o755)
+    after_go = after_go or ("complete" if completes else "running")
+    (bin_ / "cluster.json").write_text(json.dumps({"enabled": enabled, "jobs": jobs or {}, "log": log, "after_go": after_go,
+                                                          "new_job": new_job}))
+    (tmp / "state").mkdir()
+    (tmp / "state" / "kubeconfig").write_text("")
+    made = check_py("--make-library", str(tmp / "made"))
+    assert made.returncode == 0, made.stderr
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_"))},
+           "AUDIOCOOL_KIND_STATE": str(tmp / "state"), "KIND": "/bin/false", "PATH": f"{bin_}:{os.environ['PATH']}",
+           "AUDIOCOOL_COPY_IN_WAIT_S": "1"}
+    run = subprocess.Popen(["bash", str(KIND / "copy-in.sh"), "--subject", "0f8fad5b-d9cb-469f-a165-70867728950e", "--username", username,
+                            "--from-home", str(tmp / "made" / "home"), "--from-library", str(tmp / "made" / "library")],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if stop_at:
+        for _ in range(1200):
+            if stop_at in ((bin_ / "calls.log").read_text() if (bin_ / "calls.log").exists() else "") or run.poll() is not None:
+                break
+            time.sleep(0.05)
+        run.terminate()
+    out, err = run.communicate(timeout=120)
+    done = subprocess.CompletedProcess(run.args, run.returncode, out, err)
+    calls = [c for c in (bin_ / "calls.log").read_text().splitlines() if " config " not in c]
+    return done, calls
+
+
+def upgrades(calls: list[str]) -> list[str]:
+    return ["on" if "copyIn.enabled=true" in c else "off" for c in calls if c.startswith("helm ") and " upgrade " in c]
+
+
+REFUSED = ("waiting for the library, copied in (the tar, then its .sha256): /incoming/copy-in.tar.sha256\n"
+           "the space is ada's (Ada Example): made 2026-12-11 19:48 UTC\n"
+           "Can't copy it in: the space of that subject is ada's, not grace's: check copyIn.subject\n")
+UNPACKED = "the library checked and unpacked: 2 sessions\n"
+
+
+def test_copy_in_refused_leaves_nothing_behind(tmp_path):
+    done, calls = copy_in(tmp_path, log=REFUSED)
+    assert done.returncode == 1
+    assert "Can't copy it in" in done.stderr
+    # The Job is taken out of the release again, and the packed library (every meeting) deleted.
+    assert upgrades(calls) == ["on", "off"]
+    assert not (tmp_path / "state" / "copy-in").exists()
+    assert "out of the release again" in done.stderr
+    # The server was never stopped, nor the Job told to copy.
+    assert not any(" scale " in c or " exec " in c for c in calls)
+    assert json.loads((tmp_path / "bin" / "cluster.json").read_text())["enabled"] is False
+    # ... and the release keeps nothing of whose library it was.
+    (off,) = [c for c in calls if c.startswith("helm ") and "copyIn.enabled=false" in c]
+    assert "copyIn.subject= " in off and off.endswith("copyIn.username=")
+
+
+def test_copy_in_takes_out_what_an_earlier_try_left_before_another(tmp_path):
+    # A refused Job left in the release (as stage1d's copy-in.sh left it), then the mistake put right.
+    done, calls = copy_in(tmp_path, log=UNPACKED, jobs={"audiocool-copy-in-0a1b2c3d": "failed"}, enabled=True, username="ada")
+    assert done.returncode == 0, done.stderr
+    assert upgrades(calls) == ["off", "on", "off"]
+    first_on = next(i for i, c in enumerate(calls) if "copyIn.enabled=true" in c)
+    # ... and waits for its Job and pod to go first: the same values give the same name.
+    assert any("wait --for=delete job,pod -l app.kubernetes.io/component=copy-in" in c for c in calls[:first_on])
+    assert [c.split(" scale ")[1] for c in calls if " scale " in c] == ["deploy audiocool --replicas=0", "deploy audiocool --replicas=1"]
+    assert not (tmp_path / "state" / "copy-in").exists()
+
+
+def test_copy_in_takes_out_values_that_still_ask_for_a_job(tmp_path):
+    # The Job has gone (its time after finishing ran out), but the release still asks for it.
+    done, calls = copy_in(tmp_path, log=UNPACKED, enabled=True, username="ada")
+    assert done.returncode == 0, done.stderr
+    assert upgrades(calls) == ["off", "on", "off"]
+
+
+def test_copy_in_leaves_a_running_job_alone(tmp_path):
+    done, calls = copy_in(tmp_path, log=UNPACKED, jobs={"audiocool-copy-in-0a1b2c3d": "running"}, enabled=True, username="ada")
+    assert done.returncode == 1
+    assert "audiocool-copy-in-0a1b2c3d is still running" in done.stderr and "copyIn.enabled=false" in done.stderr
+    assert upgrades(calls) == []
+    assert not any(" scale " in c for c in calls)
+
+
+def test_copy_in_leaves_a_job_that_is_copying_to_finish(tmp_path):
+    # Told to copy, the Job hasn't completed in time: taking it out would stop the copy half-way.
+    done, calls = copy_in(tmp_path, log=UNPACKED, completes=False, username="ada")
+    assert done.returncode == 1
+    assert upgrades(calls) == ["on"]
+    assert "still copying, and is left in the release, with the server stopped" in done.stderr
+    assert json.loads((tmp_path / "bin" / "cluster.json").read_text())["jobs"] == {"audiocool-copy-in-0a1b2c3d": "running"}
+    # The server stays stopped while the Job copies into the space (the second review of stage 1e,
+    # C1: it was started again under the copy), and the script says how to start it; the packed
+    # library is deleted.
+    assert [c.split(" scale ")[1] for c in calls if " scale " in c] == ["deploy audiocool --replicas=0"]
+    assert "kubectl -n audiocool scale deploy audiocool --replicas=1" in done.stderr
+    assert not (tmp_path / "state" / "copy-in").exists()
+
+
+def test_copy_in_doesnt_wait_out_its_time_on_a_job_that_failed_copying(tmp_path):
+    # A Job that failed during the copy has ended: the server is started again at once, not after
+    # the whole wait, and the Job is taken out of the release.
+    started = time.monotonic()
+    done, calls = copy_in(tmp_path, log=UNPACKED, after_go="failed", username="ada")
+    assert done.returncode == 1
+    assert "The copy-in Job didn't complete." in done.stderr
+    assert [c.split(" scale ")[1] for c in calls if " scale " in c] == ["deploy audiocool --replicas=0", "deploy audiocool --replicas=1"]
+    assert upgrades(calls) == ["on", "off"]
+    assert time.monotonic() - started < 60
+
+
+def test_copy_in_takes_the_job_out_when_it_has_copied(tmp_path):
+    done, calls = copy_in(tmp_path, log=UNPACKED, username="ada")
+    assert done.returncode == 0, done.stderr
+    assert upgrades(calls) == ["on", "off"]
+    assert "Copied in; the Job is out of the release again." in done.stdout
+    assert not (tmp_path / "state" / "copy-in").exists()
+
+
+def test_copy_in_says_at_once_when_the_job_ends_before_its_pod_runs(tmp_path):
+    # A Job that ended before its pod ran (it couldn't start, or ended at once) is not waited for.
+    done, calls = copy_in(tmp_path, log="", new_job="failed", username="ada")
+    assert done.returncode == 1
+    assert "The copy-in Job ended before its pod ran." in done.stderr
+    assert upgrades(calls) == ["on", "off"]
+    assert not any(" cp " in c or " scale " in c for c in calls)
+    assert not (tmp_path / "state" / "copy-in").exists()
+
+
+def test_copy_in_stopped_by_a_signal_leaves_nothing_behind(tmp_path):
+    # Stopped while it waits for the Job to check the library, it cleans up as on any failure.
+    done, calls = copy_in(tmp_path, log="waiting for the library\n", username="ada", stop_at=" logs ")
+    assert done.returncode == 143
+    assert upgrades(calls) == ["on", "off"]
+    assert not any(" scale " in c for c in calls)
+    assert not (tmp_path / "state" / "copy-in").exists()

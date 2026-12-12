@@ -1,0 +1,25 @@
+{{- /* The library, the settings and the models: kept when the release is uninstalled, as a
+library of meetings must not go with a mistyped command. */ -}}
+{{- range $name := list "library" "settings" "models" }}
+{{- $p := index $.Values.persistence $name }}
+{{- if not $p.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "audiocool.claim" (dict "root" $ "name" $name) }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" $ "component" $name) | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml $p.accessModes | nindent 4 }}
+  {{- if $p.storageClass }}
+  storageClassName: {{ if eq $p.storageClass "-" }}""{{ else }}{{ $p.storageClass }}{{ end }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+{{- end }}
+{{- end }}

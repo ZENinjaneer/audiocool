@@ -35,8 +35,8 @@ def default_library() -> Path:
     return Path("~/AudioCool Library").expanduser()
 
 
-def new_token() -> str:
-    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(TOKEN_LENGTH))
+def new_token(length: int = TOKEN_LENGTH) -> str:
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(length))
 
 
 def normalize_token(value: str) -> str:
@@ -67,6 +67,9 @@ def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
 
 
 class Config:
+    #: How long a pairing code is made, and the shortest one taken from the file.
+    TOKEN_LENGTH, TOKEN_LEAST = TOKEN_LENGTH, 6
+
     def __init__(self, home: Path | None = None, library: Path | None = None):
         self.home = home or app_home()
         self.path = self.home / "config.json"
@@ -89,8 +92,8 @@ class Config:
                 data = {}
         changed = False
         token = data.get("token")
-        if not isinstance(token, str) or len(normalize_token(token)) < 6:
-            data["token"] = new_token()
+        if not isinstance(token, str) or len(normalize_token(token)) < self.TOKEN_LEAST:
+            data["token"] = new_token(self.TOKEN_LENGTH)
             changed = True
         if not isinstance(data.get("library"), str) or not data["library"]:
             data["library"] = str(default_library())
@@ -116,7 +119,7 @@ class Config:
 
     def reset_token(self) -> str:
         with self._lock:
-            self._data["token"] = new_token()
+            self._data["token"] = new_token(self.TOKEN_LENGTH)
             self._save()
             return self._data["token"]
 
@@ -192,6 +195,14 @@ class Config:
         return value if isinstance(value, str) and value else None
 
     @property
+    def models_asked(self) -> list[str]:
+        """On a server people sign in to, the models an admin has asked for that the server
+        didn't have ("modelsAsked" in config.json): a job may fetch them (App.allow_fetch), after a
+        restart too."""
+        value = self._data.get("modelsAsked")
+        return [m for m in value if isinstance(m, str) and m] if isinstance(value, list) else []
+
+    @property
     def keep_screen(self) -> bool:
         """Whether an imported video's picture is kept, reduced, so that who is speaking can be
         read from a meeting's screen ("keepScreen" in config.json; on unless set to false)."""
@@ -224,7 +235,7 @@ class Config:
                 if key == "library":
                     self._library_override = None
                     self._data["library"] = str(Path(value).expanduser())
-                elif key in ("defaultModel", "liveModel", "yourName"):
+                elif key in ("defaultModel", "liveModel", "yourName", "glossary"):
                     if value:
                         self._data[key] = value
                     else:
@@ -232,3 +243,51 @@ class Config:
                 else:
                     self._data[key] = value
             self._save()
+
+
+#: The settings that are a person's own on a server people sign in to (spaces.py), and the
+#: other settings of config.json, which are the server's and stay with it. The glossary is a
+#: person's: it holds names and terms of their meetings, and the speech model sometimes writes it
+#: out as if it had been said, so one person's mustn't be given another's recordings.
+PERSONAL = ("yourName", "defaultModel", "voiceLibrary", "keepScreen", "autoTellVoices", "autoRecap", "glossary")
+
+
+class PersonConfig(Config):
+    """One person's settings on a server people sign in to (spaces.py): a config.json of their
+    own, in their space's settings folder, holding their pairing code, their agent token and the
+    settings that are theirs (``PERSONAL``, their glossary among them). What is the server's (its
+    name, the model for live text, Pandemonium's Python) is read from ``system``, the server's own
+    Config, and their library is the folder of their space, which they can't move.
+
+    Their pairing code is longer than the single-user app's, as it says whose space a phone
+    writes to, on a server that many can reach: 16 characters of the same alphabet (about 79
+    bits), and nothing shorter is taken from the file."""
+
+    TOKEN_LENGTH, TOKEN_LEAST = 16, 16
+
+    def __init__(self, home: Path, library: Path, system: Config):
+        self.system = system
+        super().__init__(home, library=library)
+
+    @property
+    def name(self) -> str:
+        return self.system.name
+
+    @property
+    def live_model(self) -> str | None:
+        return self.system.live_model
+
+    @property
+    def pandemonium_python(self) -> str | None:
+        return self.system.pandemonium_python
+
+    @property
+    def library_overridden(self) -> bool:
+        return False
+
+    def update(self, **values: Any) -> None:
+        """Saves the person's own settings; anything else is the server's and isn't theirs to set."""
+        others = set(values) - set(PERSONAL)
+        if others:
+            raise ValueError(f"not a person's own setting: {', '.join(sorted(others))}")
+        super().update(**values)

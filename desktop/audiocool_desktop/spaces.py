@@ -1,0 +1,665 @@
+"""People's own spaces, on a server that people sign in to (auth.py).
+
+With sign-in on, everybody who signs in has a space of their own: their library of sessions,
+their voice library (prints and pictures of people), their settings, their phone's pairing code
+and their agent token. Nothing of one space is seen, heard, searched, changed or matched from
+another: each space has an App of its own (App.for_person), whose library is the space's folder,
+and the server gives each request the space of the person it is from and nothing else.
+
+A space is known by its key, made from the provider's issuer and the person's subject (``sub``)
+together, which the provider keeps for them whatever they are renamed to (OIDC Core 1.0,
+section 5.7: those two together are what identifies a person). On disk:
+
+    <settings folder>/spaces/<key>/space.json         who it is: issuer, subject, the name they
+                                                      signed in with lately, when first and last seen
+    <settings folder>/spaces/<key>/config.json        their settings, pairing code and agent token
+                                                      (config.PersonConfig)
+    <settings folder>/spaces/<key>/people.json        their voice library (people.py), and
+    <settings folder>/spaces/<key>/people-pictures/   its pictures
+    <library folder>/spaces/<key>/                    their sessions, as a single-user library
+                                                      holds them
+
+So a person's things are folders that can be copied, and a single-user library and its voice
+library can be moved in as somebody's (``copy_in``, and ``python -m audiocool_desktop.spaces``).
+Each session's sidecar also records whose it is (Library's ``owner``), for what comes later.
+
+The phone and agents have no provider token of their own: a phone sends its owner's pairing code
+on ``/api``, an agent its owner's agent token on ``/mcp``, and the server finds the space whose
+code or token it is (``by_pairing_code``, ``by_agent_token``). The owner can change the code or
+take the token back at any time, as on the single-user app, and so can an admin
+(``reset_pairing``, ``drop_agent``), who sees whose space each is and never what is in it.
+
+A code and a token lapse (``Space.lapsed``): they stop working once their owner hasn't signed in
+through the browser (the proxy's own client) for ``lapse_days`` ($AUDIOCOOL_TOKENS_LAPSE_DAYS,
+30 unless set; 0 for never), and at once when a browser sign-in of theirs is refused because
+they are no longer in the users group (``refused``). Their next browser sign-in lets them work
+again, with a token the provider issued later than the one it refused: a token a browser of
+theirs was given before they left still names the users group, and says nothing new (a token's
+time of issue is in whole seconds, so one of the same second as the refused one could be either,
+and doesn't count). So somebody who
+has left keeps no way in through a phone or an agent: the provider says so at their next
+sign-in, or the days run out. Only a browser sign-in counts: a script's token (another client
+of the provider's) neither keeps the codes from lapsing nor stops them. The time of the last
+browser sign-in is kept in ``space.json`` (``browserAt``), written down at most every
+SEEN_EVERY_S, and at once where it makes a lapsed code work again; a refusal (``refusedAt``, and
+``refusedIssued``, when the refused token was issued) is written down at once, and taken away
+by the good sign-in that ends it, whatever the clock has done in between.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import re
+import secrets
+import shutil
+import sys
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .config import PERSONAL, PersonConfig, atomic_write_text, normalize_token
+from .sessionfmt import now_ms
+
+log = logging.getLogger(__name__)
+
+#: The folder of the spaces in the settings folder, and in the library folder.
+SPACES = "spaces"
+#: Who a space is, in its settings folder.
+PROFILE = "space.json"
+#: A space's key: "u" and 32 hex digits of a SHA-256 of the issuer and the subject.
+KEY = re.compile(r"u[0-9a-f]{32}")
+#: How seldom the time a person was last seen, and last signed in through the browser, is written
+#: down (the first is for an admin's list, the second for when their codes lapse).
+SEEN_EVERY_S = 600
+#: How many days a person's pairing code and agent token work after their last sign-in through
+#: the browser, unless $AUDIOCOOL_TOKENS_LAPSE_DAYS says otherwise (0: they don't lapse).
+TOKENS_LAPSE_DAYS = 30
+DAY_MS = 24 * 3600 * 1000
+_MADE = threading.Lock()  # Spaces.of_app, one at a time
+
+
+def canonical_issuer(issuer: str) -> str:
+    """The provider's issuer as a space's key is made from: as written, without any trailing
+    slash. Signing in (the tokens' ``iss``) and the copy-in tool (an issuer typed by hand, with
+    a slash or without) come to the same space through this, and only this."""
+    return issuer.strip().rstrip("/")
+
+
+def space_key(issuer: str, subject: str) -> str:
+    """The key of the space of the person ``subject`` of the provider ``issuer``."""
+    issuer = canonical_issuer(issuer or "")
+    if not issuer or not subject:
+        raise ValueError("a space is a person's: it needs the issuer and the subject")
+    return "u" + hashlib.sha256(f"{issuer}\n{subject}".encode()).hexdigest()[:32]
+
+
+def lapse_days(text: str | None) -> float:
+    """The days a code works after a browser sign-in ($AUDIOCOOL_TOKENS_LAPSE_DAYS): a number
+    of 0 or more (0: no lapse); TOKENS_LAPSE_DAYS when unset or empty. ValueError otherwise."""
+    if text is None or not text.strip():
+        return float(TOKENS_LAPSE_DAYS)
+    try:
+        days = float(text.strip())
+    except ValueError:
+        days = -1.0
+    if not (0 <= days < 100_000):
+        raise ValueError(f"{text.strip()!r} isn't a number of days (0 or more; 0: codes don't lapse)")
+    return days
+
+
+def _day(ms: int | None) -> str:
+    """A moment, for the log and the copy-in tool: its date and time, in UTC."""
+    import datetime
+
+    if not ms:
+        return "never"
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+class NotTheirs(Exception):
+    """A good sign-in to a space that the copy-in tool made for another username, which nobody
+    has signed in to yet (Spaces.of): the person is kept out of it. ``public`` and ``status`` are
+    what the request is answered with."""
+
+    status = 403
+    public = "your space here was set up for somebody else: ask an admin of this AudioCool to see to it"
+
+
+@dataclass
+class Space:
+    """One person's space: its key, folders, settings and App (App.for_person)."""
+
+    key: str
+    home: Path
+    library: Path
+    config: PersonConfig
+    app: Any
+    profile: dict
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _written_at: int = field(default=0, repr=False)  # when the profile was last written down here
+
+    @property
+    def owner(self) -> dict:
+        """Whose space it is, as the provider names them."""
+        return {"issuer": self.profile["issuer"], "subject": self.profile["subject"]}
+
+    def identity(self, client: str):
+        """Who a request with this space's pairing code or agent token is from (``client``
+        says which of them), as an auth.Identity: its owner, in no group and no admin (what an
+        admin may do is done in the web UI, signed in, not with a code or a token)."""
+        from .auth import Identity
+
+        return Identity(subject=self.profile["subject"], username=self.profile.get("username") or self.profile["subject"],
+                        name=self.profile.get("name"), email=None, groups=(), admin=False, client=client, expires=0.0,
+                        issuer=self.profile["issuer"])
+
+    def seen(self, identity: Any, browser: bool = False, days: float = TOKENS_LAPSE_DAYS) -> None:
+        """Notes what the person is called now and when they were last here, and with
+        ``browser`` (a sign-in through the proxy's own client) when they last signed in so: in
+        memory each time, on disk now and then (SEEN_EVERY_S), and at once where it changes
+        what is written or makes their lapsed codes work again (``days``: Spaces.lapse_days)."""
+        name = getattr(identity, "name", None)
+        username = getattr(identity, "username", None)
+        with self._lock:
+            now = now_ms()
+            renamed = self.profile.get("username") != username or self.profile.get("name") != name
+            again = browser and self.lapsed(now, days) is not None
+            self.profile.update(username=username, name=name, seenAt=now)
+            if browser and self._refused():
+                # A token issued before the refused one doesn't end the refusal: it (another
+                # browser's, a minute old) still names the group the person has left. The
+                # provider's times are compared with each other, not with this clock, and are
+                # in whole seconds: a token of the same second as the refused one may be the
+                # older (the kind cluster run of stage1e had a browser's token from the second
+                # before the person left end the refusal at once), so it doesn't end it either.
+                before = self.profile.get("refusedIssued")
+                if isinstance(before, (int, float)) and getattr(identity, "issued", 0.0) <= before:
+                    browser = again = False
+                else:
+                    self.profile.pop("refusedAt", None)
+                    self.profile.pop("refusedIssued", None)
+            if browser:
+                self.profile["browserAt"] = now
+            if renamed or again or now - self._written_at >= SEEN_EVERY_S * 1000:
+                _write_profile(self.home, self.profile)
+                self._written_at = now
+
+    def last_browser(self) -> int:
+        """When the person last signed in through the browser (ms). A space nobody has signed
+        in to through the browser yet (a script's token made it, or the copy-in tool) counts
+        from when it was made: what a script does, which moves ``seenAt``, never counts."""
+        for name in ("browserAt", "createdAt"):
+            value = self.profile.get(name)
+            if isinstance(value, int) and value > 0:
+                return value
+        return 0
+
+    def _refused(self) -> bool:
+        """Whether a refusal of a browser sign-in stands (no good one has ended it since)."""
+        refused = self.profile.get("refusedAt")
+        return isinstance(refused, int) and refused >= self.last_browser()
+
+    def lapsed(self, now: int, days: float) -> str | None:
+        """Why the space's pairing code and agent token no longer work, for the log; None while
+        they do. They stop once a browser sign-in of the person's has been refused since their
+        last good one (they have left the users group), and once ``days`` have gone by since
+        that (0: never for that)."""
+        last, refused = self.last_browser(), self.profile.get("refusedAt")
+        if self._refused():
+            return f"their browser sign-in was refused at {_day(refused)} (they are no longer in the users group)"
+        if days > 0 and now - last > days * DAY_MS:
+            return f"they haven't signed in through the browser for {days:g} days (last {_day(last)})"
+        return None
+
+    def lapses_at(self, days: float) -> int | None:
+        """When the space's code and token will lapse unless the person signs in through the
+        browser again (ms); None where they don't lapse by days."""
+        return self.last_browser() + int(days * DAY_MS) if days > 0 else None
+
+    def refuse(self, issued: float = 0.0) -> bool:
+        """A browser sign-in of the person's has been refused, as they are no longer in the users
+        group: their code and token stop now (``issued``: when the provider issued the token
+        it refused, by its clock; 0 where that isn't known). Written down at once; True if it
+        wasn't already."""
+        with self._lock:
+            if self._refused():
+                return False
+            now = now_ms()
+            self.profile["refusedAt"] = max(now, self.last_browser())
+            if issued > 0:
+                self.profile["refusedIssued"] = issued
+            else:
+                self.profile.pop("refusedIssued", None)
+            _write_profile(self.home, self.profile)
+            self._written_at = now
+            return True
+
+    def account(self, days: float = TOKENS_LAPSE_DAYS) -> dict:
+        """What an admin is shown of the space: whose it is, whether an agent may use it, and
+        until when its pairing code and agent token work (``days``: Spaces.lapse_days): when
+        its person last signed in through the browser (``browserAt``), when a browser sign-in
+        of theirs was refused, which stopped them at once (``refusedAt``, while that stands),
+        and when they lapse, or lapsed, unless the person signs in through the browser again
+        (``lapsesAt``; None where they don't lapse by days), and whether they don't work now
+        (``lapsed``: by the server's clock and rule, as the admin's browser's clock may be
+        another)."""
+        with self._lock:
+            refused = self.profile.get("refusedAt") if self._refused() else None
+            browser = self.profile.get("browserAt")
+            return {"key": self.key, "username": self.profile.get("username"), "name": self.profile.get("name"),
+                    "createdAt": self.profile.get("createdAt"), "seenAt": self.profile.get("seenAt"),
+                    "agents": self.config.agent_token is not None,
+                    "browserAt": browser if isinstance(browser, int) else None, "refusedAt": refused, "lapsesAt": self.lapses_at(days),
+                    "lapsed": self.lapsed(now_ms(), days) is not None}
+
+
+def _write_profile(home: Path, profile: dict) -> None:
+    atomic_write_text(home / PROFILE, json.dumps(profile, indent=2, ensure_ascii=False) + "\n", mode=0o600)
+
+
+def _read_profile(home: Path) -> dict | None:
+    try:
+        profile = json.loads((home / PROFILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(profile, dict) and isinstance(profile.get("issuer"), str) and isinstance(profile.get("subject"), str)):
+        return None
+    return profile
+
+
+class Spaces:
+    """Everybody's spaces on this server: opened when the server starts (so that their jobs
+    and unfinished streams go on), and made when somebody signs in for the first time."""
+
+    def __init__(self, app: Any, home: Path | None = None, library: Path | None = None, lapse_days: float = TOKENS_LAPSE_DAYS):
+        self.app = app
+        app.signed_in = True
+        # One person's prompts to the summary model leave nothing that speeds up another's.
+        app.summaries.keep_prompts = False
+        #: How many days a code and a token work after a browser sign-in (0: no lapse by days).
+        self.lapse_days = lapse_days
+        self.home = Path(home or app.config.home) / SPACES
+        self.library = Path(library or app.config.library) / SPACES
+        self._lock = threading.RLock()
+        self._spaces: dict[str, Space] = {}
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.library.mkdir(parents=True, exist_ok=True)
+        for folder in sorted(self.home.iterdir()):
+            if not (folder.is_dir() and KEY.fullmatch(folder.name)):
+                continue
+            profile = _read_profile(folder)
+            if profile is None or space_key(profile["issuer"], profile["subject"]) != folder.name:
+                log.warning("Skipping the space %s: its %s is missing or isn't its own", folder.name, PROFILE)
+                continue
+            try:
+                self._open(folder.name, profile)
+            except Exception:  # noqa: BLE001 - one damaged space mustn't keep the others shut
+                log.exception("Couldn't open the space %s", folder.name)
+
+    @classmethod
+    def of_app(cls, app: Any) -> Spaces:
+        """The spaces of an App: made the first time they are asked for, then the same ones, as
+        each space has one App of its own (App.for_person)."""
+        with _MADE:
+            found = app.__dict__.get("_signed_in_spaces")
+            if found is None:
+                found = app.__dict__["_signed_in_spaces"] = cls(app)
+            return found
+
+    def _open(self, key: str, profile: dict) -> Space:
+        home, library = self.home / key, self.library / key
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        library.mkdir(parents=True, exist_ok=True)
+        config = PersonConfig(home, library, system=self.app.config)
+        space = Space(key, home, library, config, None, profile)
+        space.app = self.app.for_person(key, config, who=space.owner)
+        self._spaces[key] = space
+        return space
+
+    def of(self, identity: Any, browser: bool = False) -> Space:
+        """The space of the person a provider's token names (``identity.key``: the issuer and
+        the subject), made the first time they come. ``browser``: they came through the browser
+        (the proxy's own client), which keeps their codes from lapsing (``Space.seen``)."""
+        issuer, subject = identity.key
+        key = space_key(issuer, subject)
+        with self._lock:
+            space = self._spaces.get(key)
+            if space is None:
+                # Made since the server started (the copy-in tool, run while it ran): opened as
+                # at the start, not made again over what is there.
+                found = _read_profile(self.home / key)
+                if found is not None and space_key(found["issuer"], found["subject"]) == key:
+                    space = self._open(key, found)
+            meant = space.profile.get("copiedFor") if space is not None and not space.profile.get("username") else None
+            if meant and meant != identity.username:
+                # The copy-in tool made this space for the username it was given, and nobody has
+                # signed in to it yet: the subject it was given was somebody else's by mistake,
+                # and what it copied isn't theirs to see. It stays as it is until an operator
+                # sees to it (deletes the space's folders, and copies in again).
+                log.warning("Refused %s (%s): the space of that subject was made by the copy-in tool for another username",
+                            identity.username, key)
+                raise NotTheirs(f"the space {key} was copied in for another username")
+            if space is None:
+                now = now_ms()
+                profile = {"version": 1, "issuer": issuer, "subject": subject, "username": identity.username,
+                           "name": identity.name, "createdAt": now, "seenAt": now, **({"browserAt": now} if browser else {})}
+                (self.home / key).mkdir(mode=0o700, parents=True, exist_ok=True)
+                _write_profile(self.home / key, profile)
+                space = self._open(key, profile)
+                space._written_at = now
+                log.info("Made a space for %s (%s)", identity.username, key)
+                return space
+        space.seen(identity, browser, self.lapse_days)
+        return space
+
+    def refused(self, identity: Any) -> None:
+        """A browser sign-in has been refused because the person is in neither group now: the
+        pairing code and agent token of their space, if they have one, stop at once. No space
+        is made for them."""
+        issuer, subject = identity.key
+        space = self.get(space_key(issuer, subject))
+        if space is not None and space.refuse(getattr(identity, "issued", 0.0)):
+            log.info("The pairing code and agent token of %s (%s) stop now: their browser sign-in was refused",
+                     getattr(identity, "username", None), space.key)
+
+    def lapsed(self, space: Space) -> str | None:
+        """Why a space's code and token don't work now (Space.lapsed); None while they do."""
+        return space.lapsed(now_ms(), self.lapse_days)
+
+    def lapses_at(self, space: Space) -> int | None:
+        """When a space's code and token lapse unless its owner signs in through the browser."""
+        return space.lapses_at(self.lapse_days)
+
+    def get(self, key: str) -> Space | None:
+        with self._lock:
+            return self._spaces.get(key)
+
+    def all(self) -> list[Space]:
+        with self._lock:
+            return list(self._spaces.values())
+
+    def by_pairing_code(self, code: str) -> Space | None:
+        """The space whose pairing code this is, if any. Every space's is compared, in time
+        that doesn't depend on which, or whether one, matches."""
+        presented = normalize_token(code)
+        if not presented:
+            return None
+        found = None
+        for space in self.all():
+            if secrets.compare_digest(presented.encode(), normalize_token(space.config.token).encode()):
+                found = space
+        return found
+
+    def by_agent_token(self, token: str) -> Space | None:
+        """The space whose agent token this is, if any (as ``by_pairing_code``)."""
+        found = None
+        for space in self.all():
+            if space.config.check_agent_token(token):
+                found = space
+        return found
+
+    def accounts(self) -> list[dict]:
+        """For an admin: everybody's space, who it is, whether agents may use it, and until when
+        its code and token work (Space.account)."""
+        return sorted((s.account(self.lapse_days) for s in self.all()), key=lambda a: ((a["username"] or "").casefold(), a["key"]))
+
+    def reset_pairing(self, key: str) -> bool:
+        """An admin's: gives a space a new pairing code, so that the phone paired with the old
+        one is let in no more (its owner pairs it again). The code isn't shown to the admin."""
+        space = self.get(key)
+        if space is None:
+            return False
+        space.config.reset_token()
+        return True
+
+    def drop_agent(self, key: str) -> bool:
+        """An admin's: takes a space's agent token back, so that no agent is let into it."""
+        space = self.get(key)
+        if space is None:
+            return False
+        space.config.drop_agent_token()
+        return True
+
+
+# -- moving a single-user library in -------------------------------------------------------------
+
+
+#: What the space's profile says of whose it is, as the copy-in tool shows it.
+SHOWN = ("username", "name", "createdAt", "seenAt", "browserAt", "refusedAt")
+#: A session folder that a copy-in had begun to copy when it was stopped (``copy_in``).
+PART = re.compile(r"\..+\.[0-9a-f]{8}\.part")
+
+
+def whose(issuer: str, subject: str, home: Path) -> dict | None:
+    """What the space of the person ``subject`` of ``issuer`` says of whose it is (SHOWN), on a
+    server whose settings folder is ``home``; None where there is no such space yet. Changes
+    nothing: the copy-in Job shows it before anything is copied, for the operator to check that
+    the subject they gave is the person's they meant."""
+    issuer = canonical_issuer(issuer or "")
+    profile = _read_profile(Path(home).expanduser() / SPACES / space_key(issuer, subject))
+    if profile is None:
+        return None
+    if (canonical_issuer(profile["issuer"]), profile["subject"]) != (issuer, subject):
+        raise ValueError("that space's space.json is somebody else's")
+    # (and, for a space the copy-in tool made that nobody has signed in to yet, whose it was made for)
+    return {**{k: profile.get(k) for k in SHOWN}, **({"copiedFor": profile["copiedFor"]} if profile.get("copiedFor") else {})}
+
+
+def described(found: dict | None) -> str:
+    """``whose``, said in a line."""
+    if found is None:
+        return "there is no space for that subject yet: one will be made, and is the person's when they sign in"
+    nobody = f"nobody known yet (nobody has signed in to it; copied in for {found['copiedFor']})" if found.get("copiedFor") \
+        else "nobody known yet (nobody has signed in to it)"
+    return (f"the space is {found.get('username') or nobody}'s"
+            f"{' (' + found['name'] + ')' if found.get('name') else ''}: made {_day(found.get('createdAt'))}, "
+            f"last signed in through the browser {_day(found.get('browserAt'))}"
+            + (f"; a browser sign-in was refused {_day(found['refusedAt'])} (no longer in the users group)"
+               if isinstance(found.get("refusedAt"), int) and found["refusedAt"] >= (found.get("browserAt") or 0) else ""))
+
+
+def copy_in(issuer: str, subject: str, from_home: Path, from_library: Path, home: Path, library: Path,
+            username: str | None = None) -> dict:
+    """Copies a single-user app's library of sessions (``from_library``) and voice library and
+    settings (from its settings folder, ``from_home``) into the space of the person ``subject``
+    of the provider ``issuer``, on a server whose settings folder is ``home`` and library
+    folder ``library``. Run it with that server stopped. What is copied:
+
+    - each session folder, unless the space has a session of that id or a folder of that name
+      already (it is then left out, and said so);
+    - ``people.json`` and ``people-pictures/``, unless the space has a voice library with
+      somebody in it already;
+    - the settings that are a person's (config.PERSONAL), the glossary among them, that the
+      space hasn't got: what the person has set in their space since is theirs and stays; not
+      the pairing code or the agent token (the phone is paired again, and a new token made),
+      nor the server's settings.
+
+    ``username``, where given, is whose the space is to be: a space that exists and was signed
+    in to as somebody else (or copied in for somebody else) is refused, with nothing copied (a
+    subject given by mistake would otherwise put the library in a colleague's space). A space it
+    makes keeps that username (``copiedFor``), and until somebody has signed in to it, a
+    sign-in as anybody else is refused (Spaces.of, NotTheirs). A copy that was stopped half-way (the
+    pod killed) leaves a hidden folder, which the next run deletes and copies again.
+
+    Nothing is changed where it is copied from. The sessions' sidecars say whose they are as
+    soon as the space's library is read. It needs nothing but the folders: no provider, no
+    models, no network, and it writes nowhere else, so that it can be run in a pod that has
+    the server's two volumes and the single-user folders. Returns what was done; ``existed``
+    says whether the space was there already (somebody signed in, or an earlier copy-in), and
+    ``profile`` what its space.json says of it then."""
+    from_home, from_library = Path(from_home).expanduser(), Path(from_library).expanduser()
+    issuer = canonical_issuer(issuer or "")
+    key = space_key(issuer, subject)
+    target_home, target_library = Path(home).expanduser() / SPACES / key, Path(library).expanduser() / SPACES / key
+    if not from_library.is_dir():
+        raise ValueError(f"{from_library} is not a folder")
+    if not (from_home / "config.json").is_file():
+        raise ValueError(f"{from_home} has no config.json: is it the single-user app's settings folder?")
+    profile = _read_profile(target_home)
+    if profile is not None and (canonical_issuer(profile["issuer"]), profile["subject"]) != (issuer, subject):
+        raise ValueError(f"{target_home} is somebody else's space")
+    whose = profile and (profile.get("username") or profile.get("copiedFor"))
+    if username and whose and whose != username:
+        raise ValueError(f"the space of that subject is {whose}'s, not {username}'s: check the subject")
+    target_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target_library.mkdir(parents=True, exist_ok=True)
+    report: dict[str, Any] = {"key": key, "home": str(target_home), "library": str(target_library), "existed": profile is not None,
+                              "profile": {k: profile.get(k) for k in SHOWN} if profile is not None else None,
+                              "sessions": 0, "skipped": [], "people": False, "settings": [], "kept": []}
+    if profile is None:
+        now = now_ms()
+        # Whose it is to be, where that was given: the first to sign in to it must be them
+        # (Spaces.of), so that a subject given by mistake doesn't hand the library to a colleague
+        # who hasn't signed in yet.
+        _write_profile(target_home, {"version": 1, "issuer": issuer, "subject": subject, "username": None, "name": None,
+                                     "createdAt": now, "seenAt": None, **({"copiedFor": username} if username else {})})
+
+    # What a run that was stopped had begun to copy is no session of the space's (the library
+    # doesn't read hidden folders): it goes, and is copied again below.
+    for folder in list(target_library.iterdir()):
+        if folder.is_dir() and PART.fullmatch(folder.name):
+            shutil.rmtree(folder)
+    have_ids, have_names = set(), set()
+    for folder in target_library.iterdir():
+        if folder.name.startswith("."):
+            continue
+        have_names.add(folder.name)
+        sid = _session_id(folder)
+        if sid:
+            have_ids.add(sid)
+    for folder in sorted(p for p in from_library.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        sid = _session_id(folder)
+        if sid is None:
+            continue
+        if sid in have_ids or folder.name in have_names:
+            report["skipped"].append(folder.name)
+            continue
+        tmp = target_library / f".{folder.name}.{secrets.token_hex(4)}.part"
+        shutil.copytree(folder, tmp)
+        tmp.rename(target_library / folder.name)
+        have_ids.add(sid)
+        report["sessions"] += 1
+
+    from . import people
+
+    theirs = _people_in(target_home / people.FILE)
+    if theirs:
+        report["people"] = False
+        report["skipped"].append(f"{people.FILE}: the space has a voice library already")
+    elif (from_home / people.FILE).is_file():
+        shutil.copy2(from_home / people.FILE, target_home / people.FILE)
+        (target_home / people.FILE).chmod(0o600)
+        if (from_home / people.PICTURES).is_dir():
+            shutil.rmtree(target_home / people.PICTURES, ignore_errors=True)
+            shutil.copytree(from_home / people.PICTURES, target_home / people.PICTURES)
+        report["people"] = True
+
+    source = json.loads((from_home / "config.json").read_text(encoding="utf-8"))
+    try:
+        settings = json.loads((target_home / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = {}
+    for name in PERSONAL:
+        if name not in source:
+            continue
+        if name in settings:
+            report["kept"].append(name)
+        else:
+            settings[name] = source[name]
+            report["settings"].append(name)
+    atomic_write_text(target_home / "config.json", json.dumps(settings, indent=2) + "\n", mode=0o600)
+    return report
+
+
+def _session_id(folder: Path) -> str | None:
+    try:
+        sid = json.loads((folder / "session.json").read_text(encoding="utf-8")).get("id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return sid if isinstance(sid, str) and sid else None
+
+
+def _people_in(path: Path) -> int:
+    try:
+        found = json.loads(path.read_text(encoding="utf-8")).get("people")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return len(found) if isinstance(found, list) else 0
+
+
+def chosen_issuer(given: str | None, environ: dict | None = None) -> str:
+    """The issuer the tool works with: the one given, else $AUDIOCOOL_OIDC_ISSUER, the server's.
+    One given that isn't the server's (in canonical_issuer's form) is refused, as nobody signing
+    in would ever reach the space it makes. ValueError when there is none, or they differ."""
+    import os
+
+    server = (os.environ if environ is None else environ).get("AUDIOCOOL_OIDC_ISSUER", "").strip()
+    issuer = (given or "").strip() or server
+    if not issuer:
+        raise ValueError("give the provider's issuer with --issuer, or set AUDIOCOOL_OIDC_ISSUER as the server has it")
+    if server and canonical_issuer(issuer) != canonical_issuer(server):
+        raise ValueError(f"the issuer {issuer!r} isn't the server's ({server!r}, AUDIOCOOL_OIDC_ISSUER): "
+                         "nobody signing in there would reach that space")
+    return canonical_issuer(issuer)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m audiocool_desktop.spaces",
+                                description="People's spaces on a server people sign in to (see the module's docstring).")
+    sub = p.add_subparsers(dest="command", required=True)
+    key = sub.add_parser("key", help="print the key of a person's space (the name of its folders)")
+    show = sub.add_parser("whose", help="say whose a person's space is, if there is one, changing nothing")
+    copy = sub.add_parser("copy-in", help="copy a single-user library, voice library and settings into a person's space; "
+                                          "run it with the server stopped")
+    for each in (key, show, copy):
+        each.add_argument("--issuer", help="the provider's issuer, as AUDIOCOOL_OIDC_ISSUER has it (a trailing slash makes no "
+                                           "difference); by default $AUDIOCOOL_OIDC_ISSUER, and another one is refused")
+        each.add_argument("--subject", required=True, help="the person's subject (sub) at that provider")
+    for each in (show, copy):
+        each.add_argument("--home", required=True, help="the server's settings folder (AUDIOCOOL_HOME)")
+    copy.add_argument("--from-home", required=True, help="the single-user app's settings folder")
+    copy.add_argument("--from-library", required=True, help="the single-user app's library folder")
+    copy.add_argument("--library", required=True, help="the server's library folder (AUDIOCOOL_LIBRARY)")
+    copy.add_argument("--username", help="whose the space is to be: one that somebody else has signed in to is refused")
+    args = p.parse_args(argv)
+    try:
+        issuer = chosen_issuer(args.issuer)
+    except ValueError as e:
+        print(f"Can't tell whose space it is: {e}", file=sys.stderr)
+        return 2
+    if args.command == "key":
+        print(space_key(issuer, args.subject))
+        return 0
+    if args.command == "whose":
+        try:
+            found = whose(issuer, args.subject, Path(args.home))
+        except ValueError as e:
+            print(f"Can't tell whose space it is: {e}", file=sys.stderr)
+            return 2
+        print(described(found), file=sys.stderr)
+        print(json.dumps(found))
+        return 0
+    try:
+        report = copy_in(issuer, args.subject, Path(args.from_home), Path(args.from_library), Path(args.home), Path(args.library),
+                         username=args.username)
+    except ValueError as e:
+        print(f"Can't copy it in: {e}", file=sys.stderr)
+        return 2
+    if report["existed"]:
+        was = report["profile"] or {}
+        print(f"The space {report['key']} was there already (made {_day(was.get('createdAt'))}, "
+              f"last signed in {_day(was.get('seenAt'))}{' as ' + was['username'] if was.get('username') else ''}): "
+              "only what it didn't have was copied in"
+              f"{' (its own ' + ', '.join(report['kept']) + ' kept)' if report['kept'] else ''}.", file=sys.stderr)
+    else:
+        print(f"Made the space {report['key']}: it is the person's when they sign in.", file=sys.stderr)
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

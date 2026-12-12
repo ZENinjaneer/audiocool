@@ -190,16 +190,174 @@
   applyTheme(currentTheme());
 
   // ---------------------------------------------------------------------------------------
+  // What this browser keeps, and whose it is
+  //
+  // On a server that several people sign in to, a browser may be one that people take turns on.
+  // What the page keeps of a person's meetings (what is heard of a recording, by session and
+  // recording id; the notices put away, whose keys have those ids and a participant's name) is
+  // then kept under a mark of that person's own, and only theirs is ever read: when somebody else's
+  // page opens in this browser, what the one before kept goes. Signing out takes everything the
+  // page keeps, but the theme, and a page left for another site comes back from the browser's
+  // back/forward cache only by being loaded again (below). On the single-user app all of it is
+  // as it always was: kept under the plain names, for whoever has the page.
+
+  /** What is kept of a person's meetings, in localStorage. */
+  const PERSONAL_KEPT = ['ac-hear-by', 'ac-notices'];
+  /** What signing out leaves: how the screen looks, which is the browser's and nobody's own. */
+  const SIGN_OUT_LEAVES = ['ac-theme'];
+
+  /** A short mark for a person, to keep their things under: not their name, which would
+   * otherwise be left readable in the browser's storage. Two FNV-1a hashes, 64 bits in all. */
+  function personMark(text) {
+    let a = 0x811c9dc5, b = 0x050c5d1f;
+    for (const ch of String(text)) {
+      const c = ch.codePointAt(0);
+      a = Math.imul(a ^ c, 0x01000193) >>> 0;
+      b = Math.imul(b ^ c, 0x01000193) >>> 0;
+    }
+    return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+  }
+
+  const keeping = {
+    /** Whose page this is: undefined until the server has said, '' on the single-user app, and
+     * a person's mark once signed in. Until it is known, nothing of a person's is read or kept. */
+    who: undefined,
+    /** The name something of a person's is kept under. */
+    name(key) { return this.who ? `${key}@${this.who}` : key; },
+    get(key) {
+      if (this.who === undefined) return null;
+      try { return localStorage.getItem(this.name(key)); } catch (e) { return null; }
+    },
+    set(key, value) {
+      if (this.who === undefined) return;
+      try { localStorage.setItem(this.name(key), value); } catch (e) { /* private mode: for this visit */ }
+    },
+    /** The server says who is signed in (``signedIn`` of /info: null on the single-user app). The
+     * first time, what anybody else kept here goes. Another person after that (somebody else
+     * signed in on this browser while the page was open): the page is loaded again, for them, and
+     * false is returned. */
+    know(signedIn) {
+      const who = signedIn ? personMark(signedIn.key || signedIn.username || '') : '';
+      if (this.who === undefined) {
+        this.who = who;
+        if (who) this.dropOthers();
+        return true;
+      }
+      if (who === this.who) return true;
+      this.who = undefined;
+      leavePage();
+      location.reload();
+      return false;
+    },
+    /** Takes what is kept of anybody's meetings but this person's: the plain names included,
+     * which a page from before people signed in would have left. */
+    dropOthers() {
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+          const k = localStorage.key(i);
+          const [base, mark] = k.split('@');
+          if ((PERSONAL_KEPT.includes(base) || base === 'ac-hear' || base === 'ac-hear-2') && mark !== this.who) localStorage.removeItem(k);
+        }
+      } catch (e) { /* nothing kept, then */ }
+    },
+  };
+
+  /** Takes everything the page keeps in this browser but SIGN_OUT_LEAVES: localStorage and
+   * sessionStorage, and whatever is in the Cache API, a service worker or IndexedDB for this
+   * site. The page puts nothing in the last three; anything that is there goes too, so that
+   * nothing a later version keeps there is left behind. It waits at most a second and a half for
+   * those, which the browser can take its time over. */
+  async function forgetEverything() {
+    keeping.who = undefined; // (nothing more is kept from here)
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i);
+        if (!SIGN_OUT_LEAVES.includes(k)) localStorage.removeItem(k);
+      }
+    } catch (e) { /* none to take */ }
+    try { sessionStorage.clear(); } catch (e) { /* none to take */ }
+    const rest = (async () => {
+      try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch (e) { /* none */ }
+      try { if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch (e) { /* none */ }
+      try {
+        if (window.indexedDB && indexedDB.databases) {
+          for (const d of await indexedDB.databases()) if (d.name) indexedDB.deleteDatabase(d.name);
+        }
+      } catch (e) { /* none */ }
+    })();
+    await Promise.race([rest, new Promise((resolve) => { setTimeout(resolve, 1500); })]);
+  }
+
+  /** Where Sign out goes: the address the server gives (``signOutUrl``, which ends the
+   * provider's session as well as the proxy's cookie), else the proxy's own sign-out. Only an
+   * address on this site or an http(s) one is taken. */
+  function signOutUrl(...from) {
+    for (const x of from) {
+      const url = x && x.signOutUrl;
+      if (typeof url === 'string' && (/^\/(?!\/)/.test(url) || /^https?:\/\//i.test(url))) return url;
+    }
+    return '/oauth2/sign_out';
+  }
+
+  let signingOut = false;
+  /** Signing out: what the page keeps goes, then the browser goes to sign out (signOutUrl). */
+  async function signOut(url) {
+    signingOut = true;
+    await forgetEverything();
+    location.assign(url);
+  }
+
+  /** What a person had on the page goes from it as it is left (signed in only): what is on
+   * the screen, the search, and the recording in the player. Nothing of theirs is then left in
+   * the page a browser keeps for its Back button. */
+  function leavePage() {
+    $('#view').innerHTML = '';
+    $('#search-input').value = '';
+    $('#toasts').innerHTML = '';
+    const player = $('#audio');
+    try { player.pause(); player.removeAttribute('src'); delete player.dataset.src; player.load(); } catch (e) { /* not playing */ }
+  }
+  window.addEventListener('pagehide', () => { if (keeping.who || signingOut) leavePage(); });
+  // A page the browser brings back from its back/forward cache, signed in, is loaded again:
+  // the person may have signed out since, or somebody else signed in.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && (keeping.who || signingOut)) { leavePage(); location.reload(); }
+  });
+
+  /** Signed in, the server said the person isn't (signed out in another tab, say): nothing of
+   * theirs stays on the page, which says so. */
+  function signedOutHere() {
+    leavePage();
+    keeping.who = undefined;
+    $('#view').innerHTML = out(html`<div class="card card-pad empty" id="signed-out">${icon('user')}<h2>You are signed out</h2><p>Nothing of yours is shown here any more.</p><a class="btn primary" href="/">Sign in again</a></div>`);
+  }
+
+  // ---------------------------------------------------------------------------------------
   // Shared state: models and job count (refreshed in the background)
 
   let INFO = null;
+  let refused = 0; // how many answers in a row have said, to a page signed in, that nobody is
   async function loadInfo() {
-    INFO = await api('/info');
+    let got;
+    try {
+      got = await api('/info');
+    } catch (e) {
+      // (Twice: once can be a token that ran out a moment before the proxy renewed it.)
+      refused = e.status === 401 ? refused + 1 : 0;
+      if (refused >= 2 && keeping.who) signedOutHere();
+      throw e;
+    }
+    refused = 0;
+    if (!keeping.know(got.signedIn)) return got;
+    INFO = got;
     const badge = $('#jobs-badge');
     badge.hidden = !INFO.activeJobs;
     badge.textContent = INFO.activeJobs || '';
     return INFO;
   }
+  // (Once at the start as well: signed in, what anybody else kept in this browser goes as soon
+  // as the page opens, not only once a page asks who is signed in.)
+  loadInfo().catch(() => { /* the pages ask again */ });
   poll(loadInfo, 4000);
 
   // ---------------------------------------------------------------------------------------
@@ -501,15 +659,21 @@
   const HEAR_KEPT = 500;
   const hearing = {
     ctx: null, source: null, splitter: null, gains: null, delays: null, info: null, key: null, routed: undefined,
-    /** The choices made, by recording ("<session>/<recording>": value), oldest first. */
-    kept: (() => {
+    /** The choices made, by recording ("<session>/<recording>": value), oldest first: the
+     * person's whose page this is (keeping), read the first time they are needed. */
+    keptOf: undefined, keptChoices: null,
+    get kept() {
+      if (this.keptChoices && this.keptOf === keeping.who) return this.keptChoices;
       try {
         // What an earlier version kept, one choice for every recording, no longer applies.
         localStorage.removeItem('ac-hear'); localStorage.removeItem('ac-hear-2');
-        const v = JSON.parse(localStorage.getItem('ac-hear-by') || '{}');
-        return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-      } catch (e) { return {}; }
-    })(),
+      } catch (e) { /* private mode */ }
+      let v = null;
+      try { v = JSON.parse(keeping.get('ac-hear-by') || '{}'); } catch (e) { v = null; }
+      this.keptOf = keeping.who;
+      this.keptChoices = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      return this.keptChoices;
+    },
     /** The choices for a recording, [value, label]: none for one that isn't on two channels. */
     choices(info) {
       if (!info || !Array.isArray(info.channelRoles)) return [];
@@ -542,7 +706,7 @@
         this.kept[this.key] = value; // (the newest last)
         const keys = Object.keys(this.kept);
         for (const k of keys.slice(0, Math.max(0, keys.length - HEAR_KEPT))) delete this.kept[k];
-        try { localStorage.setItem('ac-hear-by', JSON.stringify(this.kept)); } catch (e) { /* kept for this visit only */ }
+        keeping.set('ac-hear-by', JSON.stringify(this.kept)); // (or for this visit only, in private mode)
       }
       this.route();
       this.say();
@@ -623,16 +787,17 @@
   /** The notices somebody has put away, kept in this browser. What to know about a model is put
    * away for every session; a notice about one recording, for that recording. */
   const putAway = {
-    kept: null,
+    kept: null, keptOf: undefined, // (the person's whose page this is: keeping)
     all() {
-      if (this.kept) return this.kept;
-      try { const v = JSON.parse(localStorage.getItem('ac-notices') || '[]'); this.kept = Array.isArray(v) ? v : []; } catch (e) { this.kept = []; }
+      if (this.kept && this.keptOf === keeping.who) return this.kept;
+      this.keptOf = keeping.who;
+      try { const v = JSON.parse(keeping.get('ac-notices') || '[]'); this.kept = Array.isArray(v) ? v : []; } catch (e) { this.kept = []; }
       return this.kept;
     },
     has(key) { return this.all().includes(key); },
     add(key) {
       this.kept = this.all().filter((x) => x !== key).concat(key).slice(-500);
-      try { localStorage.setItem('ac-notices', JSON.stringify(this.kept)); } catch (e) { /* private mode: for this visit */ }
+      keeping.set('ac-notices', JSON.stringify(this.kept)); // (or for this visit only, in private mode)
     },
   };
 
@@ -3027,6 +3192,17 @@
       return watched.has(g.sid);
     };
 
+    /** How many jobs are ahead of a waiting one, where the server says (``ahead``: on a server
+     * several people use, everybody's jobs, of which a person sees only their own; how many is
+     * all that is said of the others). */
+    const aheadOf = (j) => (j.status === 'queued' && Number.isInteger(j.ahead) && j.ahead >= 0 ? j.ahead : null);
+    /** Under a waiting step's or group's state, a line saying so: "2 ahead", or "next". */
+    const aheadLine = (n) => (n == null ? '' : html`<div class="ahead muted small">${n === 0 ? 'next' : `${n} ahead`}</div>`);
+    /** Of a group's waiting steps, the one nearest its turn. */
+    const groupAhead = (g) => {
+      const all = g.steps.map(aheadOf).filter((n) => n != null);
+      return all.length ? Math.min(...all) : null;
+    };
     const badge = (g) => {
       if (g.state === 'running') return html`<span class="badge accent run"><span class="dot"></span>Running ${Math.round(g.running.progress * 100)}%</span>`;
       if (g.state === 'queued') return html`<span class="badge"><span class="dot"></span>Queued</span>`;
@@ -3061,7 +3237,7 @@
     };
 
     const stepRow = (j) => html`<div class="job step">
-      <div>${state(j)}</div>
+      <div>${state(j)}${aheadLine(aheadOf(j))}</div>
       <div style="min-width:0">
         <div class="step-name">${stepName(j)}${where(j)}</div>
         ${j.status === 'running' ? html`<div class="progress" style="margin-top:6px"><div style="width:${Math.max(2, Math.round(j.progress * 100))}%"></div></div>${j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}` : ''}
@@ -3077,14 +3253,14 @@
       const all = groups();
       const active = jobs.filter(isActive).length;
       el.innerHTML = out(html`
-        <div class="page-head"><div><h1>Jobs</h1><div class="sub">${active ? `${plural(active, 'job')} waiting or running` : 'Nothing running'} · a meeting's work in one place · one job at a time, oldest first</div></div></div>
+        <div class="page-head"><div><h1>Jobs</h1><div class="sub">${active ? `${plural(active, 'job')} waiting or running` : 'Nothing running'} · a meeting's work in one place · ${INFO && INFO.signedIn ? 'your own jobs · one at a time on this server, for everybody: a waiting one says how many are ahead of it' : 'one job at a time, oldest first'}</div></div></div>
         ${all.length ? html`<div class="card jobs">
           <div class="job job-head"><span>Status</span><span>Session</span><span class="c-model">Steps</span><span class="c-time">When</span><span></span></div>
           ${all.map((g) => {
             const open = isOpen(g);
             return html`<div class="job-group ${open ? 'open' : ''}" data-group="${g.sid}">
               <div class="job group-row" data-toggle="${g.sid}">
-                <div>${badge(g)}</div>
+                <div>${badge(g)}${aheadLine(g.state === 'queued' ? groupAhead(g) : null)}</div>
                 <div style="min-width:0">
                   <div class="title"><button class="disclose" type="button" data-toggle="${g.sid}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Hide' : 'Show'} the steps">${icon('down')}</button>${g.title ? html`<a href="#/session/${encodeURIComponent(g.sid)}">${g.title}</a>` : html`<span class="muted">Deleted session</span>`}</div>
                   ${open ? '' : stepsLine(g)}
@@ -3123,6 +3299,7 @@
       render();
     };
     el.addEventListener('click', onClick);
+    if (!INFO) { try { await loadInfo(); } catch (e) { /* the list says what it can without it */ } }
     await load();
     const stop = poll(load, 1200);
     return { cleanup: () => { stop(); el.removeEventListener('click', onClick); } };
@@ -3149,10 +3326,12 @@
 
   routes.import = async (el) => {
     const s = await api('/settings');
+    // Signed in to a server that several people use, files are uploaded: the server's own disk is nobody's to import from.
+    const signedIn = !!s.signedIn;
     el.innerHTML = out(html`
       <div class="page-head"><div><h1>Import</h1><div class="sub">Any audio or video file becomes a session of its own, with its channels kept. Sessions from an AudioCool phone backup (Backup &amp; restore on the phone) update the ones already here; desktop transcripts are kept.</div></div></div>
       <div class="grid-2">
-        <section class="card card-pad stack">
+        <section class="card card-pad stack" ${signedIn ? 'hidden' : ''}>
           <div><h2>${icon('folder')} From a path on this computer</h2>
           <p class="muted small">An audio or video file (nothing is uploaded, so this is the quick way for a big one), the phone's backup folder (it holds one folder per session, like <span class="mono">2026-09-22_15-05_a1b2c3d4e5f6</span>), a single session folder, or a zip of a backup. Windows drives are under <span class="mono">/mnt/c/…</span></p></div>
           <form id="path-form" class="row wrap">
@@ -3172,7 +3351,7 @@
         </section>
       </div>
       <div style="margin-top:14px"><label class="toggle"><input type="checkbox" id="auto" checked>Transcribe audio and video files as they are imported (with the default model)</label></div>
-      <section class="card card-pad" style="margin-top:18px">
+      <section class="card card-pad" style="margin-top:18px" ${signedIn ? 'hidden' : ''}>
         <h2>Or use the backup folder as the library</h2>
         <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings">Settings</a>. Current library: <span class="mono">${s.library}</span></p>
       </section>`);
@@ -3246,8 +3425,42 @@
   // ---------------------------------------------------------------------------------------
   // Pair
 
+  /** When a person's pairing code or agent token stops working, in words (``codesLapseAt`` in
+   * ``signedIn``, the moment in ms the server gives where they lapse: once the person hasn't
+   * signed in through the browser for a while), with what puts it off. '' where it doesn't lapse. */
+  function lapseWords(at, what) {
+    const ms = typeof at === 'number' ? at : NaN;
+    if (!Number.isFinite(ms)) return '';
+    if (ms <= Date.now()) return `${what} has stopped working (since ${fmtDate(ms)}).`;
+    const days = Math.ceil((ms - Date.now()) / 86400000);
+    return `${what} works until ${fmtDate(ms)} (${days === 1 ? 'a day' : `${days} days`} from now). Each time you sign in here through the browser, that is put off again; without that, it stops working then. It stops at once if a sign-in shows that your account may no longer use this server.`;
+  }
+
+  /** For an admin's list of people: whether a person's pairing code and agent token work, in
+   * words, from what the server says of each (``refusedAt``: when a browser sign-in of theirs
+   * was refused, which stopped them at once; ``lapsesAt``: when they stop, or stopped, without a
+   * browser sign-in; ``lapsed``: whether they have stopped now, by the server's clock;
+   * ``browserAt``: the last one). '' where nothing is known or they don't lapse. */
+  function accountCodesWords(a) {
+    if (typeof a.refusedAt === 'number') {
+      return `Their pairing code and agent token stopped working on ${fmtDateTime(a.refusedAt)}: their sign-in through the browser was refused, as their account isn't in the users group any more. They work again once a sign-in of theirs is let in.`;
+    }
+    if (typeof a.lapsesAt !== 'number') return '';
+    const since = typeof a.browserAt === 'number' ? `since ${fmtDate(a.browserAt)}` : 'since their space was made';
+    if (a.lapsed === true) return `Their pairing code and agent token stopped working on ${fmtDate(a.lapsesAt)}: they haven't signed in through the browser ${since}. They work again once they do.`;
+    return `Their pairing code and agent token work until ${fmtDate(a.lapsesAt)} (last signed in through the browser ${typeof a.browserAt === 'number' ? fmtDate(a.browserAt) : 'never; counted from when their space was made'}). Each sign-in through the browser puts that off.`;
+  }
+
+  /** When the signed-in person's codes lapse (ms), from what the server said of them; null otherwise. */
+  const codesLapseAt = (...from) => {
+    for (const x of from) if (x && x.signedIn && typeof x.signedIn.codesLapseAt === 'number') return x.signedIn.codesLapseAt;
+    return null;
+  };
+
   routes.pair = async (el) => {
-    let info = await api('/pair');
+    const [first, about] = await Promise.all([api('/pair'), loadInfo().catch(() => null)]);
+    const lapsesAt = codesLapseAt(about);
+    let info = first;
     let shown = 0;
     function render() {
       const code = info.codes[shown];
@@ -3256,7 +3469,8 @@
         <section class="card card-pad pair">
           <div class="qr-box">${code ? raw(code.svg) : html`<div style="width:264px;height:264px;display:grid;place-items:center;color:#555;line-height:1.4;padding:20px;text-align:center">No LAN address found. Connect this computer to Wi-Fi or Ethernet.</div>`}</div>
           <div class="stack">
-            <div><h3>Pairing code</h3><div class="code" id="code">${Array.from(info.token).map((c, i) => html`<span${raw(i === 3 ? ' style="margin-right:.6em"' : '')}>${c}</span>`)}</div></div>
+            <div><h3>Pairing code</h3><div class="code" id="code">${Array.from(info.token).map((c, i) => html`<span${raw(i === 3 ? ' style="margin-right:.6em"' : '')}>${c}</span>`)}</div>
+              ${lapseWords(lapsesAt, 'This code') ? html`<p class="muted small" id="pair-lapse">${lapseWords(lapsesAt, 'This code')}</p>` : ''}</div>
             <div><h3>Address</h3><div class="url-list">${info.urls.length ? info.urls.map((u, i) => html`<div class="row"><code>${u}</code>${info.urls.length > 1 ? html`<button class="btn sm ${i === shown ? 'primary' : ''}" data-show="${i}">${i === shown ? 'Shown' : 'Show QR'}</button>` : ''}</div>`) : html`<span class="muted">none found</span>`}</div></div>
             <ol class="steps">
               <li>Open AudioCool on the phone and start pairing with a desktop.</li>
@@ -3293,19 +3507,27 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
 
   routes.settings = async (el) => {
     const [s, info] = await Promise.all([api('/settings'), loadInfo()]);
+    // Signed in to a server that several people use, what is the server's (its name, the model
+    // for live text, the summary model) is an admin's to change, and the library folder nobody's.
+    const me = s.signedIn, admin = !me || me.admin;
+    const servers = admin ? '' : 'disabled';
+    // Signed in, the glossary is the person's own, among their settings (when the server has it there).
+    const hasGlossary = Object.prototype.hasOwnProperty.call(s, 'glossary');
     el.innerHTML = out(html`
-      <div class="page-head"><div><h1>Settings</h1><div class="sub">AudioCool Desktop ${info.version} · API ${info.apiVersion}</div></div></div>
+      <div class="page-head"><div><h1>Settings</h1><div class="sub">AudioCool Desktop ${info.version} · API ${info.apiVersion}${me ? html` · signed in as ${me.name || me.username}${me.admin ? ' (admin)' : ''} · <a href="${signOutUrl(me, s)}" id="sign-out">Sign out</a>` : ''}</div></div></div>
       <form class="settings" id="form">
         <section class="card card-pad stack">
-          <label class="field">Computer name<span class="hint">Shown on the phone when it finds this computer.</span>
-            <input class="input" id="name" value="${s.name}" maxlength="60"></label>
+          <label class="field">Computer name<span class="hint">Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}</span>
+            <input class="input" id="name" value="${s.name}" maxlength="60" ${servers}></label>
           <label class="field">Your name<span class="hint">What your own voice is called in the meetings you record on the Record page, where it is the voice on your microphone. Left empty, it is “${s.recorderLabel || 'You'}”. A change renames that voice in the meetings recorded before as well, except where you named it yourself.</span>
             <input class="input" id="your-name" value="${s.yourName || ''}" placeholder="${s.recorderLabel || 'You'}" maxlength="120" autocomplete="name" spellcheck="false"></label>
+          ${hasGlossary ? html`<label class="field">Names and terms<span class="hint">Names and words that come up in ${me ? 'your' : 'the'} meetings, separated by commas, such as “Ada Lovelace, Kestrel, R&amp;D”. The speech model is given them so that it spells them ${me ? 'your' : 'this'} way; a model that takes none leaves them aside.${me ? ' They are yours: used for your recordings only, and nobody else on this server sees them.' : ''}</span>
+            <input class="input wide" id="glossary" value="${s.glossary || ''}" maxlength="4000" autocomplete="off" spellcheck="false"></label>` : ''}
           <label class="field">Default model<span class="hint">Used when the phone or the Transcribe button doesn't pick one.</span>
             <select class="select" id="model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
           <label class="field">Live text while recording<span class="hint">The words that show as a recording is made. The default model writes them unless another is picked here${info.cuda ? '' : '; without a GPU, it is the model made for the CPU whatever is picked'}. Whichever it is, the recording is transcribed again with the default model when it stops.</span>
-            <select class="select" id="live-model"><option value="">The default model</option>${info.models.filter((m) => (s.liveModels || []).includes(m.id)).map((m) => html`<option value="${m.id}" ${m.id === s.liveModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
-          <label class="field">Library folder<span class="hint">Sessions are stored here in the phone's backup layout. You can point this at the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}</span>
+            <select class="select" id="live-model" ${servers}><option value="">The default model</option>${info.models.filter((m) => (s.liveModels || []).includes(m.id)).map((m) => html`<option value="${m.id}" ${m.id === s.liveModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
+          <label class="field" ${me ? 'hidden' : ''}>Library folder<span class="hint">Sessions are stored here in the phone's backup layout. You can point this at the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}</span>
             <input class="input wide mono" id="library" value="${s.library}" spellcheck="false"></label>
           <div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="saved"></span></div>
         </section>
@@ -3319,7 +3541,9 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         </section>
         <section class="card card-pad" id="summaries"></section>
         <section class="card card-pad stack" id="who"></section>
+        ${me ? html`<section class="card card-pad stack" id="phone" hidden></section>` : ''}
         <section class="card card-pad stack" id="agents"></section>
+        ${me && me.admin ? html`<section class="card card-pad stack" id="accounts"></section>` : ''}
       </form>`);
     // Who is who: its switches, and the voice library with its people.
     const renderWho = async () => {
@@ -3415,9 +3639,9 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       box.innerHTML = out(html`
         <h2>Summaries for the phone</h2>
         <p class="muted small">When the phone can reach this computer, it has ${st.model} write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. The same model writes each session's summary here, with its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.</p>
-        ${st.state === 'ready' ? html`<div class="row small"><span class="badge ok">ready</span>${st.running ? html`<span class="badge accent">running</span>` : ''}${st.lastSeconds != null ? html`<span class="muted">last reply took ${st.lastSeconds} s</span>` : ''}<span style="flex:1"></span><button class="btn sm danger" type="button" id="sum-delete">Delete (frees ${gb} GB)</button></div>` : ''}
-        ${st.state === 'downloading' ? html`<div class="stack"><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div><div class="row small"><span class="muted">Downloading ${st.model}: ${pct}% of ${gb} GB</span><span style="flex:1"></span><button class="btn sm" type="button" id="sum-cancel">Stop</button></div></div>` : ''}
-        ${st.state === 'missing' || st.state === 'error' ? html`<div class="row">${st.error ? html`<span class="badge warn">${st.error}</span>` : ''}<button class="btn primary" type="button" id="sum-download">Download ${st.model} (${gb} GB)</button></div>` : ''}
+        ${st.state === 'ready' ? html`<div class="row small"><span class="badge ok">ready</span>${admin && st.running ? html`<span class="badge accent">running</span>` : ''}${admin && st.lastSeconds != null ? html`<span class="muted">last reply took ${st.lastSeconds} s</span>` : ''}<span style="flex:1"></span>${admin ? html`<button class="btn sm danger" type="button" id="sum-delete">Delete (frees ${gb} GB)</button>` : ''}</div>` : ''}
+        ${st.state === 'downloading' ? html`<div class="stack"><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div><div class="row small"><span class="muted">Downloading ${st.model}: ${pct}% of ${gb} GB</span><span style="flex:1"></span>${admin ? html`<button class="btn sm" type="button" id="sum-cancel">Stop</button>` : ''}</div></div>` : ''}
+        ${st.state === 'missing' || st.state === 'error' ? html`<div class="row">${st.error ? html`<span class="badge warn">${st.error}</span>` : ''}${admin ? html`<button class="btn primary" type="button" id="sum-download">Download ${st.model} (${gb} GB)</button>` : html`<span class="muted small">Not downloaded yet: an admin of this server downloads it.</span>`}</div>` : ''}
         ${st.state === 'unsupported' ? html`<p class="muted small">Not available on this computer: it needs Linux on x86-64 (WSL counts).</p>`
           : html`<div class="stack" style="margin-top:12px;gap:4px"><label class="toggle"><input type="checkbox" id="auto-recap" ${autoRecap ? 'checked' : ''}>Summarize a session by itself once its recordings are transcribed</label>
             <span class="muted small">After the transcription and the telling apart of voices, and again when either leaves another transcript. Switched off, a session's Summary tab has a button for it.</span></div>`}`);
@@ -3440,9 +3664,23 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         try { await api('/summaries', { method: 'DELETE' }); } catch (err) { toast(err.message, 'err'); }
         renderSummaries();
       });
-      if (st.state === 'downloading' || st.running) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
+      // (Whether the model is at work, and how long it took, are an admin's to see: they tell of
+      // other people's summaries. Nobody else's page asks again for them.)
+      if (st.state === 'downloading' || (admin && st.running)) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
+    // Signed in: until when the phone's pairing code works (lapseWords), and how to stop it.
+    const renderPhone = () => {
+      const box = $('#phone', el);
+      if (!box || !document.body.contains(box)) return;
+      const words = lapseWords(codesLapseAt(s, info), 'Your pairing code');
+      box.hidden = !words;
+      if (!words) return;
+      box.innerHTML = out(html`<div><h2>Your phone</h2>
+        <p class="small" id="phone-lapse">${words}</p>
+        <p class="muted small">A phone paired with this server gets in with your pairing code. To stop it at any time, make a new code on the <a href="#/pair">Pair page</a>; an admin can do that too.</p></div>`);
+    };
+    renderPhone();
     // Agents (MCP, agents.py on the server): whether AI agents are let in, where they connect, with what.
     let showToken = false;
     const renderAgents = async () => {
@@ -3459,6 +3697,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         ${st.token ? html`
           <dl class="kv"><dt>Address</dt><dd class="mono">${url}</dd>
             <dt>Token</dt><dd><span class="mono" id="agent-token">${showToken ? st.token : hidden}</span> <button class="link small" type="button" id="agent-show">${showToken ? 'Hide' : 'Show'}</button></dd></dl>
+          ${lapseWords(codesLapseAt(s, info), 'The token') ? html`<p class="small" id="agent-lapse">${lapseWords(codesLapseAt(s, info), 'The token')} To stop it sooner, let no agent in, below; an admin can take it back too.</p>` : ''}
           <div><span class="muted small">For Claude Code, in a terminal:</span><pre class="cmd" id="agent-command">${command(showToken ? st.token : hidden)}</pre></div>
           ${st.certificate ? html`<p class="muted small">This server's certificate is its own (self-signed), so the agent's computer has to trust it: <a href="/ui/api/agents/certificate" download>download it</a> and start Claude Code with <span class="mono">NODE_EXTRA_CA_CERTS=</span> set to where you saved it.</p>` : ''}
           <div class="row wrap"><button class="btn sm" type="button" id="agent-copy">${icon('copy')}Copy the command</button>
@@ -3478,17 +3717,47 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       });
     };
     renderAgents();
-    let saved = { name: s.name, yourName: s.yourName || '', defaultModel: s.defaultModel, library: s.library, liveModel: s.liveModel || '' };
+    // An admin's: everybody's space on this server, whose it is, and taking back the pairing
+    // code of a phone or the token of an agent. What is in a space isn't shown, nor any code.
+    const renderAccounts = async (given) => {
+      const box = $('#accounts', el);
+      if (!box || !document.body.contains(box)) return;
+      let list = given;
+      if (!list) { try { list = (await api('/admin/accounts')).accounts; } catch (err) { return; } }
+      box.innerHTML = out(html`
+        <div><h2>People on this server</h2>
+          <p class="muted small">Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents, which nobody else sees, admins included. Here an admin can stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.</p></div>
+        ${list.map((a) => html`<div class="row wrap account">
+          <div class="grow"><div>${a.name || a.username || a.key}${a.name && a.username ? html` <span class="muted small">${a.username}</span>` : ''}</div>
+            <div class="muted small">Last here: ${a.seenAt ? `${groupLabel(a.seenAt)}, ${whenLabel(a.seenAt)}` : 'not yet'}${a.agents ? ' · lets agents in' : ''}</div>
+            ${accountCodesWords(a) ? html`<div class="small ${typeof a.refusedAt === 'number' || a.lapsed === true ? 'err-text' : 'muted'}" data-codes="${a.key}">${accountCodesWords(a)}</div>` : ''}</div>
+          <button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>
+          ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div>`)}`);
+      const act = (attr, path, method, ask, said) => $$(`[data-${attr}]`, box).forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm(ask)) return;
+        try { const res = await api(`/admin/accounts/${encodeURIComponent(b.dataset[attr])}/${path}`, { method }); toast(said); renderAccounts(res.accounts); } catch (err) { toast(err.message, 'err'); }
+      }));
+      act('pairing', 'pairing', 'POST', 'Give this person a new pairing code? Their phone stops getting in until they pair it again.', 'New pairing code made');
+      act('agents', 'agents', 'DELETE', 'Take back this person\'s agent token? Their agents stop getting in.', 'Agent token taken back');
+    };
+    renderAccounts();
+    // What the form has, as it was last saved. The glossary only where the server has one to give.
+    const savedOf = (x) => ({ name: x.name, yourName: x.yourName || '', defaultModel: x.defaultModel, library: x.library, liveModel: x.liveModel || '',
+      ...(hasGlossary ? { glossary: x.glossary || '' } : {}) });
+    let saved = savedOf(s);
+    $('#sign-out', el)?.addEventListener('click', (e) => { e.preventDefault(); signOut(e.currentTarget.getAttribute('href')); });
     $('#form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       // Send only what changed: saving the library folder also rescans it (and makes a
       // --library folder given for this run the saved one).
-      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: $('#model', el).value, library: $('#library', el).value.trim(), liveModel: $('#live-model', el).value };
+      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: $('#model', el).value, library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value,
+        ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) };
       const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k]));
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }
+      if (changes.glossary === '') changes.glossary = null; // (none)
       try {
         const res = await api('/settings', { method: 'PUT', json: changes });
-        saved = { name: res.name, yourName: res.yourName || '', defaultModel: res.defaultModel, library: res.library, liveModel: res.liveModel || '' };
+        saved = savedOf(res);
         await loadInfo();
         $('#saved', el).textContent = 'Saved';
         toast('Settings saved');

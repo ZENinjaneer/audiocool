@@ -1,0 +1,69 @@
+suite: NetworkPolicies
+templates:
+  - templates/networkpolicy.yaml
+values: [values/base.yaml]
+release:
+  name: ac
+tests:
+  - it: makes none unless asked
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: lets only the proxy reach the server, and the server reach only DNS and what is named
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.egressTo: [{ipBlock: {cidr: 10.20.0.0/16}}]
+    documentIndex: 0
+    asserts:
+      - equal: {path: 'spec.podSelector.matchLabels["app.kubernetes.io/component"]', value: server}
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+      - equal:
+          path: "spec.ingress[0].from"
+          value:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: audiocool
+                  app.kubernetes.io/instance: ac
+                  app.kubernetes.io/component: oauth2-proxy
+      - lengthEqual: {path: spec.egress, count: 2}
+      - equal: {path: "spec.egress[0].ports[0].port", value: 53}
+      - equal: {path: "spec.egress[1].to", value: [{ipBlock: {cidr: 10.20.0.0/16}}]}
+
+  - it: without the proxy, lets in what ingressFrom names
+    set:
+      networkPolicy.enabled: true
+      oauth2Proxy.enabled: false
+      networkPolicy.ingressFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal:
+          path: "spec.ingress[0].from[0].namespaceSelector.matchLabels"
+          value: {kubernetes.io/metadata.name: ingress-nginx}
+        documentIndex: 0
+
+  - it: lets the ingress controller reach the proxy
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.ingressFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+    documentIndex: 1
+    asserts:
+      - equal: {path: 'spec.podSelector.matchLabels["app.kubernetes.io/component"]', value: oauth2-proxy}
+      - equal: {path: "spec.ingress[0].from[0].namespaceSelector.matchLabels", value: {kubernetes.io/metadata.name: ingress-nginx}}
+
+  - it: lets the models Job download
+    set:
+      networkPolicy.enabled: true
+    documentIndex: 2
+    asserts:
+      - equal: {path: 'spec.podSelector.matchLabels["app.kubernetes.io/component"]', value: models}
+      - equal: {path: spec.egress, value: [{}]}
+
+  - it: shuts the models Job in when a bundle is copied into it
+    set:
+      networkPolicy.enabled: true
+      models.fill.source: bundle
+    documentIndex: 2
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 1}
+      - equal: {path: "spec.egress[0].ports[0].port", value: 53}
+      - equal: {path: spec.ingress, value: []}

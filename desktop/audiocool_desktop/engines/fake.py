@@ -26,13 +26,17 @@ class FakeEngine(Engine):
         self.fail = fail
         self.steps = steps
         self.calls: list[str] = []
-        self.gate: threading.Event | None = None  # when set by a test, each run waits for it
+        self.gate: threading.Event | None = None  # when set by a test, each run waits for it (or a cancel)
 
     def transcribe_file(self, path: str | Path, progress: Progress = lambda f, phase=None: None, cancelled: IsCancelled = lambda: False) -> Result:
         self.calls.append(str(path))
         duration_ms = audio_io.probe_duration_ms(path)
         if self.gate is not None:
-            self.gate.wait(10)
+            # As a real engine stops between two pieces of audio, a cancel stops the wait.
+            until = time.monotonic() + 10
+            while not self.gate.wait(0.02) and time.monotonic() < until:
+                if cancelled():
+                    raise Cancelled()
         for i in range(self.steps):
             if cancelled():
                 raise Cancelled()

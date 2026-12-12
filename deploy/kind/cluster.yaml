@@ -1,0 +1,22 @@
+# One node, its API and its two published ports on 127.0.0.1 only. up.sh fills in the ports, and
+# puts the node's mounts where the marker below is: with --gpu gpu/mounts.yaml, and with
+# AUDIOCOOL_KIND_NODE_DATA its images and volumes on another disk (env.sh, cluster_config).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  apiServerAddress: 127.0.0.1
+  podSubnet: 10.244.0.0/16    # kind's own, named here: values.yaml trusts it as the proxy's
+nodes:
+  - role: control-plane
+    labels:
+      ingress-ready: "true"   # where ingress-nginx's kind manifest puts its controller
+    extraPortMappings:
+      - containerPort: 80     # ingress-nginx, on the node's port 80: AudioCool
+        hostPort: APP_PORT
+        listenAddress: 127.0.0.1
+        protocol: TCP
+      - containerPort: 30081  # Keycloak's NodePort
+        hostPort: KEYCLOAK_PORT
+        listenAddress: 127.0.0.1
+        protocol: TCP
+    # GPU_MOUNTS

@@ -1,0 +1,3 @@
+# Bytecode of the scripts and tests run here (deploy/tests imports the copy-in script and local.py)
+__pycache__/
+*.pyc

@@ -1,0 +1,264 @@
+suite: values the chart needs, and values that don't fit together
+templates:
+  - templates/validate.yaml
+tests:
+  - it: names everything a bare install lacks
+    asserts:
+      - failedTemplate:
+          errorPattern: "image.repository is required"
+      - failedTemplate:
+          errorPattern: "host is required"
+      - failedTemplate:
+          errorPattern: "oauth2Proxy.existingSecret is required"
+      - failedTemplate:
+          errorPattern: "auth.oidc.issuerUrl is required"
+      - failedTemplate:
+          errorPattern: "auth.oidc.usersGroup is required"
+
+  - it: renders nothing when the values are whole
+    values: [values/base.yaml]
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses the examples of the comments
+    values: [values/base.yaml]
+    set:
+      host: audiocool.example.com
+      auth.oidc.issuerUrl: https://sso.example.com/realms/example
+    asserts:
+      - failedTemplate:
+          errorPattern: "still the example: auth.oidc.issuerUrl, host"
+
+  - it: refuses an empty models volume
+    values: [values/base.yaml]
+    set:
+      models.parts: []
+      models.speech: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "models.speech is empty"
+
+  - it: refuses a models volume without a speech model, which nothing could transcribe with
+    values: [values/base.yaml]
+    set:
+      models.speech: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "models.speech is empty: the server would have no speech model"
+
+  - it: fills a volume without a speech model when told to, as the kind harness's first install does
+    values: [values/base.yaml]
+    set:
+      models.speech: []
+      models.allowNoSpeech: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: takes a volume without a speech model that isn't filled by the chart
+    values: [values/base.yaml]
+    set:
+      models.speech: []
+      models.fill.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses an Ingress and a route at once
+    values: [values/base.yaml]
+    set:
+      ingress.enabled: true
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gw}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "choose one"
+
+  - it: wants the gateway a route attaches to
+    values: [values/base.yaml]
+    set:
+      httpRoute.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "httpRoute.parentRefs is required"
+
+  - it: won't open a server without sign-in to an Ingress
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.enabled: false
+      auth.oidc.issuerUrl: ""
+      ingress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "without sign-in"
+
+  - it: wants the summary model on a GPU, with its part, in the cuda image
+    values: [values/base.yaml]
+    set:
+      summaries.enabled: true
+      gpu.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs \"summaries\" in models.parts"
+      - failedTemplate:
+          errorPattern: "a GPU needs the cuda flavour"
+
+  - it: wants keys fetched over https, unless told it is a test cluster
+    values: [values/base.yaml]
+    set:
+      auth.oidc.jwksUrl: http://keycloak.sso.svc:8080/realms/demo/protocol/openid-connect/certs
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.oidc.jwksUrl is http"
+
+  - it: takes http keys in a test cluster
+    values: [values/base.yaml]
+    set:
+      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/demo
+      auth.oidc.insecureHttp: true
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: wants groups as Keycloak's full paths
+    values: [values/base.yaml]
+    set:
+      auth.oidc.usersGroup: audiocool-users
+    asserts:
+      - failedTemplate:
+          errorPattern: "usersGroup"
+
+  - it: won't hand the proxy secrets or the ID token by extra arguments
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.extraArgs: [--pass-authorization-header=true, --cookie-secret=abc, --skip-auth-strip-headers=false]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--pass-authorization-header=... is not allowed"
+      - failedTemplate:
+          errorPattern: "--cookie-secret=... is not allowed"
+      - failedTemplate:
+          errorPattern: "--skip-auth-strip-headers=... is not allowed"
+
+  - it: wants a bundle's checksum with its address
+    values: [values/base.yaml]
+    set:
+      models.fill.source: bundle
+      models.fill.bundle.url: http://files.corp.test/audiocool-models.tar
+    asserts:
+      - failedTemplate:
+          errorPattern: "bundle.sha256 is required"
+
+  # R2, the owner's decision 3: a server nobody signs in to only by name, and then only within
+  # reach of kubectl port-forward.
+  - it: refuses a server without sign-in unless told to run one
+    values: [values/base.yaml]
+    set:
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "a server without sign-in: set auth.oidc"
+
+  - it: renders a server without sign-in when told to, behind a ClusterIP Service only
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: won't expose a server without sign-in by a NodePort or a LoadBalancer, even when told to run one
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      service.type: NodePort
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.type NodePort for a server without sign-in"
+
+  - it: won't route to a server without sign-in, even when told to run one
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gw}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "an Ingress or route to a server without sign-in"
+
+  - it: won't serve the web UI with no login to other machines, by argument or by variable
+    values: [values/base.yaml]
+    set:
+      app.extraArgs: [--remote-ui]
+      app.extraEnv: [{name: AUDIOCOOL_REMOTE_UI, value: "1"}, {name: AUDIOCOOL_OIDC_ISSUER, value: x}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "app.extraArgs: --remote-ui is not allowed"
+      - failedTemplate:
+          errorPattern: "app.extraEnv: AUDIOCOOL_REMOTE_UI is not allowed"
+      - failedTemplate:
+          errorPattern: "app.extraEnv: AUDIOCOOL_OIDC_ISSUER is not allowed"
+
+  # R12: with NetworkPolicies on, the server needs a way to the provider's keys.
+  - it: refuses NetworkPolicies that leave the server no way to the provider's keys
+    values: [values/base.yaml]
+    set:
+      networkPolicy.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "networkPolicy.egressTo is empty"
+
+  - it: takes NetworkPolicies that let the server reach the provider
+    values: [values/base.yaml]
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.egressTo: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sso}}}]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: takes NetworkPolicies that shut the server in when its keys are in a file
+    values: [values/base.yaml]
+    set:
+      networkPolicy.enabled: true
+      auth.oidc.jwksFile.configMap: provider-keys
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: wants the keys from one place
+    values: [values/base.yaml]
+    set:
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+      auth.oidc.jwksFile.configMap: provider-keys
+    asserts:
+      - failedTemplate:
+          errorPattern: "both set: the keys come from one or the other"
+
+  - it: wants the issuer over https too, wherever the keys come from
+    values: [values/base.yaml]
+    set:
+      auth.oidc.issuerUrl: http://sso.corp.test/realms/demo
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.oidc.issuerUrl is http"
+
+  - it: copies a library in only into a named person's space
+    values: [values/base.yaml]
+    set:
+      copyIn.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "copyIn.subject is required"
+
+  - it: copies a library in only with the username of the person named, to check the space against
+    values: [values/base.yaml]
+    set:
+      copyIn.enabled: true
+      copyIn.subject: 0f8fad5b-d9cb-469f-a165-70867728950e
+    asserts:
+      - failedTemplate:
+          errorPattern: "copyIn.username is required"

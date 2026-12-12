@@ -1,0 +1,16 @@
+apiVersion: v2
+name: audiocool
+description: >-
+  AudioCool Desktop's server for several people: one pod with its library, settings and a
+  models volume filled once by a Job, behind oauth2-proxy, with an optional Ingress or Gateway
+  API route, GPU and NetworkPolicy.
+type: application
+version: 0.1.0
+appVersion: "1.1.0"
+kubeVersion: ">=1.29.0-0"
+keywords:
+  - transcription
+  - meetings
+home: https://github.com/ZENinjaneer/audiocool
+sources:
+  - https://github.com/ZENinjaneer/audiocool/tree/main/desktop

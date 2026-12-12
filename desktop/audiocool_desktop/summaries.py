@@ -107,6 +107,11 @@ class TooSlow(RuntimeError):
     """The model writes too slowly to be of use: it isn't all on the GPU."""
 
 
+class NoRoom(RuntimeError):
+    """The model can't be started away from the GPU it is to keep off (``Summaries.start``'s
+    ``beside``) just now: no other GPU has room for it, or which GPU is which can't be told."""
+
+
 def gpu_free_mib() -> int | None:
     """The most memory free on one GPU this may use (the model goes on one), as nvidia-smi has
     it; None if it can't say."""
@@ -280,6 +285,11 @@ class Summaries:
         self._error: str | None = None
         self._stopper: threading.Thread | None = None
         self._closed = threading.Event()
+        #: Whether the server may keep what it worked out of one prompt for the next that begins
+        #: the same (llama-server's prompt cache, on unless a request says otherwise). On a server
+        #: people sign in to it doesn't (spaces.Spaces): a reply that came back faster because its
+        #: prompt began as the one before would tell whoever asked how somebody else's began.
+        self.keep_prompts = True
         self.last_seconds: float | None = None
         #: How many tokens a second the model wrote when it was last measured (as it starts, and with each reply).
         self.speed: float | None = None
@@ -457,9 +467,31 @@ class Summaries:
                 time.sleep(0.1)
         self._pid_file.unlink(missing_ok=True)
 
-    def _ensure_running(self, cancelled: Callable[[], bool] = _never) -> None:
-        """Starts the server if it isn't running, on the GPU chosen for it, and waits until it
-        answers. A cancel meanwhile stops it again and raises Cancelled."""
+    def _away_from(self, beside: tuple[str, int | None]) -> gpus.Gpu | None:
+        """The GPU to start on that isn't the one an engine in use is on (``beside``: its device
+        and GPU), with room for the model; None to start as usual (that engine is on the CPU).
+        Raises NoRoom where there is none, or the GPUs can't be told apart, or the model is
+        running already on that GPU (or on one that can't be told from it)."""
+        device, gpu = beside
+        if device != "cuda":
+            return None
+        running = self._proc is not None and self._proc.poll() is None
+        if running:
+            if gpu is None or self.gpu is None or self.gpu.cuda == gpu:
+                raise NoRoom(f"{MODEL_NAME} is running on the GPU it is to keep off")
+            return self.gpu
+        found = self._nvidia_smi()
+        if gpu is None or not found:
+            raise NoRoom(f"{MODEL_NAME} can't be kept off the GPU in use: which GPU is which can't be told")
+        chosen = gpus.best([g for g in found if g.cuda != gpu], NEEDS_MIB)
+        if chosen is None:
+            raise NoRoom(f"No other GPU has the {NEEDS_MIB / 1024:.1f} GB {MODEL_NAME} needs just now")
+        return chosen
+
+    def _ensure_running(self, cancelled: Callable[[], bool] = _never, gpu: gpus.Gpu | None = None) -> None:
+        """Starts the server if it isn't running, on the GPU chosen for it (``gpu``, where that
+        has been chosen already), and waits until it answers. A cancel meanwhile stops it again
+        and raises Cancelled."""
         if self._proc is not None and self._proc.poll() is None:
             return
         self._stop()
@@ -471,7 +503,7 @@ class Summaries:
         # The GPU with the most free memory that has room for the model. Where none has, it waits a
         # little for one to have it (the memory of a model that has just been stopped, say), and
         # then takes the GPU with the most, where it won't start if there's no room after all.
-        self.gpu = gpus.choose(self._nvidia_smi, NEEDS_MIB, cancelled=cancelled)
+        self.gpu = gpu or gpus.choose(self._nvidia_smi, NEEDS_MIB, cancelled=cancelled)
         if cancelled():
             raise Cancelled()
         self._port = free_port()
@@ -564,17 +596,19 @@ class Summaries:
                 if free is not None and free < NEEDS_MIB else " It doesn't seem to be running on the GPU.")
         raise TooSlow(f"{MODEL_NAME} is writing {speed:.1f} tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred.{room}")
 
-    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never) -> None:
+    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None) -> None:
         """Starts the model's server if it isn't running, which takes a while. With [fast], a
         model that then writes too slowly to be of use (it isn't all on the GPU) is stopped
         again, and TooSlow says so. Once [cancelled] says so the server is stopped and
-        Cancelled raised, without waiting for it to be up."""
+        Cancelled raised, without waiting for it to be up. [beside] is an engine in use that
+        the model is to keep off, as (device, GPU): a recording's live text, on a server people
+        sign in to. It then starts on another GPU with room, or NoRoom says it can't now."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running(cancelled)
+                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None)
                 if fast:
                     self._refuse_if_slow()
             finally:
@@ -604,10 +638,11 @@ class Summaries:
 
     # ---- Replies ----
 
-    def reply(self, prompt: str, max_tokens: int) -> str:
+    def reply(self, prompt: str, max_tokens: int, beside: tuple[str, int | None] | None = None) -> str:
         """What the model says to [prompt] (as the phone's model would be asked it), in at most
-        [max_tokens] tokens. Starts the server if it isn't running."""
-        return self._complete(prompt, max_tokens)[0]
+        [max_tokens] tokens. Starts the server if it isn't running: away from [beside] where
+        that is given, as ``start`` has it (NoRoom where it can't be now)."""
+        return self._complete(prompt, max_tokens, beside=beside)[0]
 
     def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3, cancelled: Callable[[], bool] = _never):
         """The model's reply to [prompt] as JSON of the shape [schema] (a JSON schema) describes.
@@ -624,14 +659,14 @@ class Summaries:
             raise CutShort(f"{MODEL_NAME}'s reply wasn't the JSON asked for") from None
 
     def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False,
-                  cancelled: Callable[[], bool] = _never) -> tuple[str, str | None]:
+                  cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None) -> tuple[str, str | None]:
         """The model's reply and why it ended ("stop", or "length" when it ran out of tokens)."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running(cancelled)
+                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None)
                 if fast:
                     self._refuse_if_slow()
                 started = time.monotonic()
@@ -640,6 +675,7 @@ class Summaries:
                     "max_tokens": max_tokens,
                     "temperature": temperature, "top_k": 40, "top_p": 0.95, "seed": 1,
                     "stream": False,
+                    **({} if self.keep_prompts else {"cache_prompt": False}),
                 }  # fmt: skip
                 if schema is not None:
                     asked["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}

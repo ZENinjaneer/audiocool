@@ -18,6 +18,9 @@ has no measurement on open data behind it, the page says so
 - [Words on slides](#words-on-slides)
 - [Microsoft Teams' layout on a meeting's screen](#microsoft-teams-layout-on-a-meetings-screen)
 - [Every sample from the Record page](#every-sample-from-the-record-page)
+- [The desktop's packages](#the-desktops-packages)
+- [Signing in, through a browser](#signing-in-through-a-browser)
+- [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -760,6 +763,544 @@ said so, and it never said less than the page. It found the page's live figure o
 0.1 s over what went missing (the reader holds a tenth of a second back before it hands any on),
 which errs on the safe side. Not person-checked.
 
+## The desktop's packages
+
+**Question.** (1) Whether raising PyAV from 19.0.0 to 19.0.2 changes anything the desktop does
+with sound. PyPI withdrew 19.0.0 and 19.0.1 ("Memory corruption (double free) when decoding
+audio with custom channel layouts"), and 18.1.0 for the same fault. (2) Whether the image's lock
+files can take each package from one index alone, PyTorch's or PyPI, and still install the very
+same files. (3) Whether an environment made the repository's way (`run.sh`) has everything the
+tests need with sign-in on.
+
+**Data.** The JFK clip (`desktop/tests/data/jfk.m4a`, public domain), for the one test with a real
+model. Tones, an AIFF in 7.1 and the other sound the tests make. PyPI's and PyTorch's package
+indexes, for what they serve and what they have withdrawn.
+
+**Method.** On one Linux machine (64 cores, two NVIDIA GPUs), in this checkout's own environment.
+(1) PyAV's changelog from 19.0.0 to 19.0.2 was read for anything the desktop's sound code relies
+on. The fast suite (`-m "not slow"`) ran on 19.0.0, and again on 19.0.2 with a new test; then the
+slow tests, and the browser checks `session_check.py`, `meeting_check.py` and `record_check.py`.
+The new test (`test_audio.py`, `test_decodes_audio_whose_channels_are_in_a_custom_order`) copies
+a layout in an order of its own (`FR+FL`), writes a 7.1 AIFF, and has the desktop probe it, decode
+it and store it as a meeting's recording, in a process of its own. It was run against 19.0.0 too,
+each half alone. (2) `docker/lock.sh` now resolves each flavour from a small project file whose
+sources tie `torch` (and, for CUDA, the `triton` it is built with) to PyTorch's index, marked
+explicit, with PyPI the only other index. The old script was first run with the old lock's
+versions as constraints, and wrote the old lock files byte for byte. The new one was then run with
+the same constraints. Each package's version and hashes were compared between the two. Each lock
+was installed into an empty environment by the Dockerfile's own `pip` command (`--require-hashes
+--no-deps --only-binary :all:`), followed by `pip check` and an import of the server. Every release
+in the locks was looked up in PyPI's JSON API, and PyTorch's own files in its index, for a
+withdrawal. (3) A copy of `desktop/` without its environment: `./run.sh test -m "not slow"`, with
+nothing put on `PYTHONPATH`.
+
+**Result.** (1) Nothing in the changelog touches what the desktop uses. 19.0.1 mends reference
+cycles in side data, motion vectors, index entries and filter pads. 19.0.2 mends the
+custom-layout double free, hands an audio encoder's thread count to its resampler, and passes an
+output container's options on when it opens; the desktop passes none. Fast suite: 880 passed on
+19.0.0 and 881 on 19.0.2 (the new test the one more). Slow: 2 passed on 19.0.2, the default model's
+transcript of the clip as before ("And so, my fellow Americans, ask not what your country can do
+for you."). Browser checks on 19.0.2: `session_check.py` 324 checks ok, `meeting_check.py` 96 and
+`record_check.py` 75, none failing. An earlier agent's run of the code before the change on
+19.0.0 had the same counts. The new test passes
+on 19.0.2. On 19.0.0 its child process aborted ("double
+free or corruption", signal 6), on the copied layout alone and on the 7.1 file alone. (2) Of
+the old lock's packages, PyTorch's index had served eleven besides torch: filelock, fsspec,
+jinja2, markupsafe, mpmath, networkx, numpy, pillow, setuptools, sympy, typing-extensions, and
+for CUDA the fourteen NVIDIA libraries and triton. Each now comes from the one index tied to it.
+Every version is the same. Every package has the same hashes, but for three to which PyPI adds
+files: jinja2 and setuptools (their source archives), and markupsafe (other platforms' wheels).
+The old lock's one markupsafe file is PyPI's only wheel for the image's platform. PyTorch's triton
+3.4.0 has no file in common with PyPI's, which is why triton stays on PyTorch's index. Both locks
+installed with the Dockerfile's command, with nothing broken and the server importing; the CUDA
+one saw a GPU. No release in the new locks is withdrawn; the old lock's PyAV 19.0.0 was the only
+one. (3) The new environment had PyAV 19.0.2, PyJWT 2.15.1 and cryptography 51.0.1: 886 passed,
+2 skipped (two tests that need the repository's history or the phone's source, absent from a copy).
+
+**Caveats.** The image itself was not built: the machine has no container runtime yet. So the
+locks were installed by the image's own command into a plain environment, not in the image.
+The CUDA lock was imported, not run. The browser checks and the slow tests ran once. The CPU
+image was built later on another machine, and the CUDA lock installed there in the image's own
+base image ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)).
+
+**Marks.** Agent-run, 11 December 2026. The new tests are automated: the one above, and
+`test_locks.py`, which checks that every package of the locks is hashed and from its own index,
+that they pin what `requirements.txt` and `run.sh` name, and that no withdrawn PyAV is pinned or
+installed. Not agent-checked, not person-checked.
+
+## Signing in, through a browser
+
+**Question.** Whether one person's way through a deployment people sign in to holds up in a real
+browser that people take turns at: sent to the provider, a password typed, a meeting recorded and
+transcribed, a sign-out that ends it, and the next person on the same browser seeing nothing of
+the first one's.
+
+**Data.** The JFK clip again and again from Chrome's fake microphone. A photo the check draws,
+sent as the first person's phone would send it. Three invented people of the kind harness's test
+realm (`deploy/kind/realm.json`): two in the users group, one in neither.
+
+**Method.** `desktop/tools/cluster_check.py --stand-in`, in headless Chrome 159, muted, with one
+profile throughout. No cluster could be started on the machine, so it ran against the stand-in
+the tool starts itself: this checkout's server with sign-in on and the tests' stand-in engines,
+behind a small proxy that plays oauth2-proxy with the chart's switches, and a provider shaped
+like Keycloak, whose keys the server fetches over HTTP (the tool's header says what each does).
+It ran twice on the code before the stage-1 fixes. The first time Sign out was the proxy's own,
+as the chart had it then. The second time the proxy also ended the provider's session, as
+oauth2-proxy's `--backend-logout-url` does. Then it ran twice on the code with the fixes (the
+page's, the server's and the chart's together). There the stand-in follows the chart as it is
+now: the proxy ends the provider's session too, and the server is given the chart's sign-out
+address (`AUDIOCOOL_SIGNOUT_URL`, `<public address>/oauth2/sign_out?rd=%2F`) and public address.
+The second of those runs had the proxy end only its own session again
+(`--stand-in-proxy-sign-out-only`, the chart's `oauth2Proxy.endProviderSession: false`), to see
+that the check still catches that. Each run has the same steps the tool takes against a cluster.
+`desktop/tests/test_cluster_check.py` checks the stand-in's own rules without a browser.
+
+**Result.** Before the fixes: with the proxy's own sign-out, 29 checks passed and 2 failed; with
+the provider's session ended too, 30 passed and 1 failed. With the fixes, as the chart has it, 31
+passed and none failed. With the fixes but the proxy's own sign-out only, 29 passed and 2
+failed. Every run passed these: the public address sends a
+browser to the provider; the page's API answers 401; the first person signs in with a password
+and records 26 s. The recording is 26.1 to 26.3 s long, and the stand-in engine's transcript
+comes. Their phone sends a meeting with a photo using their own pairing code, and their page
+shows the photo. The second person, signed in on the same browser, finds none of the first one's
+meetings, job ids, words or pictures: not in the lists, jobs, people, settings or search; by id
+every one is 404; their pages show none of it; and the browser's cache gives back neither the
+photo nor the recording. The person outside the users group is refused after a correct password.
+Before the fixes, the failures were the same in both runs. (a) Going Back after a sign-out
+brought back the first person's Settings page from the browser's back/forward cache, with their
+name on it. (b) With the proxy's own sign-out only, the provider's session outlived Sign out:
+the next visit was signed in again as the first person, without a password. Ending the
+provider's session as well mended (b), not (a). With the fixes and the chart's sign-out, Sign
+out ended at the provider's sign-in page, Back showed that page and nothing of the first
+person's, and the provider asked for the password again. With the fixes but the proxy's own
+sign-out only, (b) came back, and with it a failure of the Back step: the browser had been
+signed in again as the first person, so the page Back showed was theirs, and rightly so for
+whoever is signed in. That run is why the chart ends the provider's session by default.
+
+**Caveats.** The stand-in imitates oauth2-proxy and Keycloak; it doesn't run them. So this shows
+how the page, the server's sign-in and its spaces behave through a browser's redirects and
+cookies, and nothing about the real proxy, provider, ingress, chart, image or network. The
+transcript is the stand-in engine's. Each run was made once. The same tool has since run
+against a real cluster, with the real proxy, provider and ingress and a real model
+([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)).
+
+**Marks.** Agent-run, 11 December 2026, the runs with the fixes by the agent that merged them.
+`test_cluster_check.py` is automated (six tests). The browser check is not part of the suite.
+Not agent-checked, not person-checked.
+
+## The chart, on a kind cluster
+
+**Question.** Whether the deployment the chart and the container make holds up with the real
+programs around it: the image builds from its lock files; oauth2-proxy, Keycloak and
+ingress-nginx sign people in and out as the chart sets them up; people are kept apart through
+the whole stack; the server loads its models from their volume with no network; one person's
+single-user library moves into their space; and none of the test realm's secrets is on a
+program's command line, where any account on the machine could read it.
+
+**Data.** The three invented people of the kind harness's test realm (`deploy/kind/realm.json`):
+ada, in the users and admins groups; grace, in the users group; mallory, in neither. Their
+passwords and the realm's secrets were made by `up.sh`, and made anew for stage 1d's cluster. The JFK clip
+(public domain), from Chrome's fake microphone and as a phone's recording. Meetings, a photo and
+a single-user library made up by the checks. Parakeet TDT 0.6B v3 at revision `541d1f99…`, from
+Hugging Face, carried in as a bundle.
+
+**What ran.** Candidates of the first multi-user stage, before the one committed: each is the
+code at commit `3755514` with the stage's changes on top. Four were run, in turn:
+
+- the stage's parts stacked before they were merged;
+- *stage 1c*, the parts merged;
+- *stage 1d*, stage 1c with the fixes of the code's review;
+- *stage 1e*, stage 1d with the fixes of what its run found and of a second review, and the rule
+  for a server with no GPU (below, with the two faults its first run found).
+
+The first run found two faults (below), whose fixes were put on top of stage 1c and stage 1d
+for their runs. Stage 1d with those two fixes is the base of the candidates after it.
+
+**Method.** One Linux machine (56 cores, shared with other work and busy), in the account's own
+rootless docker, with what `deploy/kind/env.sh` and the chart pin: kind v0.33.0 and its node
+image for Kubernetes 1.35, ingress-nginx 1.15.1, Keycloak 26.8.2, oauth2-proxy v7.15.6. Plain
+HTTP throughout, the ports on 127.0.0.1 only. **CPU only**: that docker gave containers no GPU,
+and setting up its GPUs (`host-setup.sh` changes the docker's default runtime) was not done on a
+machine whose GPUs and docker other work was using. For each candidate, a fresh cluster, and in
+order:
+
+1. the CPU image built from the candidate (`docker build ... --build-arg FLAVOUR=cpu`); for
+   stage 1c and stage 1d, the files of `audiocool_desktop` in it compared with the candidate's
+   by SHA-256;
+2. `helm unittest` and `pytest deploy/tests`;
+3. `deploy/kind/up.sh`, then `deploy/kind/check.sh` (`check.py`'s checks of people kept apart
+   through the whole stack, and the pods, the volume, the network closed, the models loading
+   offline);
+4. `deploy/kind/carry-bundle.sh` with the Parakeet bundle, then `check.sh` again, which then has
+   Parakeet transcribe the clip in the pod;
+5. `desktop/tools/cluster_check.py` against the cluster, in headless Chrome 159, muted, with one
+   profile throughout ([Signing in, through a browser](#signing-in-through-a-browser) has its
+   steps);
+6. `deploy/kind/check-copy-in.sh`, which moves a made-up library into ada's space with
+   `copy-in.sh` and checks what ada and grace then have.
+
+Besides those, short probes against the real proxy, by scripts that are not in the repository:
+of three findings of the code's review that had been reasoned from oauth2-proxy's source but not
+run (what happens when somebody leaves the users group, what a caller's own `X-Forwarded-Uri`
+does, and where a crafted sign-out link sends a browser), and of what somebody the server
+refuses gets and what a library sent to the wrong person does. Stage 1c's `up.sh` (again, on its
+cluster) and stage 1d's `up.sh`, `check.sh`, `carry-bundle.sh` and `check-copy-in.sh` ran under
+`strace -f -e trace=execve`, which writes down every program they start with its arguments; only
+the count of command lines holding one of the six secrets was kept, and the trace deleted. The
+CUDA lock was installed alone, without building the image or using a GPU: by the Dockerfile's
+own `pip` command, in its own base image (by digest), into a folder deleted afterwards.
+
+**Results.** The harness's scripts, run by run:
+
+| Step | The parts stacked | Stage 1c, with the two fixes | Stage 1d, with the two fixes |
+|---|---|---|---|
+| CPU image | built, 1.86 GB | built, 1.86 GB | built, 1.86 GB: PyAV 19.0.2, PyJWT 2.15.1, cryptography 51.0.1, torch 2.8.0+cpu, user 10001 |
+| `helm unittest` | 94 passed | 109 passed | 120 passed |
+| `pytest deploy/tests` | not recorded | 68 passed | 73 passed |
+| `up.sh` | up in 178 s | up in 164 s | up in 173 s |
+| `check.sh` | 69 ok, 1 failed | 70 ok, 0 failed | 70 ok, 0 failed |
+| `carry-bundle.sh` | carried in | carried in, 49 s | carried in, 52 s |
+| `check.sh` again | 70 ok, 1 failed | 71 ok, 0 failed | 71 ok, 0 failed |
+| `cluster_check.py` | 31 ok, 0 failed | 31 ok, 0 failed | 31 ok, 0 failed |
+| `check-copy-in.sh` | stuck, then 5 ok | 5 ok, 0 failed, in 24 s | 5 ok, 0 failed, in 22 s |
+
+The two faults the first run found, both of the harness and the chart's script, not of the
+server: (1) `check.sh` failed one check on a healthy cluster, as an earlier check has grace's
+phone send a meeting under the id of ada's on purpose, and the later one took grace's own meeting
+of that id for ada's; it now tells them apart by their words. (2) The copy-in Job waited for the
+word to copy with an empty file not counting, while the README, `copy-in.sh` and the Job's own
+log say to give it with `touch`, which makes an empty file: so the Job waited, with the server
+stopped, until a word with something in it was given by hand, and then copied. It now takes an
+empty file, and a test gives the word with `touch`. With the fixes, `check-copy-in.sh` went
+through in 22 to 24 s.
+
+What `cluster_check.py` showed, the same on all three: nobody signed in is sent to Keycloak, and
+the page's API answers 401. Ada signs in with her password and lands on AudioCool as herself.
+She records 26 s from the fake microphone, and the transcript comes from Parakeet on the pod's
+CPU, with "country" in it. Her phone, with her own pairing code, sends a meeting with a photo,
+and her page shows it. Sign out ends at Keycloak's sign-in form, as the proxy ends Keycloak's
+session too; Back shows nothing of hers, and a wrong password gets nowhere. Grace, on the same
+browser, gets nothing of ada's from the API's lists, search, ada's ids, the pages or the
+browser's cache. Mallory gets her password right and is refused.
+
+**Somebody who leaves the users group.** Grace signs in and takes her pairing code and an agent
+token; she is taken out of the users group at Keycloak and signs in again in a fresh browser.
+
+| | The parts stacked: the proxy filtering by group | Stage 1d: the proxy lets in whoever signs in, the server filters |
+|---|---|---|
+| Her new sign-in | 403 from the proxy at its callback: it never reaches the server | through the proxy; 403 from the server ("your account isn't allowed to use this AudioCool") |
+| Her pairing code and agent token, at once | 200 and 200 | 401 and 401 |
+| The server's log | nothing | her code and token stop, as her browser sign-in was refused |
+| The browser session she had before | 200 until the proxy renews it (240 s), then 403 and its cookie taken away | 200 until the proxy renews it (240 s), then 403 from the server |
+| Her code and token about 330 s after she left | still 200 and 200 | still 401 and 401 |
+
+Put back in the group, she signs in again and her code answers 200 again (stage 1d). So the
+chart no longer gives the proxy the group to check, as the server can stop the codes only of a
+refusal it sees.
+
+**A caller's own `X-Forwarded-Uri`**, nobody signed in. On the parts stacked, with
+`--reverse-proxy` on, the header took a request for `/ui/api/sessions`, `/` or
+`/ui/api/admin/accounts` past the proxy's sign-in when it named a path the proxy lets through
+(`/api/x`, `/mcp`), and the server answered: 401 every time, as its own check held. The proxy
+warned at start that it believed every caller's `X-Forwarded-*` headers. On stage 1d, with
+`--reverse-proxy` off, the proxy answered those requests itself, as it does without the header
+(401, or the way to sign in), and gave no warning; sign-in, sign-out and the phone's routes
+worked as before.
+
+**A crafted sign-out link** (stage 1c and stage 1d): with grace signed in,
+`/oauth2/sign_out?rd=/%7Bid_token%7D` signs her out and sends her browser to `/` followed by her
+ID token, as the chart README says. Given to the server every way it takes a token (as a bearer
+on `/api/v1/sessions` and on `/mcp`, and as `X-Forwarded-Access-Token` on `/ui/api/info`), that
+ID token gets 401 each time; her access token, as a control, 200. The token was never printed and
+the redirect not followed.
+
+**The proxy's arguments** (stage 1d): the proxy starts with every argument the chart gives it,
+and `--scope=openid profile email` is one argument in the running pod.
+
+**Secrets on command lines.** Stage 1c's `up.sh` started 104 programs, of which three had
+secrets among their arguments, all six of the realm's secrets between them. Stage 1d's `up.sh`,
+`check.sh` twice, `carry-bundle.sh` and `check-copy-in.sh` started 559 programs, and none had
+one. With the stage 1d cluster running, none of the six was on the command line of any of the
+machine's processes (some 3,300); a made-up value put on a command line as a control was found
+the same way.
+
+**A library sent to the wrong person** (stage 1d): `copy-in.sh` with ada's subject and grace's
+username. The Job said whose the space was, refused, and ended having copied nothing; the server
+was never stopped.
+
+**Found by the stage 1d run**, and still in that candidate:
+
+- The refused copy-in left its Job in the release, and the packed library in the harness's
+  state folder. The next try, with the right username, was refused by Helm ("field is
+  immutable"), as the corrected Job had the failed one's name. Taking the Job out by hand
+  (`helm upgrade ... --reuse-values --set copyIn.enabled=false`) let `check-copy-in.sh` pass
+  again, 5 ok.
+- Mallory, refused by the server after a correct password, gets a line of plain text with no way
+  to sign out, while her proxy session lasts (up to `oauth2Proxy.cookieExpire`, 12 hours): on a
+  browser people take turns at, everybody after her gets the same line until somebody clears
+  its cookies or knows the sign-out address. `cluster_check.py` has nobody sign in after her.
+- When grace was in no group at all, Keycloak left the groups out of her token, and the server's
+  log gave her refusal as a provider set up wrongly.
+- The admin's list of accounts didn't show that grace's code and token had stopped, or why.
+
+**The CUDA lock**, installed alone (stage 1c): 91 packages, as many as the lock pins, none
+refused for a hash not in the lock; `pip check` found nothing broken; torch 2.8.0+cu128, PyAV
+19.0.2, PyJWT 2.15.1, cryptography 51.0.1; `python -m audiocool_desktop --help` ran. 7.3 GB, in
+148 s.
+
+**Stage 1e, on the CPU cluster** (12 December 2026). Stage 1e is stage 1d with the fixes of the
+findings above, the rule for a server with no GPU (only the recorder's own jobs wait), the fixes
+of a second review of the code, and the Record page's capture as it was then. Its run went as
+stage 1d's did, on a fresh cluster (`down.sh`, then `up.sh` with new passwords), with three more
+probes: what somebody in neither group meets after signing in, as `cluster_check.py` now has
+somebody sign in after her; a copy-in refused and then put right; and two people at once with a
+real speech model. Every step that the wrapper runs under `strace` was traced, as for stage 1d.
+
+The first run found two faults of the candidate (and a comment in `deploy/kind/values.yaml`
+that named an option `up.sh` doesn't have), and it was run again, whole and on a fresh cluster,
+with their fixes:
+
+- `check.sh`, started the moment `up.sh` ended, got 503 from ingress-nginx for every request from
+  outside (10 failed, and the checks of people kept apart could not start). The proxy's pod had
+  been ready for four seconds, and until it was the ingress's log had said the proxy's Service
+  had no endpoint; its first answer that was not 503 was to the next request from outside, two
+  minutes later. `up.sh`
+  now waits until the ingress hands `/healthz` on (`wait_entrance` in `deploy/kind/env.sh`, up to
+  180 s) before it says the cluster is up.
+- In the probe of somebody leaving the users group, grace signed in, was taken out of the group
+  and was refused within one second, as the probe does it. The browser she had first signed in
+  with then made her pairing code and agent token work again at once (200 and 200, where stage 1d
+  had 401 and 401), until the proxy renewed its token four minutes later and she was refused
+  again. Its token named the users group and had been issued in the same second as the refused
+  one, and a token's time of issue is in whole seconds: the server took it for one issued after
+  the refusal. A token of the same second as the refused one no longer ends a refusal.
+
+The image's `audiocool_desktop` files were compared with the candidate's by SHA-256 (51 files,
+the same). Run again with the two fixes:
+
+| Step | Stage 1e, with the two fixes |
+|---|---|
+| CPU image | built, 1.86 GB |
+| `helm unittest` | 144 passed |
+| `pytest deploy/tests` | 115 passed |
+| `up.sh` | up in 171 s |
+| `check.sh` | 70 ok, 0 failed |
+| `carry-bundle.sh` | carried in, 54 s |
+| `check.sh` again | 71 ok, 0 failed; Parakeet transcribed the clip in the pod with no network |
+| `cluster_check.py` | 34 ok, 0 failed |
+| `check-copy-in.sh` | 6 ok, 0 failed, in 24 s |
+| `two_people_check.py` | 67 ok, 0 failed |
+
+What `cluster_check.py` showed, besides what it showed of stage 1d: Parakeet's transcript on
+the pod's CPU had "country" in it. Mallory, refused after her correct password, is shown a page
+that says so with a Sign out on it, which goes where the page's own Sign out goes; with it her
+sessions end, and the next visit asks for a password. Ada then signs in on the same browser, and
+is ada: the refused sign-in before keeps nobody out (the stage 1d finding is mended). The probe
+of the same, which asks as a script does and not as a browser, still gets the one line of plain
+text, as every request that isn't a browser's page does; through her proxy session every page,
+script and API route answers 403, and the proxy's sign-out ends her session.
+
+**Somebody who leaves the users group** (stage 1e with the fixes): her new sign-in is refused by
+the server, her code and token answer 401 at once and throughout, still 401 about 330 s later,
+and the browser session she had before gets 200 until the proxy renews it (240 s), then 403. The
+server's log now gives her refusal as somebody in no group at all
+("the token has no 'groups' claim, and other tokens for 'audiocool' have had it: they are in no
+group at all (Keycloak then leaves the claim out)"), not as a provider set up wrongly, and says
+her code and token stop. The admin's list of accounts gives when she last signed in through the
+browser, when her sign-in was refused, and when her code and token would lapse by days. Put back
+in the group, she signs in again and her code answers 200.
+
+**A library sent to the wrong person** (stage 1e): `copy-in.sh` with ada's subject and grace's
+username. The Job said whose the space was and refused, nothing of the library reached ada's
+space, and the server was never stopped. `copy-in.sh` then took its Job out of the release again
+and deleted the packed library: no copy-in Job, ConfigMap or NetworkPolicy was left in the
+namespace, the release was deployed with `copyIn.enabled` false, and nothing was left in the state
+folder. The next try, with the right username (`check-copy-in.sh`), went through with nothing done
+by hand: 2 of 2 meetings in ada's space, none in grace's, and the Job and the packed library gone
+again (the stage 1d finding is mended).
+
+**The proxy** (stage 1e): the probes of a caller's own `X-Forwarded-Uri` and of a crafted
+sign-out link gave what they gave on stage 1d: 401 for every request that named a path the proxy
+lets through, and an ID token that gets 401 every way the server takes a token, against 200 for
+the access token.
+
+**Secrets on command lines** (stage 1e): `up.sh`, `check.sh` twice, `carry-bundle.sh` and
+`check-copy-in.sh` were traced, in both runs; in none did a program start with one of the six
+secrets among its arguments.
+
+**Two people at once, on the processor.** The owner's rule for a server with no GPU is that while
+one person records, only that person's own jobs wait, and everybody else's go on, even if the live
+text lags. `desktop/tools/two_people_check.py` ran against the CPU cluster with Parakeet carried in
+(`models.speech` its one model; the server with `app.threads` 2 and no CPU limit), in two headless
+Chromes 159, muted, one profile each, signed in at once through the real proxy and provider. Ada's
+fake microphone played the JFK clip (`desktop/tests/data/jfk.m4a`, 11 s, public domain) again and
+again; each upload was that clip as a WAV with a different length of silence after it. The tool's
+header gives its steps. It started with the server's pod just restarted (the copy-in before it),
+so grace's first job loaded the model. Results, of one run on one busy machine (56 cores, load
+about 27), by the tool's own watch of the pages (to a poll's half second) and, in brackets, the
+server's log:
+
+- Grace's first job, with nobody recording: 8.2 s (8.3 s, of which 4.5 s loading Parakeet).
+- While ada recorded, grace uploaded the clip twice. Both her jobs ran and were done while ada
+  still recorded: 2.7 s and 3.9 s (4.2 s and 4.1 s; each loaded Parakeet for a job of its own,
+  beside the live text's, with one of the processor's two threads), 6.5 s from her upload to the
+  last one over. While one waited, her Jobs page said how many were ahead of it.
+- Ada's own upload, made while she recorded, waited until she stopped, and her pages said it
+  waited. She stopped, her recording became one meeting 26.4 s long (26.2 s by the tool's clock),
+  and her recording's job and her upload's ran then: 5.1 s and 3.1 s (5.4 s and 2.8 s).
+- Ada's live text, with grace's jobs beside it: each line was on her page a median of 2.9 s after
+  the end of what it says, 5.2 s at most (8 lines); the server said its text ran a median of
+  2.3 s behind, 4.0 s at most (51 readings). With nobody else's jobs beside it, on another
+  machine, it was 1.0 s and 1.8 s ([Live text](#live-text)): not measured here alone.
+- The clip's words: ada's live text read "My fellow Americans. Ask not! What your country can do
+  for you. Ask what you can ...". All five transcripts, ada's two and grace's three, were
+  Parakeet's on the pod's CPU and had "country" in them. The four of the uploads began "And so, my
+  fellow Americans, ask not what your country can do"; ada's recording, from Chrome's fake
+  microphone, began "My fellow Americans, ask not what your country can do for you", as
+  `cluster_check.py`'s recordings have on every cluster run.
+- Grace was told nothing of ada's recording: her API answers, her Record page and the live state
+  a recording of hers starts in were as with nobody recording, her jobs said nothing of where they
+  ran, and ada's stream and meetings were 404 to her by id. Afterwards each found only their own
+  meetings, jobs and voices, in their API answers, search and pages, and by id.
+- Memory: the server's container (limit 6 GiB) reached a peak of 2.47 GiB (`memory.peak` of its
+  cgroup, read after the run; the pod had started 4 minutes before it, and had not restarted),
+  with the live text's Parakeet and a job's own Parakeet loaded at once. The figure counts the
+  page cache of the files the container read, model files included; in the run of the last
+  candidate, below, it was 0.95 GiB.
+
+**Caveats (stage 1e).** As for the runs before, and: the candidate is not the code committed (its
+last changes were to tests and the docs). The two-people run was made once; its times are of one
+busy machine, where a job loading a model of its own and the live text shared two threads, and the
+first job's time includes loading the model. What the phone does against a signed-in server has not
+run (out of scope this round, and no phone was paired with the cluster); nor have TLS, a Gateway
+API route, a cluster that really has no internet, two people recording at the same time, and more
+than two people at once.
+
+**Marks (stage 1e).** Agent-run, 12 December 2026, by an agent that ran the harness's own scripts
+through the same wrapper as for stage 1d, the probes (neither in the repository), and
+`two_people_check.py`, holding the cluster to itself while they ran; the same agent read the
+ingress's and the server's logs to find the two faults' causes, and made the fixes, each with a
+test that fails without it. `helm unittest`, `pytest deploy/tests` and the desktop's tests are
+automated. Not agent-checked: no second agent has gone over this run. Not person-checked.
+
+**On the GPUs, stage 1e** (12 December 2026). The `cuda` image of stage 1e built on the GPU
+agent's cache in 1 s: only the server's own layers ran, as its locks were unchanged (7.83 GB).
+`up.sh --gpu` with it, on the GPU cluster made earlier, failed in Helm: the models Job was named
+by its models and its fill settings alone, but its pod holds the image, and a Job's pod can't be
+changed ("field is immutable"). As the chart keeps a finished models Job for a day, every upgrade
+to a new image within a day of the last fill failed this way, after the server had already been
+rolled to the new image. The Job is now named by a hash of its pod as well, as the copy-in Job is;
+`up.sh --gpu` then upgraded the release in 45 s, and the new Job checked the full models volume
+(8.51 GB) in 29 s. `check-gpu.sh`, `check.sh`, `cluster_check.py` and `two_people_check.py`
+with real speech on a GPU did not run: in the three hours that followed, every GPU of the
+machine was in other people's use or held by another server, and none was taken from them. Two
+people at once with real speech models on a GPU is still not measured.
+Marks: agent-run (the build and the upgrade); the Job's naming is automated
+(`deploy/tests/test_models_job.py`, `tests/models_test.yaml`). Not agent-checked, not
+person-checked.
+
+**The last candidate, again** (12 December 2026). With the fixes of the second review, the CPU
+cluster's release was upgraded to an image of the last candidate and run through the same wrapper
+again, every harness script traced: the image built (the server's own layers), `helm unittest`
+147 passed, `up.sh` upgraded the release in 54 s, `check.sh` 71 ok, `cluster_check.py` 34 ok,
+`check-copy-in.sh` 6 ok, and the refused copy-in went as before (refused, nothing left behind, the
+next try through). No program started with one of the six secrets among its arguments. Both
+images' `audiocool_desktop` files (51) were the candidate's, by SHA-256. `two_people_check.py`
+now also checks that a job already running when somebody starts to record goes on, that no job
+goes back to the queue or shows its progress go back, that the number ahead in a person's API
+answers is right, that a job beside a recording shows only the phases it shows with nobody
+recording, and that the live text keeps up with the whole recording: 79 ok, 0 failed. Grace's
+first job, with nobody recording, took 7.3 s (loading Parakeet included). While ada recorded,
+grace's two uploads took 3.9 s and 2.7 s, and a longer one of hers, already running when ada
+began, 16.2 s; all three were done while ada still recorded. Ada's two jobs took 5.1 s and 2.5 s
+once she stopped. Each line of her live text was on her page a median of 2.7 s after the end of
+what it says, 3.7 s at most (4 lines); the server said a median of 1.6 s, 3.9 s at most (28
+readings). The server's container reached 0.95 GiB (`memory.peak`; the pod had started a minute
+before the run). On the GPU cluster only what runs without the server: the `cuda` image built
+(1 s), and `up.sh --gpu` read the GPU the cluster was made with from its node and refused another
+choice before it changed anything; the release was left as it was, with no server pod. Its
+pod was not started, as the cluster's GPU had another server of ours on it, one other people use.
+Marks: agent-run; not agent-checked, not person-checked.
+
+**Caveats.** The candidates are not the code committed: what this records is the stage as it
+was before its last changes. On the CPU cluster only; what ran on a GPU is in [The server on a
+GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster): two people's jobs on the GPUs, the summary
+model's mounts and the summary model on a second GPU have not run on a cluster. `host-setup.sh --check` found everything it checks present
+but the free space, less than the 100 GB it asks for (the CPU runs used about 10 GB);
+`host-setup.sh` itself was not run, as the account's rootless docker was there already. One
+node, plain HTTP, no TLS, no Gateway API route; the NetworkPolicies stand in for a cluster with
+no internet. Phones are stood in for by the checks' requests, and no real phone paired with the
+cluster. Each run was made once; the times are of one busy machine.
+
+**Marks.** Agent-run, 11 December 2026, by an agent that ran the harness's own scripts through a
+wrapper of its own, and the probes, neither in the repository. `helm unittest` and
+`pytest deploy/tests` are automated. Agent-checked only in part: the probes of the proxy
+confirmed, by running it, what agents reviewing the code had read in oauth2-proxy's source, and
+the count of secrets had a control. Not person-checked.
+
+## The server on a GPU, in a cluster
+
+**Question.** Whether the chart's GPU half works in a real cluster: the cuda image builds, a kind
+node gets a GPU from a rootless docker, NVIDIA's device plugin offers it, the server's pod is given
+it under the restricted pod security standard, and the speech models run on it there; and, on a
+machine whose other GPUs are in other people's use, whether the node and its pods can be kept to
+the one GPU they were given.
+
+**Data.** The JFK clip (`desktop/tests/data/jfk.m4a`), in the pod and from Chrome's fake
+microphone. The kind harness's three invented people (`deploy/kind/realm.json`).
+
+**What ran.** Stage 1d ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) with the
+GPUs' part of the harness that stage 1e has (`AUDIOCOOL_KIND_GPUS`, `AUDIOCOOL_KIND_NODE_DATA`, the
+node's CDI spec made in the node), on 12 December 2026; stage 1e itself on the GPUs is at the end
+of that section.
+
+**Method.** On a shared machine with eight RTX A5000s (24 GB each, driver 595.112.07, NVIDIA
+Container Toolkit 1.20.2), of which one was free: this account's rootless docker (29.9.3) given
+the GPUs as `deploy/kind/host-setup.sh` does it (a CDI spec, the NVIDIA runtime as docker's
+default with settings of the account's own, CDI on), and host-setup's three `docker run` tries.
+The cuda image built from `desktop/Dockerfile` (`FLAVOUR=cuda`). A second kind cluster beside the
+CPU one, with its own name, state, network and ports, made by `deploy/kind/up.sh --gpu` with
+`AUDIOCOOL_KIND_GPUS` naming the free GPU and `AUDIOCOOL_KIND_NODE_DATA` putting the node's images
+and the models volume on a second disk; real Keycloak 26.8.2, oauth2-proxy v7.15.6, ingress-nginx
+and NVIDIA's device plugin v0.20.2. Then `deploy/kind/check-gpu.sh`, `deploy/kind/check.sh`,
+`deploy/kind/carry-bundle.sh` with a bundle of Parakeet and `check.sh` again, and
+`desktop/tools/cluster_check.py` against the cluster (headless Chrome, muted). `up.sh --gpu` and
+`check-gpu.sh` were then run once more on the same cluster.
+
+**Result.**
+- Docker: hello-world ran; a container asking as kind's node does (privileged, by a mount) and one
+  asking by CDI (`--device nvidia.com/gpu=all`) each listed the eight GPUs; one that didn't ask got
+  none. One asking by CDI for a single GPU had only that GPU.
+- The cuda image built in 213 s, 7.83 GB (torch 2.8.0+cu128). In a container given one GPU,
+  PyTorch saw it.
+- The first `up.sh --gpu` failed: the device plugin's pod could not start, because the node's CDI
+  spec, the host's mounted in, named a file of the driver where it is on the host
+  (`/usr/share/vulkan/icd.d/nvidia_icd.json`), and the host's runtime puts it elsewhere in the node
+  (`/etc/vulkan/icd.d/`). `up.sh` now makes the node's spec in the node. With that, `up.sh --gpu`
+  made the cluster in 487 s (the speech models downloaded into the volume), and the node offered
+  exactly one GPU.
+- `check-gpu.sh`: 10 checks passed, none failed. The server's pod asked for one GPU with the
+  runtime class `nvidia`, its nvidia-smi listed only the GPU it was given (by UUID), and the
+  namespace still enforced the restricted standard. PyTorch saw one RTX A5000. Parakeet TDT 0.6B
+  v3 and Qwen3-ASR 1.7B each transcribed the clip on `cuda:0` ("ask not what your country can do
+  for you"). The run made again later gave the same 10.
+- `check.sh`: 71 passed, none failed; after the bundle was carried in, 71 again.
+- `cluster_check.py`: 31 passed, none failed, in 423 s. The recording's transcript came from
+  Qwen3-ASR 1.7B, which the server put on GPU 0 (its log: 23.2 of 24.0 GB free there) and loaded
+  in 8.3 s.
+
+**Caveats.** One GPU only, so nothing here shows two GPUs in one pod, the summary model on a
+second GPU, or the summary model at all (`up.sh --summaries` was not run: it doesn't fit beside
+both speech models on one 24 GB card). Two people at once with real models was not run. A kind
+node is a privileged container, so it has every GPU's device file whatever it asks for; what keeps
+its pods to the chosen GPU is the node's CDI spec, which names only that one. The machine was
+busy (load 35 to 50 on 56 cores), so the times are only a guide. Each run was made once, apart
+from `up.sh --gpu` and `check-gpu.sh`, which were made twice.
+
+**Marks.** Agent-run, 12 December 2026. The scripts' own rules (the GPUs chosen, the mounts, the
+seeding and emptying of the node's folders) are automated, in `deploy/tests/test_kind_scripts.py`.
+The cluster runs are not part of the suite. Not agent-checked, not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -769,12 +1310,16 @@ nothing about how accurate a model is.
 |---|---|---|
 | Phone: `./gradlew testDebugUnitTest` | 186 tests on the JVM under Robolectric, the screens included | made by the tests |
 | Phone, when given the engines and files (see [DEVELOPMENT.md](DEVELOPMENT.md#tests)) | five more classes that run the real recognizer and speaker models, the model comparisons above among them | AMI, a TED talk |
-| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 460 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
+| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,080 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome | drawn meetings, made by the tools |
+| Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check` | made by the tests |
+| The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip, a made-up library |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:
-they need Chrome and are run before a change to those pages is committed.
+they need Chrome and are run before a change to those pages is committed. Nor are the kind
+cluster's checks, which need a cluster (the chart README's "Trying it on this machine").
 
 ## What is not measured
 
@@ -808,5 +1353,14 @@ Stated plainly, so that nothing above is taken for more than it is.
   the person recording it takes away. The thresholds are reasoned and tested on generated sound
   only (`desktop/tests/test_channels.py`). An open corpus made for echo cancellation, with the far
   end's sound beside the microphone's, would be one way to measure them.
+- **A deployment people sign in to, on GPUs, and as committed**: the chart has run on a kind
+  cluster with the real proxy, provider and ingress, with candidates before the one committed
+  ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)), and on one GPU with stage 1d
+  ([The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)); stage 1e's checks
+  did not run on a GPU. One person recording while another's jobs went on has run on the CPU
+  cluster with Parakeet on its processor (stage 1e), not on a GPU. Not tried on any cluster: two
+  GPUs for one pod, the summary model, TLS, a Gateway API route, a cluster that really has no
+  internet, two people recording at the same time, and a real phone paired with a deployment
+  (nor has a phone run against a signed-in server at all).
 - **One sentence in the desktop's README has no run behind it that could be found**: that the
   diarizer got the number of speakers right in 14 of the 16 AMI test meetings.

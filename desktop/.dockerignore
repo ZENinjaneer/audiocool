@@ -1,0 +1,8 @@
+# The image takes the server's package and the lock files, nothing else: no virtual environment,
+# no model cache, no library or settings of anybody's that may sit in this folder.
+*
+!audiocool_desktop/
+!docker/requirements-cpu.lock
+!docker/requirements-cuda.lock
+**/__pycache__
+**/*.pyc

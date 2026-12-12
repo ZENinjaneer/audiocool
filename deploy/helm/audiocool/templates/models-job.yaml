@@ -1,0 +1,102 @@
+{{- if .Values.models.fill.enabled }}
+{{- $v := .Values -}}
+{{- $f := $v.models.fill -}}
+{{- /* Fills the models volume once with what models.parts and models.speech name, every file
+checked (python -m audiocool_desktop.model_volume). The server's pod waits for it.
+
+A Job's pod can't be changed once it is made, and a finished Job is kept for a day, so the Job is
+named by a hash of its pod as rendered and of its own settings (audiocool.modelsJobName): another
+image, other models or anything else its pod holds gives another Job, which Helm puts in the place
+of the one that ran. Values its pod doesn't hold leave the Job that ran alone on an upgrade. */ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "audiocool.modelsJobName" . }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "models") | nindent 4 }}
+spec:
+  backoffLimit: {{ $f.backoffLimit }}
+  activeDeadlineSeconds: {{ $f.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ $f.ttlSecondsAfterFinished }}
+  template:
+    {{- include "audiocool.modelsPod" . | nindent 4 }}
+{{- end }}
+
+{{- /* The models Job's pod. */ -}}
+{{- define "audiocool.modelsPod" -}}
+{{- $v := .Values -}}
+{{- $f := $v.models.fill -}}
+metadata:
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "models") | nindent 4 }}
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "audiocool.serviceAccountName" . }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $v.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "audiocool.podSecurityContext" . | nindent 4 }}
+  containers:
+    - name: fill
+      image: {{ include "audiocool.image" . }}
+      imagePullPolicy: {{ $v.image.pullPolicy }}
+      {{- if eq $f.source "huggingface" }}
+      command: ["python", "-m", "audiocool_desktop.model_volume", "fetch", "--into", "/models"]
+      args:
+        {{- include "audiocool.modelArgs" . | nindent 8 }}
+      {{- else }}
+      # The bundle is unpacked, checked, and then checked against what these values name.
+      command:
+        - sh
+        - -c
+        - 'source="$0"; how="$1"; shift; python -m audiocool_desktop.model_volume unpack "$source" --into /models "$how" && exec python -m audiocool_desktop.model_volume wait --into /models "$@"'
+      args:
+        {{- if $f.bundle.url }}
+        - {{ $f.bundle.url | quote }}
+        - {{ printf "--sha256=%s" $f.bundle.sha256 | quote }}
+        {{- else }}
+        - /models/.incoming/audiocool-models.tar
+        - {{ printf "--wait=%v" $f.bundle.waitSeconds | quote }}
+        {{- end }}
+        {{- include "audiocool.modelArgs" . | nindent 8 }}
+      {{- end }}
+      env:
+        # The server runs offline; this Job is what goes online, when it downloads.
+        - {name: HF_HUB_OFFLINE, value: "0"}
+        # No chunk cache of its own beside the files (it would take gigabytes of the volume).
+        - {name: HF_XET_CHUNK_CACHE_SIZE_BYTES, value: "0"}
+        {{- if $f.hfEndpoint }}
+        - {name: HF_ENDPOINT, value: {{ $f.hfEndpoint | quote }}}
+        {{- end }}
+        {{- if $f.hfTokenSecret }}
+        - name: HF_TOKEN
+          valueFrom: {secretKeyRef: {name: {{ $f.hfTokenSecret }}, key: HF_TOKEN}}
+        {{- end }}
+        {{- include "audiocool.caEnv" . | nindent 8 }}
+      securityContext:
+        {{- include "audiocool.securityContext" . | nindent 8 }}
+      resources:
+        {{- toYaml $f.resources | nindent 8 }}
+      volumeMounts:
+        - {name: models, mountPath: /models}
+        - {name: tmp, mountPath: /tmp}
+        {{- include "audiocool.caMount" . | nindent 8 }}
+  volumes:
+    - name: models
+      persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" . "name" "models") }}}
+    - name: tmp
+      emptyDir: {sizeLimit: 1Gi}
+    {{- include "audiocool.caVolume" . | nindent 4 }}
+  {{- with $v.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $v.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

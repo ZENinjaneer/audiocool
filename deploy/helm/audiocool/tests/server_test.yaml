@@ -1,0 +1,279 @@
+suite: the server's pod
+templates:
+  - templates/deployment.yaml
+values: [values/base.yaml]
+tests:
+  - it: is one pod, replaced rather than rolled
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+      - equal: {path: spec.strategy.type, value: Recreate}
+
+  - it: meets the restricted pod security standard in every container
+    set:
+      models.verifyOnStart: true
+    asserts:
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation", value: false}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - contains: {path: "spec.template.spec.containers[0].securityContext.capabilities.drop", content: ALL}
+      - lengthEqual: {path: spec.template.spec.initContainers, count: 2}
+      - equal: {path: "spec.template.spec.initContainers[0].securityContext.allowPrivilegeEscalation", value: false}
+      - contains: {path: "spec.template.spec.initContainers[1].securityContext.capabilities.drop", content: ALL}
+
+  - it: runs the image by its tag, never pulling it each time
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].image", value: "registry.test/audiocool/audiocool-desktop:1.1.0-cpu"}
+      - equal: {path: "spec.template.spec.containers[0].imagePullPolicy", value: IfNotPresent}
+
+  - it: answers by the name people open it by, offline, with the models read-only
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--allow-host=audiocool.corp.test"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--no-prefetch"}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: models, mountPath: /models, readOnly: true}
+      - equal: {path: "spec.template.spec.volumes[2].persistentVolumeClaim.readOnly", value: true}
+
+  - it: waits for exactly the models its values name
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].name", value: wait-for-models}
+      - equal:
+          path: "spec.template.spec.initContainers[0].args"
+          value: [text-reader, voiceprint, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+
+  - it: is told how to verify a sign-in, and to take only the proxy's tokens
+    set:
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_ISSUER, value: "https://sso.corp.test/realms/demo"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_AUDIENCE, value: audiocool}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_USERS_GROUP, value: /audiocool-users}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_ADMINS_GROUP, value: /audiocool-admins}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_GROUPS_CLAIM, value: groups}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_CLIENTS, value: audiocool}}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_OIDC_JWKS_URL, value: "https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs"}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_OIDC_INSECURE_HTTP, value: "yes"}
+
+  - it: takes the clients it is given over the proxy's
+    set:
+      auth.oidc.clients: audiocool,audiocool-cli
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_CLIENTS, value: "audiocool,audiocool-cli"}}
+
+  - it: never hands the server an empty sign-in setting
+    set:
+      auth.oidc.adminsGroup: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_OIDC_ADMINS_GROUP, value: ""}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_OIDC_CLIENTS, value: ""}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_OIDC_JWKS_URL, value: ""}
+
+  - it: fails rather than hand the server an empty audience
+    set:
+      auth.oidc.audience: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.oidc.audience is required"
+
+  - it: lets the server fetch keys over http only when told to
+    set:
+      auth.oidc.insecureHttp: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_INSECURE_HTTP, value: "yes"}}
+
+  - it: has no sign-in settings at all without an issuer, when told to run so
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - equal:
+          path: "spec.template.spec.containers[0].env"
+          value: [{name: AUDIOCOOL_PUBLIC_URL, value: "https://audiocool.corp.test"}]
+      # Its web UI answers its own pod only, so the kubelet checks the port.
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.tcpSocket.port", value: http}
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.tcpSocket.port", value: http}
+      - notExists: {path: "spec.template.spec.containers[0].readinessProbe.httpGet"}
+
+  # R2: without sign-in, the web UI answers the pod's own loopback (kubectl port-forward) only.
+  - it: never serves the web UI to other machines, signed in or not
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--remote-ui"}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_REMOTE_UI}}
+
+  - it: tells the server when a person's codes and tokens lapse, and where Sign out goes
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: "30"}}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_SIGNOUT_URL, value: "https://audiocool.corp.test/oauth2/sign_out?rd=%2F"}
+
+  - it: takes the lapse and the sign-out address it is given
+    set:
+      app.tokensLapseDays: 7
+      app.signOutUrl: https://sso.corp.test/realms/demo/account
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: "7"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNOUT_URL, value: "https://sso.corp.test/realms/demo/account"}}
+
+  - it: signs out at the address people open it by
+    set:
+      oauth2Proxy.redirectUrl: http://audiocool.corp.test:8080/oauth2/callback
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_SIGNOUT_URL, value: "http://audiocool.corp.test:8080/oauth2/sign_out?rd=%2F"}
+
+  - it: has no sign-out address without the proxy, unless given one
+    set:
+      oauth2Proxy.enabled: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_SIGNOUT_URL}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: "30"}}
+
+  - it: sets none of the signed-in settings without sign-in
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS}}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_SIGNOUT_URL}}
+
+  - it: reads the provider's keys from a file when given them
+    set:
+      auth.oidc.jwksFile.configMap: provider-keys
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_JWKS_FILE, value: /etc/audiocool/provider-keys/jwks.json}}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_OIDC_JWKS_URL}}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: provider-keys, mountPath: /etc/audiocool/provider-keys, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: provider-keys, configMap: {name: provider-keys, items: [{key: jwks.json, path: jwks.json}]}}
+
+  - it: checks health where no token is needed
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.httpGet.path", value: /healthz}
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /healthz}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /readyz}
+
+  - it: checks health where it is told to
+    set:
+      app.probePath: /
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /}
+
+  - it: trusts a private CA when given one
+    set:
+      auth.oidc.caBundle.configMap: corp-ca
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: SSL_CERT_FILE, value: /etc/audiocool/provider-ca/ca.crt}}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: provider-ca, configMap: {name: corp-ca, items: [{key: ca.crt, path: ca.crt}]}}
+
+  - it: has no GPU unless asked
+    asserts:
+      - notExists: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]"}
+      - notExists: {path: spec.template.spec.runtimeClassName}
+
+  - it: asks for both GPUs of the node, for the speech models and the summary model
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.count: 2
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]", value: 2}
+
+  - it: asks for a GPU, its runtime class and its nodes
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.runtimeClassName: nvidia
+      nodeSelector: {nvidia.com/gpu.present: "true"}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]", value: 1}
+      - equal: {path: "spec.template.spec.containers[0].resources.limits.memory", value: 8Gi}
+      - equal: {path: spec.template.spec.runtimeClassName, value: nvidia}
+      - equal: {path: spec.template.spec.nodeSelector, value: {nvidia.com/gpu.present: "true"}}
+      - equal: {path: "spec.template.spec.tolerations[0].key", value: nvidia.com/gpu}
+
+  - it: gives the summary model a folder of its own with the volume's files in it
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      summaries.enabled: true
+      models.parts: [text-reader, voiceprint, summaries]
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: summaries, mountPath: /opt/audiocool/desktop/.cache/summaries}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content:
+            name: models
+            mountPath: /opt/audiocool/desktop/.cache/summaries/gemma-4-26B_q4_0-it.gguf
+            subPath: summaries/gemma-4-26B_q4_0-it.gguf
+            readOnly: true
+
+  - it: tells the Pair page the address people open it by
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PUBLIC_URL, value: "https://audiocool.corp.test"}}
+
+  - it: takes the address from the proxy's redirect, or as it is given
+    set:
+      oauth2Proxy.redirectUrl: http://audiocool.corp.test:8080/oauth2/callback
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PUBLIC_URL, value: "http://audiocool.corp.test:8080"}}
+
+  - it: takes the address as it is given
+    set:
+      app.publicUrl: https://meetings.corp.test
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PUBLIC_URL, value: "https://meetings.corp.test"}}
+
+  - it: believes X-Forwarded-For only from the proxies it is told of
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          any: true
+          content: {name: AUDIOCOOL_TRUSTED_PROXIES}
+
+  - it: names the proxies' addresses, comma-separated
+    set:
+      app.trustedProxies: [10.244.0.0/16, "fd00:10:244::/56"]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TRUSTED_PROXIES, value: "10.244.0.0/16,fd00:10:244::/56"}}
+
+  - it: tells PyTorch how many CPUs it has
+    set:
+      app.threads: "6"
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: OMP_NUM_THREADS, value: "6"}}
+
+  - it: uses claims that exist when told to
+    set:
+      persistence.library.existingClaim: meetings
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].persistentVolumeClaim.claimName", value: meetings}

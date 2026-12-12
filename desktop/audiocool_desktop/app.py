@@ -6,6 +6,7 @@ import contextlib
 import copy
 import io
 import logging
+import re
 import secrets
 import tempfile
 import threading
@@ -18,13 +19,13 @@ import numpy as np
 from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, turns
 from . import sessionfmt as fmt
 from .config import Config
-from .engines import Registry, is_gpu_failure
-from .engines.live import LiveEngine, default_live
-from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES, JobQueue
+from .engines import Registry, is_gpu_failure, share_threads
+from .engines.live import LiveEngine, SharedLive, default_live
+from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES, JobQueue, PutOff
 from .library import SLIDE_TEXT_CHARS, SLIDES_DIR, Library, turns_key
 from .sessionfmt import BadInput
-from .streams import StreamManager
-from .summaries import MODEL_ID, MODEL_NAME, Summaries
+from .streams import OwnStreams, StreamManager
+from .summaries import MODEL_ID, MODEL_NAME, NoRoom, Summaries
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,29 @@ class Busy(Exception):
     """What was asked is being done already; the API turns it into a 409 response."""
 
 
+class PersonRegistry:
+    """The models as one person's space sees them (App.for_person): the server's Registry, but
+    with their own default model, which the settings of their space say ("defaultModel"),
+    as the single-user app's Registry has the one its settings say."""
+
+    def __init__(self, registry: Registry, config: Config):
+        self.__dict__.update(_registry=registry, preferred_default=config.default_model)
+
+    def __getattr__(self, name: str):
+        return getattr(self.__dict__["_registry"], name)
+
+    @property
+    def default_id(self) -> str:
+        registry = self.__dict__["_registry"]
+        return self.preferred_default if self.preferred_default in registry.specs else registry.default_id
+
+    def models(self) -> list[dict]:
+        return [{**m, "default": m["id"] == self.default_id} for m in self._registry.models()]
+
+    def describe(self) -> list[dict]:
+        return [{**m, "default": m["id"] == self.default_id} for m in self._registry.describe()]
+
+
 def _clear_stale_tracks() -> None:
     folder = Path(tempfile.gettempdir())
     for path in folder.glob(f"{TRACK_PREFIX}*.wav"):
@@ -63,11 +87,37 @@ def _clear_stale_tracks() -> None:
             pass
 
 
+#: How long a job that has no place to run beside somebody else's recording is put off for, in
+#: seconds, before it is tried again (App._engine_apart).
+APART_RETRY_S = 10.0
+#: The share of the processor's threads that a job has while it runs on the processor beside a
+#: recording whose live text is on the processor too (a server with no GPU): the live text keeps
+#: all of its own, and the job has half as many again (engines.share_threads).
+APART_CPU_SHARE = 0.5
+#: How long a job that has made way for somebody else's recording waits, at most, for that
+#: recording's live text to have loaded before it starts again apart (App.run_job): until then
+#: which GPU the live text is on can't be told, and the job would be put on the processor.
+LIVE_PLACE_WAIT_S = 120.0
+#: The kinds of job that have the registry's engine, or the GPU for the summary model, while
+#: they run, which a recording's live text waits for on a server people sign in to. Reading a
+#: screen, matching voices and finding slides use neither (they run on the processor).
+ENGINE_KINDS = (TRANSCRIBE, SPEAKERS, RECAP)
+
+
+class MakeWay(Exception):
+    """Raised by a job that has stopped where it is to make way for somebody else's recording,
+    whose live text needs what the job had (the registry's engine, or the GPU): App.run_job
+    starts it again at once, apart, without its going back to the queue, so that its owner
+    sees it run on as one job (``run_job`` says how)."""
+
+
 class App:
     def __init__(self, config: Config, registry: Registry, start_worker: bool = True, summaries: Summaries | None = None,
                  live: LiveEngine | bool | None = True, reader: screenread.TextReader | None = None,
-                 embedder: people.Embedder | None = None, finder=None, read_slide=None):
-        """``live`` is the engine that gives recordings text while they stream in: True for the
+                 embedder: people.Embedder | None = None, finder=None, read_slide=None, recover_streams: bool = True):
+        """``recover_streams`` picks up the streams this App's library had going when the server
+        stopped (off for a server people sign in to, whose own library is nobody's: each space
+        picks up its own). ``live`` is the engine that gives recordings text while they stream in: True for the
         usual one (the registry's own model: the default one, or the settings' "liveModel"),
         None for none, or a stand-in. ``reader`` reads the names on a meeting's screen and
         ``embedder`` makes voiceprints; both load their models when first used, and tests
@@ -94,29 +144,54 @@ class App:
         self._due_lock = threading.Lock()
         self._pictures_lock = threading.RLock()  # keep_pictures, one session at a time
         self._going_through = threading.Lock()  # keep_all_pictures, one at a time
+        # On a server people sign in to, each person's space has an App of its own that shares
+        # this one's models, queue and streams (``for_person``): by the space's key. This one's
+        # own key is "", the single-user app's, whose jobs are nobody's in particular.
+        self.owner = ""
+        self._root: App | None = None
+        self._spaces: dict[str, App] = {}
+        #: Whether this is the App of a server people sign in to (set by spaces.Spaces).
+        self.signed_in = False
+        #: Whether the job running now keeps off the registry's loaded model and the live text's
+        #: GPU, as it runs beside somebody else's recording (run_job).
+        self._running_apart = False
+        #: The engines the registry let go of to the job running now, which went on with them beside
+        #: a recording (``_go_on_beside``), and what gives the worker its threads back: both are
+        #: seen to as the job ends (run_job).
+        self._handed: list = []
+        self._threads_back = None
+        #: The models an admin has asked for that the server doesn't have: a job may fetch them.
+        self._fetchable: set[str] = set(config.models_asked)
+        # While a recording streams in, its live text has the machine, as on the phone while it
+        # records: the jobs of whoever is recording wait, and nobody else's (``_held_owners``).
         self.jobs = JobQueue(
             config.home / "jobs.db",
             runner=self.run_job,
             idle_callback=lambda: registry.unload_if_idle(UNLOAD_AFTER_S),
-            hold=lambda: self.streams.busy,
-            between=self._keep_due_pictures,
-            waiting=lambda: bool(self._pictures_due),
+            held=self._held_owners,
+            parked=lambda: {""} if self.signed_in else (),
+            between=self._between_jobs,
+            waiting=lambda: any(bool(each._pictures_due) for each in (self, *self._spaces.values())),
         )
         # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
         # stream that ends queues its recording for the default model, like an import, and the
         # reading of its screen if it brought pictures. The live text comes from the registry's
-        # one loaded model too, once a job that is running has finished with it. The summary
-        # model makes way as it does for a transcription.
+        # one loaded model too, once a job that is running has finished with it (a job that runs
+        # apart, beside somebody else's recording, never has it). The summary model makes way as
+        # it does for a transcription.
         if live is True:
-            live = default_live(registry, wanted=lambda: config.live_model, busy=lambda: self.jobs.busy)
+            live = default_live(registry, wanted=lambda: config.live_model, busy=self._live_waits)
         self.streams = StreamManager(
             self.library,
             queue=self._queue_stream,
             live=live or None,
             before_live=self.summaries.release,
             keep_pictures=lambda: config.keep_screen,
+            # A job put off for want of a place beside a recording (_engine_apart) may have one now.
+            after_end=self.jobs.retry_put_off,
         )
-        self.streams.recover()
+        if recover_streams:
+            self.streams.recover()
         if start_worker:
             self.jobs.start()
 
@@ -125,6 +200,201 @@ class App:
         self.jobs.close()
         self.registry.unload()
         self.summaries.close()
+
+    # -- people's spaces (spaces.py) ---------------------------------------------------------
+
+    def for_person(self, owner: str, config: Config, who: dict | None = None) -> App:
+        """The App of one person's space, on a server people sign in to: their settings
+        (``config``, a PersonConfig), their library of sessions (in ``config.library``, its
+        sidecars saying ``who`` owns them), their voice library (``people.json`` in
+        ``config.home``), their default model, and the queue and the streams as far as they are
+        theirs (jobs.OwnJobs, streams.OwnStreams). The models, the summary model, the reader,
+        the embedder and the live engine are this App's, shared. Every method works as it does
+        here, on what is theirs alone: nobody else's sessions are listed, matched, searched or
+        changed through it. Its unfinished streams are picked up. ``owner`` is the space's key."""
+        if self._root is not None:
+            raise RuntimeError("a person's space has no spaces of its own")
+        if not owner:
+            raise ValueError("a person's space needs its key")
+        view = object.__new__(App)
+        view.__dict__.update(
+            _root=self, _spaces={}, owner=owner, config=config, registry=PersonRegistry(self.registry, config),
+            people=people.People(config.home / people.FILE),
+            library=Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen, owner=who),
+            _pictures_due={}, _due_lock=threading.Lock(), _pictures_lock=threading.RLock(), _going_through=threading.Lock(),
+            jobs=self.jobs.scoped(owner),
+        )
+        view.streams = OwnStreams(self.streams, owner, view.library, view._queue_stream, lambda: config.keep_screen)
+        self._spaces[owner] = view
+        view.streams.recover()
+        return view
+
+    def __getattr__(self, name: str):
+        # The App of a person's space has only what is theirs; the rest (the models, the summary
+        # model, the reader and embedder and what tests put in their place) is the server's App's.
+        root = self.__dict__.get("_root")
+        if root is None:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return getattr(root, name)
+
+    def _space(self, owner: str) -> App | None:
+        """The App a job of ``owner``'s is run by: this one for its own, else that space's."""
+        return self if owner == self.owner else self._spaces.get(owner)
+
+    def _live_waits(self) -> bool:
+        """Whether a recording's live text waits for the job running now (SharedLive's ``busy``):
+        one that has the registry's engine, and so doesn't run apart. On a server people sign
+        in to, only a job of a kind that has the engine or the GPU (ENGINE_KINDS): somebody
+        else's reading of a screen would else hold up the live text, and say that a job of
+        somebody's was running. The single-user app's live text waits for any job, as it
+        always has."""
+        if not self.jobs.busy or self._running_apart:
+            return False
+        return not self.signed_in or self.jobs.running_kind in ENGINE_KINDS
+
+    def _held_owners(self) -> set[str]:
+        """Whose jobs wait now: those of everybody who has a recording streaming in (on the
+        single-user app, every job while any recording is). On a server people sign in to, the
+        jobs of the server's own library (owner "") wait for good: that library is nobody's,
+        and a single-user library moved in where it lies has its sessions copied into a space."""
+        owners = self.streams.owners()
+        return owners | {""} if self.signed_in else owners
+
+    def _between_jobs(self) -> None:
+        """On the worker, between jobs: the pictures that are due, here and in every space, but
+        for those of anybody whose recording is streaming in (their jobs wait too)."""
+        streaming = self.streams.owners()
+        for each in (self, *list(self._spaces.values())):
+            if each.owner not in streaming:
+                each._keep_due_pictures()
+
+    # -- jobs beside somebody else's recording ------------------------------------------------
+
+    @property
+    def _apart(self) -> bool:
+        """Whether the job running now runs apart (run_job): it may not use the registry's loaded
+        model, which is the live text's, nor have the summary model on the live text's GPU."""
+        return (self._root or self)._running_apart
+
+    def _own_streaming(self) -> bool:
+        """Whether this App's owner has a recording streaming in."""
+        return self.owner in (self._root or self).streams.owners()
+
+    def _recording_stops(self) -> bool:
+        """Whether a job that makes way for a recording (slides, a recap) is to stop now: one
+        that runs apart stops for its own owner's recording only; any other, for any recording,
+        whose live text is waiting for the job to be over. Where the live text is on the
+        processor, one that is running when somebody else starts recording goes on beside it,
+        apart (``_go_on_beside``), rather than start again."""
+        if self._others_recording():
+            self._go_on_beside()
+        return self._own_streaming() if self._apart else self.streams.busy
+
+    def _make_way(self) -> None:
+        """A job has stopped to make way for a recording (``_recording_stops``). For somebody
+        else's, it starts again beside it (apart) at once, as the same job (MakeWay, run_job),
+        with nothing said of why; for its owner's own, the caller queues it again."""
+        streaming = (self._root or self).streams.owners()
+        if self.owner not in streaming and streaming:
+            raise MakeWay("a recording has started")
+
+    def _live_place(self) -> tuple[str, int | None]:
+        """What the live text runs on: its device ("cuda" or "cpu") and its GPU (None where
+        that isn't known), from the registry's loaded engine where that is the live text's."""
+        root = self._root or self
+        live = root.streams.live
+        device = live.device if live is not None else "cpu"
+        engine = root.registry.loaded
+        if live is not None and engine is not None and engine.id == getattr(live, "model_id", None) and engine.device == device:
+            return device, engine.gpu
+        return device, None
+
+    def _engine_apart(self, spec, cancelled, device: str | None = None):
+        """An engine of a job's own for ``spec``, loaded where it shares nothing with the live
+        text (Registry.place_apart), or on ``device``; the job unloads it when it is done.
+        Where there is no such place now, the job is put off (jobs.PutOff), and the jobs after
+        it go on meanwhile. It says nothing to the job's owner as it loads: the job's phases
+        are those it would have with nobody recording (the caller's), or the loading would
+        say that somebody is."""
+        away, gpu = self._live_place()
+        where = device or self.registry.place_apart(spec, away, gpu)
+        if where is None or (device == "cpu" and spec.gpu_only):
+            raise PutOff(f"{spec.name} has no GPU of its own just now", seconds=APART_RETRY_S)
+        if cancelled():
+            raise PutOff("cancelled", seconds=0)
+        if where == "cpu" and away == "cpu":
+            self._share_processor()  # beside the live text, on the same processor
+        engine = spec.factory(where)
+        log.info("Loading %s on %s for a job of its own", spec.name, engine.torch_device)
+        engine.load()
+        return engine
+
+    def _go_on_beside(self, model: str | None = None) -> bool:
+        """Whether a job that is running goes on beside a recording of somebody else's that has
+        started meanwhile, rather than make way for it (I4): where the live text is on the
+        processor (a server with no GPU, or none with room), and the job's engine, if it has the
+        registry's (an engine of ``model``), is on the processor too. There, starting again
+        apart would only start it from the beginning on that processor. So it runs apart from
+        here on, as a job that starts beside the recording does: the registry lets go of its
+        engine to it (Registry.hand_over) and the live text loads another of its own; the job
+        has a share of the processor's threads (``_share_processor``); and the live text no
+        longer waits for it. Where the live text is on a GPU, the job makes way, as before: it
+        starts again with a GPU of its own. Called on the worker, by the job's checks for a
+        cancel, which a job makes between two pieces of its work."""
+        root = self._root or self
+        if root._running_apart:
+            return True
+        if self._live_place()[0] != "cpu":
+            return False
+        if model is not None:
+            # The job has the registry's engine (it doesn't run apart): that is the one loaded.
+            engine = root.registry.loaded
+            if engine is None or engine.id != model or engine.device != "cpu" or not root.registry.hand_over(engine):
+                return False
+            root._handed.append(engine)
+        # Only now: the live text waits for a job that isn't apart, and would else load the engine the job has.
+        root._running_apart = True
+        self._share_processor()
+        log.info("A job goes on beside a recording, on the processor with the live text")
+        return True
+
+    def _share_processor(self) -> None:
+        """Has the job running now use a share of the processor's threads (APART_CPU_SHARE) until
+        it ends, beside the live text on the same processor. On the worker, the job's thread."""
+        root = self._root or self
+        if root._threads_back is None:
+            root._threads_back = share_threads(APART_CPU_SHARE)
+
+    @contextlib.contextmanager
+    def _glossary(self, engine):
+        """On a server people sign in to, a job's engine hears the glossary of the job's owner
+        (their settings) while the job has it, and none after: the live text and the next
+        person's job use the same engine. The single-user app's engine keeps the one it was
+        made with (the registry's ``glossary``)."""
+        if not self.owner or not hasattr(engine, "context"):
+            yield
+            return
+        engine.context = self.config.glossary
+        try:
+            yield
+        finally:
+            engine.context = None
+
+    def allow_fetch(self, model_id: str) -> None:
+        """An admin has asked for a model the server doesn't have: a job may fetch it. Kept in the
+        server's settings, so that a job queued for it still may after a restart."""
+        root = self._root or self
+        if model_id not in root._fetchable:
+            root._fetchable.add(model_id)
+            root.config.update(modelsAsked=sorted(root._fetchable))
+
+    def may_load(self, spec) -> bool:
+        """Whether a job of this App may use the model ``spec``: on a server people sign in to,
+        only one the server has (or is fetching), or one an admin asked for (``allow_fetch``),
+        so that nobody else has it download gigabytes; on the single-user app, any."""
+        if not self.owner or not spec.repos or spec.id in (self._root or self)._fetchable:
+            return True
+        return models_cache.status(spec.repos) in ("ready", "downloading")
 
     def _queue_stream(self, session_id: str, rec_id: str) -> dict:
         """A stream has ended: its recording is transcribed with the default model, and a
@@ -150,14 +420,85 @@ class App:
         self.streams.recover()
 
     def run_job(self, job: dict, progress, cancelled) -> dict:
-        """Does one job, by its kind (called on the worker thread). A job that may have left a
+        """Does one job (``_do_job``), on the worker thread. As it starts, it is settled whether
+        it runs apart: beside a recording of somebody else's (not its owner's, whose jobs wait
+        meanwhile) whose live text is the registry's loaded model. Such a job keeps off that
+        model and the live text's GPU (``_engine_apart``), and the live text doesn't wait for it.
+        On the single-user app every stream and job is owner "", so none runs apart. A job may
+        also come to run apart as it goes (``_go_on_beside``): the engine it was handed is
+        unloaded as it ends, and the worker has its threads back.
+
+        A job that makes way for somebody else's recording (MakeWay) is started again here at
+        once, apart where somebody else is still recording, without going back to the queue:
+        it keeps its place, its start and its status, and its progress doesn't go back (what
+        it does again, up to where it had got, isn't shown), so that nothing its owner is shown
+        says when somebody else began to record. First it waits, for a while, for that
+        recording's live text to have loaded, so that a GPU other than the live text's can be
+        chosen for it (``_await_live_place``). Until a job makes way, its progress is shown as
+        it comes, back to the start too: a transcription the GPU failed starts again on the
+        processor from 0, as on the single-user app it always has."""
+        if self._root is not None:
+            return self._do_job(job, progress, cancelled)
+        owner = job.get("owner", "")
+        shown = [0.0]  # how far its owner has been shown the job has got
+        again = False
+
+        def report(fraction: float, phase: str | None = None) -> None:
+            if again and fraction < shown[0]:
+                return  # done again after making way: what was shown (and its phase) stands until passed
+            shown[0] = fraction
+            progress(fraction, phase)
+
+        while True:
+            self._running_apart = isinstance(self.streams.live, SharedLive) and bool(self.streams.owners() - {owner})
+            try:
+                if again:
+                    self._await_live_place(owner, cancelled)
+                return self._do_job(job, report, cancelled)
+            except MakeWay as e:
+                log.info("Job %s makes way for a recording, and starts again: %s", job["id"], e)
+                again = True
+            finally:
+                while self._handed:
+                    try:
+                        self._handed.pop().unload()
+                    except Exception:  # noqa: BLE001 - the job's outcome stands
+                        log.exception("Couldn't unload the engine a job went on with")
+                if self._threads_back is not None:
+                    back, self._threads_back = self._threads_back, None
+                    back()
+                self._running_apart = False
+
+    def _await_live_place(self, owner: str, cancelled) -> None:
+        """Before a job that has made way starts again: waits, up to LIVE_PLACE_WAIT_S, while the
+        live text of a recording of somebody else's is still loading, so that which GPU it is
+        on can be told (``_live_place``) and the job be put on another one with room, rather
+        than on the processor. The job runs apart meanwhile, so the live text doesn't wait for
+        it."""
+        give_up = time.monotonic() + LIVE_PLACE_WAIT_S
+        while self._running_apart and not cancelled() and time.monotonic() < give_up:
+            if not self.streams.live_loading or not self.streams.owners() - {owner}:
+                return
+            time.sleep(0.05)
+
+    def _do_job(self, job: dict, progress, cancelled) -> dict:
+        """Does one job, by its kind. A job that may have left a
         session with another transcript, or other speakers, has its recap queued to be written
         again; that waits until no other job does. Finding slides changes neither, and nor does
         matching voices, which changes only what voices are called (a recap keeps them by
         voice): so a match queued after a person corrects who said a line doesn't start the
         summary model, as a line's words corrected don't. A job may also have given a voice its own
         tile, or a name of a person of the voice library, or taken one away: the people's
-        pictures are seen to once the session's jobs are over (``queue_pictures``)."""
+        pictures are seen to once the session's jobs are over (``queue_pictures``).
+
+        A job of a person's space is run by that space's App (``for_person``), on their
+        library and their voice library alone."""
+        owner = job.get("owner", "")
+        if owner != self.owner:
+            space = self._space(owner)
+            if space is None:
+                raise RuntimeError("The session no longer exists")
+            return space._do_job(job, progress, cancelled)
         if job.get("kind") == RECAP:
             return self.write_recap(job, progress, cancelled)
         if job.get("kind") == SLIDES:
@@ -209,9 +550,46 @@ class App:
     def _run_job(self, job: dict, progress, cancelled) -> dict:
         if job.get("kind", TRANSCRIBE) == SCREEN:
             return self.read_screen(job, progress, cancelled)
-        if job.get("kind") == SPEAKERS:
-            return self.find_speakers(job, progress, cancelled)
-        return self.transcribe(job, progress, cancelled)
+
+        # A transcription and the finding of speaker turns have the registry's engine, which a
+        # recording's live text waits for. Where somebody else starts recording meanwhile, the
+        # job stops where it is and starts again at once beside the recording, apart, as a job
+        # that starts then does (MakeWay, run_job); their live text doesn't wait for it to finish. Where the live text is on the processor, the job goes
+        # on instead, with the engine it has, and the live text has another (``_go_on_beside``).
+        # For its owner's own recording it goes on, as on the single-user app, where every job
+        # and stream is owner "" and none ever stops for this.
+        # Why it stopped is noted as it is told to (``made_way``): the recording may have ended
+        # by the time the job has stopped, and the job is to start again all the same, not end
+        # as cancelled. A GPU that fails meanwhile (out of memory, say) has it start again too,
+        # apart, rather than fail: the retry on the processor (``transcribe``) is for a job
+        # that isn't making way.
+        made_way: list[bool] = []
+
+        def stop() -> bool:
+            if cancelled():
+                return True
+            if self._others_recording() and not self._go_on_beside(job["model"]):
+                made_way.append(True)
+                return True
+            return False
+
+        try:
+            if job.get("kind") == SPEAKERS:
+                return self.find_speakers(job, progress, stop)
+            return self.transcribe(job, progress, stop)
+        except PutOff:
+            raise
+        except Exception as e:
+            stopped = type(e).__name__ == "Cancelled" or is_gpu_failure(e)
+            if cancelled() or not stopped or not (made_way or self._others_recording()):
+                raise
+        raise MakeWay("a recording has started")
+
+    def _others_recording(self) -> bool:
+        """Whether a job that has the registry's engine (it doesn't run apart) is to make way:
+        somebody other than its owner is recording, and their live text waits for the engine."""
+        root = self._root or self
+        return not self._apart and isinstance(root.streams.live, SharedLive) and bool(root.streams.owners() - {self.owner})
 
     # -- who is who --------------------------------------------------------------------------
 
@@ -338,8 +716,16 @@ class App:
         if spec is None or not spec.speakers:
             raise RuntimeError(f"{job['model']} is not a model that tells speakers apart")
         self.summaries.release()  # as for a transcription: the GPU is needed
-        with self.file_for_models(entry, rec) as (given, made_of):
-            result = self.registry.engine(spec.id, starting=True, cancelled=cancelled).transcribe_file(given, progress, cancelled)
+        # Beside somebody else's recording, with an engine of its own (as a transcription has).
+        # (One that goes on beside a recording that starts meanwhile is unloaded by run_job.)
+        apart = self._apart
+        engine = self._engine_apart(spec, cancelled) if apart else self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+        try:
+            with self.file_for_models(entry, rec) as (given, made_of):
+                result = engine.transcribe_file(given, progress, cancelled)
+        finally:
+            if apart:
+                engine.unload()
         self.registry.touch()
         if result.line_voices is None or not result.segments:
             self.library.set_audio_turns(entry.id, rec["id"], None)
@@ -976,16 +1362,19 @@ class App:
 
         A recording that starts meanwhile has the machine, as for the recap: its live text waits
         while a job runs, so the job stops where it is, keeps nothing of what it did, and is
-        queued again (the queue starts no job while a recording is streaming in)."""
+        queued again (the queue starts no job of its owner's while their recording is streaming
+        in). For somebody else's recording it starts again at once beside it, apart, as the same
+        job (``_make_way``); then it stops only for its owner's."""
 
         def stop() -> bool:
-            return cancelled() or self.streams.busy
+            return cancelled() or self._recording_stops()
 
         try:
             return self._find_slides(job, progress, stop)
         except Exception as e:
-            if type(e).__name__ != "Cancelled" or cancelled() or not self.streams.busy:
+            if type(e).__name__ != "Cancelled" or cancelled() or not self._recording_stops():
                 raise
+        self._make_way()
         self.jobs.submit(job["sessionId"], job["recordingId"], SLIDES, kind=SLIDES)
         return {"device": "cpu", "info": "Put off while a recording is being made: it is queued again."}
 
@@ -1155,26 +1544,36 @@ class App:
 
         def stop() -> bool:
             # A recording that starts meanwhile has the machine for its live text (the queue
-            # starts no job while one streams in): this stops between two replies and is queued again.
-            return cancelled() or self.streams.busy
+            # starts no job of its owner's while it streams in): this stops between two replies
+            # and is queued again. Beside somebody else's recording (apart), only its owner's stops it.
+            return cancelled() or self._recording_stops()
 
         try:
             if stop():
                 raise recap.Cancelled()
-            # The summary model and a speech model together nearly fill a 24 GB GPU: this one has it now.
-            self.registry.unload()
-            # The model is loaded before anything is asked of it, and refused if it then writes too
-            # slowly to be of use (it isn't all on the GPU): reading a meeting with it would take
-            # hours and look as if nothing were happening.
             progress(0.0, f"Loading {MODEL_NAME}")
-            # A cancel ends the loading, or a reply, there and then: neither is waited for.
-            self.summaries.start(fast=True, cancelled=cancelled)
+            if self._apart:
+                # The registry's loaded model is the live text's, and stays: the summary model
+                # goes on another GPU with room for it, or this waits (Summaries.start's ``beside``).
+                try:
+                    self.summaries.start(fast=True, cancelled=cancelled, beside=self._live_place())
+                except NoRoom as e:
+                    raise PutOff(str(e), seconds=APART_RETRY_S) from None
+            else:
+                # The summary model and a speech model together nearly fill a 24 GB GPU: this one has it now.
+                self.registry.unload()
+                # The model is loaded before anything is asked of it, and refused if it then writes too
+                # slowly to be of use (it isn't all on the GPU): reading a meeting with it would take
+                # hours and look as if nothing were happening.
+                # A cancel ends the loading, or a reply, there and then: neither is waited for.
+                self.summaries.start(fast=True, cancelled=cancelled)
             started = time.monotonic()
             found = recap.make(entry.session, lambda prompt, most, schema: self.summaries.reply_json(prompt, most, schema, cancelled=cancelled), skip, progress, stop)
         except recap.Cancelled:
-            if cancelled() or not self.streams.busy:
+            if cancelled() or not self._recording_stops():
                 raise
             self.summaries.release()
+            self._make_way()
             self.jobs.submit(entry.id, "", MODEL_ID, kind=RECAP)
             return {"info": "Put off while a recording is being made: it is queued again."}
         self.library.set_recap(entry.id, recap.stored(found, entry.session, skip, time.monotonic() - started))
@@ -1218,35 +1617,68 @@ class App:
         spec = self.registry.get(job["model"])
         if spec is None:
             raise RuntimeError(f"Unknown model {job['model']}")
+        if not self.may_load(spec):
+            raise RuntimeError(f"{spec.name} isn't on this server: an admin of the server can put it there")
 
         info = None
         engine = None
         # The summary model and a speech model together nearly fill a 24 GB GPU: transcribing comes first.
         self.summaries.release()
-        if not self.registry.is_loaded(spec.id):
+        # Beside somebody else's recording, the registry's loaded model is its live text's: this
+        # job has an engine of its own, away from it, for as long as it runs (``_engine_apart``).
+        # On a server people sign in to, the loading phase is shown every time, whether the
+        # model is loaded already or not and whether the job runs apart or not: the person
+        # would else see that their job loads a model of its own just while somebody records.
+        apart, own = self._apart, []
+        if self.owner or not self.registry.is_loaded(spec.id):
             first_use = spec.repos and models_cache.status(spec.repos) != "ready"
             progress(0.0, f"Downloading {spec.name} (first use only)" if first_use else f"Loading {spec.name}")
         made_of = None  # what of a two-channel recording the models were given (track_for_models)
         try:
-            engine = self.registry.engine(spec.id, starting=True, cancelled=cancelled)
-            with self.file_for_models(entry, rec) as (given, made_of):
-                result = engine.transcribe_file(given, progress, cancelled)
-        except Exception as e:
-            on_gpu = self.registry.device_for(spec) == "cuda"
-            if not (on_gpu and is_gpu_failure(e)) or cancelled() or spec.gpu_only:
-                raise
-            log.warning("GPU failed for job %s (%s); retrying on the CPU", job["id"], e)
-            self.registry.unload()
             try:
-                import torch
+                if apart:
+                    engine = self._engine_apart(spec, cancelled)
+                    own.append(engine)
+                else:
+                    engine = self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+                with self._glossary(engine), self.file_for_models(entry, rec) as (given, made_of):
+                    result = engine.transcribe_file(given, progress, cancelled)
+            except PutOff:
+                raise
+            except Exception as e:
+                on_gpu = (engine.device if apart and engine is not None else self.registry.device_for(spec)) == "cuda"
+                if not (on_gpu and is_gpu_failure(e)) or cancelled() or spec.gpu_only:
+                    raise
+                log.warning("GPU failed for job %s (%s); retrying on the CPU", job["id"], e)
+                if apart:
+                    while own:
+                        own.pop().unload()
+                else:
+                    self.registry.unload()
+                try:
+                    import torch
 
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
-            info = f"Ran on the CPU because the GPU failed: {str(e).splitlines()[0][:160]}"
-            engine = self.registry.engine(spec.id, device="cpu")
-            with self.file_for_models(entry, rec) as (given, made_of):
-                result = engine.transcribe_file(given, progress, cancelled)
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                # The same words whether or not it ran apart: they would say that somebody was recording.
+                # On a server people sign in to, so does the failure's own text: torch names the GPU
+                # ("GPU 1 has ..."), and beside a recording a job has another GPU than usual.
+                why = str(e).splitlines()[0]
+                if self.owner:
+                    why = re.sub(r"\bcuda:\d+", "cuda", re.sub(r"\bGPU \d+\b", "The GPU", why))
+                info = f"Ran on the CPU because the GPU failed: {why[:160]}"
+                if apart:
+                    # On the CPU too, only where the live text isn't: else this is put off.
+                    engine = self._engine_apart(spec, cancelled, device="cpu")
+                    own.append(engine)
+                else:
+                    engine = self.registry.engine(spec.id, device="cpu")
+                with self._glossary(engine), self.file_for_models(entry, rec) as (given, made_of):
+                    result = engine.transcribe_file(given, progress, cancelled)
+        finally:
+            for each in own:
+                each.unload()
         self.registry.touch()
         if result.device == "cuda":
             # Hand the batch buffers back to the driver; other programs may want the GPU too.

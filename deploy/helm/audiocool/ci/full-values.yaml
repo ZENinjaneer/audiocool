@@ -1,0 +1,60 @@
+# Every option on, with invented names: for helm lint and the rendering tests (tests/).
+image:
+  repository: registry.test/audiocool/audiocool-desktop
+  tag: 1.1.0-cuda
+host: audiocool.corp.test
+auth:
+  oidc:
+    issuerUrl: https://sso.corp.test/realms/demo
+    usersGroup: /audiocool-users
+    adminsGroup: /audiocool-admins
+    jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+    clients: audiocool,audiocool-cli
+    caBundle:
+      configMap: corp-ca
+oauth2Proxy:
+  existingSecret: audiocool-oauth2-proxy
+models:
+  parts: [text-reader, voiceprint, summaries]
+  speech:
+    - repo: nvidia/parakeet-tdt-0.6b-v3
+      revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+  verifyOnStart: true
+summaries:
+  enabled: true
+gpu:
+  enabled: true
+  count: 2
+  runtimeClassName: nvidia
+nodeSelector:
+  nvidia.com/gpu.present: "true"
+tolerations:
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule
+app:
+  threads: "8"
+  publicUrl: https://audiocool.corp.test
+  trustedProxies: [10.244.0.0/16]
+  tokensLapseDays: 14
+copyIn:
+  enabled: true
+  subject: 0f8fad5b-d9cb-469f-a165-70867728950e
+  username: ada
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  tls:
+    - secretName: audiocool-tls
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  egressTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: sso

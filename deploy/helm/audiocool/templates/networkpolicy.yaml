@@ -1,0 +1,79 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $v := .Values -}}
+{{- $np := $v.networkPolicy -}}
+# The server: reached only by the proxy (or, without one, by what ingressFrom names); it reaches
+# DNS and what egressTo names, and nothing else: its models are on its volume.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "audiocool.fullname" . }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {port: http, protocol: TCP}
+      {{- if $v.oauth2Proxy.enabled }}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "audiocool.selectorLabels" (dict "root" . "component" "oauth2-proxy") | nindent 14 }}
+      {{- else if $np.ingressFrom }}
+      from:
+        {{- toYaml $np.ingressFrom | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- include "audiocool.dnsEgress" . | nindent 4 }}
+    {{- with $np.egressTo }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+{{- if $v.oauth2Proxy.enabled }}
+---
+# The proxy: reached by the ingress controller or gateway (ingressFrom); it reaches the provider
+# and the server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "audiocool.fullname" . }}-oauth2-proxy
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "oauth2-proxy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "oauth2-proxy") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: http, protocol: TCP}
+      {{- with $np.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+---
+# The models Job: reached by nothing. It goes out to download, and nowhere when it waits for a
+# bundle copied in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "audiocool.fullname" . }}-models
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "models") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "models") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- if or (eq $v.models.fill.source "huggingface") $v.models.fill.bundle.url }}
+    - {}
+    {{- else }}
+    {{- include "audiocool.dnsEgress" . | nindent 4 }}
+    {{- end }}
+{{- end }}

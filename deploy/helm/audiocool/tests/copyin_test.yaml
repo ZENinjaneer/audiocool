@@ -1,0 +1,94 @@
+suite: moving a single-user library into a person's space (the copy-in Job)
+templates:
+  - templates/copy-in-job.yaml
+values: [values/base.yaml]
+release:
+  name: ac
+tests:
+  - it: is not there unless asked for
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: copies into the space of the person named, at the chart's own issuer
+    set:
+      copyIn.enabled: true
+      copyIn.subject: 0f8fad5b-d9cb-469f-a165-70867728950e
+      copyIn.username: ada
+    documentIndex: 1
+    asserts:
+      - isKind: {of: Job}
+      - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-copy-in-[0-9a-f]{8}$"}
+      - equal: {path: "spec.template.spec.containers[0].command", value: [python, /etc/audiocool/copy-in/copy-in.py, receive]}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--issuer=https://sso.corp.test/realms/demo"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--subject=0f8fad5b-d9cb-469f-a165-70867728950e"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--home=/settings"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--library=/library"}
+      - equal: {path: spec.backoffLimit, value: 0}
+
+  - it: holds the library only in its own pod, which meets the restricted standard
+    set:
+      copyIn.enabled: true
+      copyIn.subject: a-person
+      copyIn.username: ada
+    documentIndex: 1
+    asserts:
+      - contains: {path: "spec.template.spec.volumes", content: {name: incoming, emptyDir: {sizeLimit: 20Gi}}}
+      - contains: {path: "spec.template.spec.volumes", content: {name: library, persistentVolumeClaim: {claimName: ac-audiocool-library}}}
+      - contains: {path: "spec.template.spec.volumes", content: {name: settings, persistentVolumeClaim: {claimName: ac-audiocool-settings}}}
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - contains: {path: "spec.template.spec.containers[0].securityContext.capabilities.drop", content: ALL}
+      - equal:
+          path: spec.template.spec.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.labelSelector.matchLabels
+          value: {app.kubernetes.io/name: audiocool, app.kubernetes.io/instance: ac, app.kubernetes.io/component: server}
+
+  - it: carries its script, the chart's own
+    set:
+      copyIn.enabled: true
+      copyIn.subject: a-person
+      copyIn.username: ada
+    documentIndex: 0
+    asserts:
+      - isKind: {of: ConfigMap}
+      - matchRegex: {path: 'data["copy-in.py"]', pattern: "def receive"}
+
+  # Named by a hash of its pod as rendered: a Job's pod can't be changed, so whatever is changed
+  # gives another Job (deploy/tests/test_copy_in_job.py renders it with one value changed at a time
+  # and compares the names). The Job, its script and its NetworkPolicy have the one name.
+  - it: is named by a hash of its pod
+    set:
+      copyIn.enabled: true
+      copyIn.subject: a-person
+      copyIn.username: ada
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-copy-in-[0-9a-f]{8}$"}
+      - matchRegex: {path: "spec.template.spec.volumes[4].configMap.name", pattern: "^ac-audiocool-copy-in-[0-9a-f]{8}$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--username=ada"}
+
+  - it: keeps the name short enough for a Job's pods' labels, with a long release name
+    release:
+      name: a-release-name-that-is-long-indeed-and-goes-on-and
+    set:
+      copyIn.enabled: true
+      copyIn.subject: a-person
+      copyIn.username: ada
+    documentIndex: 1
+    asserts:
+      - matchRegex: {path: metadata.name, pattern: "^[a-z0-9][-a-z0-9]{0,42}[a-z0-9]-copy-in-[0-9a-f]{8}$"}
+
+  - it: is shut off from every network, with NetworkPolicies on
+    set:
+      copyIn.enabled: true
+      copyIn.subject: a-person
+      copyIn.username: ada
+      networkPolicy.enabled: true
+      networkPolicy.egressTo: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sso}}}]
+    documentIndex: 2
+    asserts:
+      - isKind: {of: NetworkPolicy}
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+      - equal: {path: spec.ingress, value: []}
+      - equal: {path: spec.egress, value: []}
+      - equal: {path: 'spec.podSelector.matchLabels["app.kubernetes.io/component"]', value: copy-in}

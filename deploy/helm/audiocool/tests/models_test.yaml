@@ -1,0 +1,84 @@
+suite: the models Job
+templates:
+  - templates/models-job.yaml
+values: [values/base.yaml]
+release:
+  name: ac
+tests:
+  - it: downloads what the values name, every file checked
+    asserts:
+      - equal:
+          path: "spec.template.spec.containers[0].command"
+          value: [python, -m, audiocool_desktop.model_volume, fetch, --into, /models]
+      - equal:
+          path: "spec.template.spec.containers[0].args"
+          value: [text-reader, voiceprint, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: HF_HUB_OFFLINE, value: "0"}}
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: models, mountPath: /models}}
+      - equal: {path: spec.template.spec.restartPolicy, value: Never}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  # A Job's pod can't be changed: other models, or another image, are another Job, and values its
+  # pod doesn't hold leave the Job that ran alone on an upgrade.
+  - it: is named by what it fills
+    asserts:
+      - equal: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
+
+  - it: is the same Job when other values change
+    set:
+      app.threads: "4"
+      host: other.corp.test
+    asserts:
+      - equal: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
+
+  - it: is another Job for another revision
+    set:
+      models.speech:
+        - repo: nvidia/parakeet-tdt-0.6b-v3
+          revision: 7c35754d166cca382ad1e53e68b01e7c575f3a1d
+    asserts:
+      - notEqual: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
+      - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-models-[0-9a-f]{8}$"}
+
+  # An upgrade to a new image while the last Job is still kept failed on the GPU kind cluster
+  # ("field is immutable") when the Job was named by its models alone.
+  - it: is another Job for another image
+    set:
+      image.tag: another
+    asserts:
+      - notEqual: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
+      - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-models-[0-9a-f]{8}$"}
+
+  - it: uses a mirror and a token when given them
+    set:
+      models.fill.hfEndpoint: https://hf-mirror.corp.test
+      models.fill.hfTokenSecret: hf-token
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: HF_ENDPOINT, value: "https://hf-mirror.corp.test"}}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: HF_TOKEN, valueFrom: {secretKeyRef: {name: hf-token, key: HF_TOKEN}}}
+
+  - it: waits for a bundle copied in, then checks it against the values
+    set:
+      models.fill.source: bundle
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].command[0]", value: sh}
+      - equal:
+          path: "spec.template.spec.containers[0].args"
+          value: [/models/.incoming/audiocool-models.tar, "--wait=86400", text-reader, voiceprint, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+
+  - it: takes a bundle from an address inside the cluster's network, with its checksum
+    set:
+      models.fill.source: bundle
+      models.fill.bundle.url: http://files.corp.test/audiocool-models.tar
+      models.fill.bundle.sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].args[0]", value: "http://files.corp.test/audiocool-models.tar"}
+      - equal: {path: "spec.template.spec.containers[0].args[1]", value: "--sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+
+  - it: is not there when the volume is filled some other way
+    set:
+      models.fill.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}

@@ -1,0 +1,64 @@
+suite: deploy review of stage 1c (each test is the behaviour a finding asks for, so it fails on the tree as reviewed)
+templates:
+  - templates/validate.yaml
+  - templates/deployment.yaml
+  - templates/oauth2-proxy.yaml
+  - templates/models-job.yaml
+tests:
+  # D1. The server's argparse takes any unambiguous start of a long option, so "--remote" (or
+  # "--r") is --remote-ui. The chart's guard only looks for the whole word.
+  - it: (D1) refuses --remote, an abbreviation of --remote-ui, in app.extraArgs
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--remote]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  - it: (D1) refuses --r, the shortest abbreviation of --remote-ui
+    template: templates/validate.yaml
+    values: [values/base.yaml]
+    set:
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      app.extraArgs: [--r]
+    asserts:
+      - failedTemplate:
+          errorPattern: "--remote-ui is not allowed"
+
+  # D3. Values rendered into the proxy's args without quoting could carry a YAML list item of
+  # their own, which the extraArgs guard never sees: the schema refuses whitespace in them but
+  # single spaces, and every value is quoted besides.
+  - it: (D3) refuses a newline in oauth2Proxy.scope
+    template: templates/oauth2-proxy.yaml
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.scope: "openid\n            - --pass-authorization-header=true"
+    asserts:
+      - failedTemplate:
+          errorPattern: "oauth2Proxy/scope"
+
+  - it: (D3) refuses a newline in auth.oidc.groupsClaim
+    template: templates/oauth2-proxy.yaml
+    values: [values/base.yaml]
+    set:
+      auth.oidc.groupsClaim: "groups\n            - --skip-auth-route=^/"
+    asserts:
+      - failedTemplate:
+          errorPattern: "groupsClaim"
+
+  - it: (D3) a value with a colon in it stays one argument
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    values: [values/base.yaml]
+    set:
+      oauth2Proxy.scope: "openid: x"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--scope=openid: x"

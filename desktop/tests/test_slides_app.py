@@ -558,6 +558,8 @@ def test_the_reading_of_their_words_makes_way_too_and_keeps_nothing_of_its_own(e
     before, pictures = env.ui("GET", f"/sessions/{sid}").json()["slides"], pictures_of(env, sid)
     recording = {"now": False}
     monkeypatch.setattr(type(env.app.streams), "busy", property(lambda self: recording["now"]))
+    # (And whose it is, as the queue asks while it holds that person's jobs: the single-user app's.)
+    monkeypatch.setattr(type(env.app.streams), "owners", lambda self: {""} if recording["now"] else set())
 
     def reading(picture, reader):
         recording["now"] = True  # a recording starts while the first new slide is read

@@ -21,6 +21,10 @@ fastapi==0.142.2
 uvicorn[standard]==0.54.0
 segno==1.6.6            # pairing QR code (pure Python)
 
+# Sign-in through a provider (auth.py; off unless the AUDIOCOOL_OIDC_* settings are given)
+PyJWT==2.15.1           # checks the provider's signed tokens
+cryptography==51.0.1    # the signature algorithms of those tokens (RSA, EC, Ed25519) for PyJWT
+
 # Tests
 pytest==9.1.1
 httpx==0.28.1

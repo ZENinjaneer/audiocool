@@ -888,6 +888,8 @@ button.quote:hover .chip { color: var(--accent-text); }
 .job:last-child { border-bottom: 0; }
 .job .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job .err-text { color: var(--err); font-size: 13px; word-break: break-word; }
+/* A person on the admin's list whose pairing code and agent token have stopped working. */
+.account .err-text { color: var(--err); }
 .job-head { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 650; background: var(--bg-sunken); }
 /* A meeting's work as one group: its row, then its steps under it while it is open. */
 .job-group { border-bottom: 1px solid var(--border); }
@@ -912,6 +914,8 @@ button.quote:hover .chip { color: var(--accent-text); }
 .job.step { padding-top: 7px; padding-bottom: 7px; font-size: 13.5px; }
 .job.step > div:nth-child(2) { padding-left: 22px; border-left: 2px solid var(--border); margin-left: 6px; }
 .job-group.open > .job.step:last-child { padding-bottom: 12px; }
+/* How many jobs are ahead of a waiting one (a server several people use). */
+.job .ahead { margin-top: 3px; white-space: nowrap; }
 .step-name { font-weight: 560; color: var(--text); }
 .step-state { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); font-weight: 560; padding-left: 10px; }
 .step-state svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }

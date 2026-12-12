@@ -7,6 +7,7 @@ tests can run with a fake engine.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -39,6 +40,37 @@ class ModelSpec:
     #: About the most it takes of a GPU's memory, in MiB: it goes on the GPU with the most free
     #: memory that has this much free (gpus.py).
     gpu_mib: int = 0
+
+
+def share_threads(share: float) -> Callable[[], None]:
+    """Has PyTorch's work on the calling thread use ``share`` of the threads it has now, and
+    returns what puts that back. For a job that runs on the processor beside the live text,
+    which keeps all of its own: with both models on all of the processor's threads, the live
+    text fell further behind, and the job was no faster for it. PyTorch's number of threads is
+    each thread's own, but a
+    thread that hasn't used PyTorch yet takes the number set last, by whichever thread: so that
+    is set back at once, from a thread of its own, and the live text's next thread has all of
+    them. Nothing where PyTorch isn't loaded (no model that uses it is)."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return lambda: None
+    before = torch.get_num_threads()
+    torch.set_num_threads(max(1, int(before * share)))
+    _set_threads_for_new(torch, before)
+    log.info("A job beside the live text has %d of the processor's %d threads", torch.get_num_threads(), before)
+
+    def back() -> None:
+        torch.set_num_threads(before)
+
+    return back
+
+
+def _set_threads_for_new(torch, count: int) -> None:
+    """Sets the number of threads that a thread that hasn't used PyTorch yet takes, and leaves
+    the calling thread's as it is."""
+    setter = threading.Thread(target=torch.set_num_threads, args=(count,), name="torch-threads", daemon=True)
+    setter.start()
+    setter.join()
 
 
 def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> ModelSpec:
@@ -247,6 +279,47 @@ class Registry:
         log.info("%s goes to GPU %d, which has %.1f GB free: the one it was on no longer has room for it",
                  spec.name, gpu.index, gpu.free_mib / 1024)
         return f"cuda:{gpu.cuda}"
+
+    @property
+    def loaded(self) -> Engine | None:
+        """The engine loaded now, if any."""
+        return self._engine
+
+    def place_apart(self, spec: ModelSpec, away: str | None, away_gpu: int | None = None) -> str | None:
+        """Where an engine of its own for ``spec`` can be loaded beside an engine that is in use
+        on ``away`` ("cuda" or "cpu"; on the GPU numbered ``away_gpu``, where that is known):
+        the live text's, which nothing else is to take a GPU's memory from. That is a GPU other
+        than its one with room for the model (gpus.best), else the CPU, where the model can run
+        there: beside the other engine too, where that is on the CPU (a server with no GPU, or
+        none with room), which then shares the processor with it (``share_threads``). None
+        where there is no such place now: a model that runs only on a GPU, with none free. A
+        GPU that can't be told from the other engine's (nvidia-smi can't say which it is) is
+        not taken."""
+        if self.device_for(spec) == "cuda":
+            found = self._nvidia_smi() or []
+            if away != "cuda":
+                gpu = gpus.best(found, spec.gpu_mib)
+                if gpu is not None:
+                    return f"cuda:{gpu.cuda}"
+                if not found:
+                    return "cuda"  # no word of which GPUs there are: CUDA's first, as _place has it
+            elif away_gpu is not None:
+                gpu = gpus.best([g for g in found if g.cuda != away_gpu], spec.gpu_mib)
+                if gpu is not None:
+                    return f"cuda:{gpu.cuda}"
+        if spec.gpu_only:
+            return None
+        return "cpu"
+
+    def hand_over(self, engine: Engine) -> bool:
+        """Lets go of the loaded engine, if it is ``engine``, without unloading it: a job that has
+        it goes on with it as an engine of its own, and the next to ask for its model here gets
+        another (the live text, beside that job). The job unloads it when it is done."""
+        with self._lock:
+            if self._engine is not engine:
+                return False
+            self._engine = None
+            return True
 
     def is_loaded(self, model_id: str) -> bool:
         e = self._engine

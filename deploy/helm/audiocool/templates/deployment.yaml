@@ -1,0 +1,212 @@
+{{- $v := .Values -}}
+{{- $oidc := $v.auth.oidc -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "audiocool.fullname" . }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  # One server: its volumes are mounted by one pod at a time, and its job queue is in one SQLite
+  # file. An upgrade stops the old pod before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "audiocool.labels" (dict "root" . "component" "server") | nindent 8 }}
+        {{- with $v.app.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $v.app.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "audiocool.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $v.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if and $v.gpu.enabled $v.gpu.runtimeClassName }}
+      runtimeClassName: {{ $v.gpu.runtimeClassName }}
+      {{- end }}
+      securityContext:
+        {{- include "audiocool.podSecurityContext" . | nindent 8 }}
+      # Long enough for a job in progress to be put back in the queue.
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # The server starts once the models Job has filled the volume with what these values name.
+        - name: wait-for-models
+          image: {{ include "audiocool.image" . }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: ["python", "-m", "audiocool_desktop.model_volume", "wait", "--into", "/models", "--timeout", "600"]
+          args:
+            {{- include "audiocool.modelArgs" . | nindent 12 }}
+          securityContext:
+            {{- include "audiocool.securityContext" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+        {{- if $v.models.verifyOnStart }}
+        - name: verify-models
+          image: {{ include "audiocool.image" . }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: ["python", "-m", "audiocool_desktop.model_volume", "verify", "--into", "/models"]
+          securityContext:
+            {{- include "audiocool.securityContext" . | nindent 12 }}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+        {{- end }}
+      containers:
+        - name: server
+          image: {{ include "audiocool.image" . }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          command: ["python", "-m", "audiocool_desktop"]
+          args:
+            - --no-prefetch
+            - {{ printf "--port=%v" $v.app.port | quote }}
+            - {{ printf "--log-level=%s" $v.app.logLevel | quote }}
+            # Requests come from other pods (the proxy's), by the name people open it by. With sign-in
+            # on, every request needs a sign-in whoever sends it; without it, the web UI answers its
+            # own pod only (kubectl port-forward): never --remote-ui.
+            - {{ printf "--allow-host=%s" $v.host | quote }}
+            {{- range $v.app.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            {{- /* Sign-in is on as soon as any AUDIOCOOL_OIDC_ variable is there, and an empty one
+                   stops the server: each is rendered with a value, or the render fails. */}}
+            {{- if $oidc.issuerUrl }}
+            - {name: AUDIOCOOL_OIDC_ISSUER, value: {{ $oidc.issuerUrl | quote }}}
+            - {name: AUDIOCOOL_OIDC_AUDIENCE, value: {{ required "auth.oidc.audience is required" $oidc.audience | quote }}}
+            - {name: AUDIOCOOL_OIDC_USERS_GROUP, value: {{ required "auth.oidc.usersGroup is required" $oidc.usersGroup | quote }}}
+            {{- with $oidc.adminsGroup }}
+            - {name: AUDIOCOOL_OIDC_ADMINS_GROUP, value: {{ . | quote }}}
+            {{- end }}
+            - {name: AUDIOCOOL_OIDC_GROUPS_CLAIM, value: {{ required "auth.oidc.groupsClaim is required" $oidc.groupsClaim | quote }}}
+            {{- with $oidc.jwksUrl }}
+            - {name: AUDIOCOOL_OIDC_JWKS_URL, value: {{ . | quote }}}
+            {{- end }}
+            {{- with default (ternary $v.oauth2Proxy.clientId "" $v.oauth2Proxy.enabled) $oidc.clients }}
+            # Only tokens the proxy's client was issued.
+            - {name: AUDIOCOOL_OIDC_CLIENTS, value: {{ . | quote }}}
+            {{- end }}
+            {{- if $oidc.jwksFile.configMap }}
+            - {name: AUDIOCOOL_OIDC_JWKS_FILE, value: /etc/audiocool/provider-keys/jwks.json}
+            {{- end }}
+            {{- if $oidc.insecureHttp }}
+            - {name: AUDIOCOOL_OIDC_INSECURE_HTTP, value: "yes"}
+            {{- end }}
+            # A person's pairing code and agent tokens lapse after this many days without a browser sign-in.
+            - {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: {{ $v.app.tokensLapseDays | quote }}}
+            {{- with include "audiocool.signOutUrl" . }}
+            # Where the page's Sign out goes: the proxy's sign-out, which ends the provider's session too.
+            - {name: AUDIOCOOL_SIGNOUT_URL, value: {{ . | quote }}}
+            {{- end }}
+            {{- end }}
+            # The address the Pair page shows the phone.
+            - {name: AUDIOCOOL_PUBLIC_URL, value: {{ include "audiocool.publicUrl" . | quote }}}
+            {{- with $v.app.trustedProxies }}
+            - {name: AUDIOCOOL_TRUSTED_PROXIES, value: {{ join "," . | quote }}}
+            {{- end }}
+            {{- include "audiocool.caEnv" . | nindent 12 }}
+            {{- if $v.app.threads }}
+            - {name: OMP_NUM_THREADS, value: {{ $v.app.threads | quote }}}
+            {{- end }}
+            {{- with $v.app.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $v.app.port }}
+              protocol: TCP
+          {{- /* With sign-in on, only /healthz and /readyz answer without a token. Without it the
+                 web UI answers only the pod's own loopback, not the kubelet: the port is checked. */}}
+          {{- $signIn := not (empty $oidc.issuerUrl) }}
+          {{- $alive := dict "tcpSocket" (dict "port" "http") }}
+          {{- $ready := dict "tcpSocket" (dict "port" "http") }}
+          {{- if $v.app.probePath }}
+          {{- $alive = dict "httpGet" (dict "path" $v.app.probePath "port" "http") }}
+          {{- $ready = $alive }}
+          {{- else if $signIn }}
+          {{- $alive = dict "httpGet" (dict "path" "/healthz" "port" "http") }}
+          {{- $ready = dict "httpGet" (dict "path" "/readyz" "port" "http") }}
+          {{- end }}
+          startupProbe:
+            {{- toYaml $alive | nindent 12 }}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            {{- toYaml $ready | nindent 12 }}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            {{- toYaml $alive | nindent 12 }}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            {{- include "audiocool.securityContext" . | nindent 12 }}
+          resources:
+            {{- $resources := deepCopy $v.app.resources }}
+            {{- if $v.gpu.enabled }}
+            {{- $limits := default dict $resources.limits }}
+            {{- $_ := set $limits $v.gpu.resourceName $v.gpu.count }}
+            {{- $_ := set $resources "limits" $limits }}
+            {{- end }}
+            {{- toYaml $resources | nindent 12 }}
+          volumeMounts:
+            - {name: library, mountPath: /library}
+            - {name: settings, mountPath: /settings}
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if $v.summaries.enabled }}
+            # summaries.py keeps llama.cpp, the model, its log and its pid in one folder: the
+            # folder is the pod's own, the two big things in it the models volume's, read-only.
+            - {name: summaries, mountPath: /opt/audiocool/desktop/.cache/summaries}
+            - {name: models, mountPath: /opt/audiocool/desktop/.cache/summaries/{{ $v.summaries.llamaDir }}, subPath: summaries/{{ $v.summaries.llamaDir }}, readOnly: true}
+            - {name: models, mountPath: /opt/audiocool/desktop/.cache/summaries/{{ $v.summaries.modelFile }}, subPath: summaries/{{ $v.summaries.modelFile }}, readOnly: true}
+            {{- end }}
+            {{- include "audiocool.caMount" . | nindent 12 }}
+            {{- include "audiocool.jwksMount" . | nindent 12 }}
+      volumes:
+        - name: library
+          persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" . "name" "library") }}}
+        - name: settings
+          persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" . "name" "settings") }}}
+        - name: models
+          persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" . "name" "models") }}, readOnly: true}
+        - name: tmp
+          emptyDir: {sizeLimit: {{ $v.tmp.sizeLimit }}}
+        {{- if $v.summaries.enabled }}
+        - name: summaries
+          emptyDir: {sizeLimit: 1Gi}
+        {{- end }}
+        {{- include "audiocool.caVolume" . | nindent 8 }}
+        {{- include "audiocool.jwksVolume" . | nindent 8 }}
+      {{- with $v.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $v.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

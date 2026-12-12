@@ -1,0 +1,9 @@
+# Not part of the packaged chart: its tests and the values they use.
+tests/
+ci/
+.DS_Store
+*.swp
+*~
+# Bytecode left by deploy/tests, which imports files/copy-in.py.
+__pycache__/
+*.pyc

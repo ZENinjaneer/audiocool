@@ -1,0 +1,153 @@
+{{- if .Values.oauth2Proxy.enabled }}
+{{- $v := .Values -}}
+{{- $p := $v.oauth2Proxy -}}
+{{- $scheme := ternary "https" "http" $v.https -}}
+{{- $name := printf "%s-oauth2-proxy" (include "audiocool.fullname" .) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "oauth2-proxy") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "oauth2-proxy") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "audiocool.labels" (dict "root" . "component" "oauth2-proxy") | nindent 8 }}
+      annotations:
+        # A changed setting restarts the proxy.
+        checksum/args: {{ toJson $p | sha256sum | trunc 16 }}
+    spec:
+      serviceAccountName: {{ include "audiocool.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $v.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "audiocool.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: oauth2-proxy
+          image: {{ printf "%s:%s" $p.image.repository $p.image.tag | quote }}
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          # Every value is quoted, so that none can end its line and add an argument of its own.
+          args:
+            - --http-address=0.0.0.0:4180
+            {{- if $p.trustedProxyIps }}
+            # X-Forwarded-* headers are believed from these addresses only (the ingress controller's),
+            # never from whoever else reaches the proxy: the path it matches skipAuthRoutes against
+            # would otherwise be any caller's X-Forwarded-Uri.
+            - --reverse-proxy=true
+            {{- range $p.trustedProxyIps }}
+            - {{ printf "--trusted-proxy-ip=%s" . | quote }}
+            {{- end }}
+            {{- else }}
+            # No X-Forwarded-* header is believed, from anybody (README.md, "The proxy").
+            - --reverse-proxy=false
+            {{- end }}
+            - {{ printf "--upstream=http://%s:%v/" (include "audiocool.fullname" .) $v.app.port | quote }}
+            - --provider=keycloak-oidc
+            - {{ printf "--oidc-issuer-url=%s" $v.auth.oidc.issuerUrl | quote }}
+            - {{ printf "--client-id=%s" $p.clientId | quote }}
+            # Both secrets are read from the Secret's files, so they are on no command line.
+            - --client-secret-file=/etc/oauth2-proxy/client-secret
+            - --cookie-secret-file=/etc/oauth2-proxy/cookie-secret
+            - --code-challenge-method=S256
+            - {{ printf "--scope=%s" $p.scope | quote }}
+            - {{ printf "--oidc-groups-claim=%s" $v.auth.oidc.groupsClaim | quote }}
+            # The proxy lets in whoever signs in at the provider, and the server turns away whoever
+            # is in neither group, on every request. So a browser sign-in of somebody who has left
+            # the users group reaches the server, which stops their phone's code and agents' token
+            # at once (app.tokensLapseDays); refused at the proxy, it never would.
+            - --email-domain=*
+            - {{ printf "--redirect-url=%s" (default (printf "%s://%s/oauth2/callback" $scheme $v.host) $p.redirectUrl) | quote }}
+            - {{ printf "--whitelist-domain=%s" $v.host | quote }}
+            - --cookie-secure={{ $v.https }}
+            - --cookie-samesite=lax
+            - {{ printf "--cookie-refresh=%s" $p.cookieRefresh | quote }}
+            - {{ printf "--cookie-expire=%s" $p.cookieExpire | quote }}
+            - --skip-provider-button=true
+            {{- if $p.endProviderSession }}
+            # Sign out (/oauth2/sign_out) ends the session at the provider too, with the person's ID
+            # token, before the proxy's cookie goes: whoever uses that browser next is asked for a
+            # password, rather than signed straight back in as them (the provider button is skipped).
+            - {{ printf "--backend-logout-url=%s" (include "audiocool.endSessionUrl" .) | quote }}
+            {{- end }}
+            # The server verifies the access token itself (auth.py): it gets it, and not the ID token,
+            # which --pass-authorization-header would send (left at its default, off).
+            - --pass-access-token=true
+            - --set-xauthrequest=false
+            # A program with a provider token gets through; the server checks it again.
+            - --skip-jwt-bearer-tokens=true
+            # Requests of the page and of programs get 401 rather than a sign-in page.
+            {{- range $p.apiRoutes }}
+            - {{ printf "--api-route=%s" . | quote }}
+            {{- end }}
+            # What passes without a sign-in at the proxy: the server's health checks, and the
+            # phone's API and the agents' endpoint, where the server takes each person's own
+            # pairing code or agent token, and checks it itself.
+            {{- range $p.skipAuthRoutes }}
+            - {{ printf "--skip-auth-route=%s" . | quote }}
+            {{- end }}
+            # On those, the proxy drops any X-Forwarded-Access-Token a client sent (its default,
+            # set here so that nobody turns it off by accident).
+            - --skip-auth-strip-headers=true
+            # Uploads of a meeting's recording take longer than the proxy's 30 s.
+            - --upstream-timeout=1h
+            - --silence-ping-logging=true
+            {{- range $p.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- if $v.auth.oidc.caBundle.configMap }}
+          env:
+            {{- include "audiocool.caEnv" . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 4180
+              protocol: TCP
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 30
+          securityContext:
+            {{- include "audiocool.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - {name: secrets, mountPath: /etc/oauth2-proxy, readOnly: true}
+            {{- include "audiocool.caMount" . | nindent 12 }}
+      volumes:
+        - name: secrets
+          secret:
+            secretName: {{ required "oauth2Proxy.existingSecret: name the Secret holding client-secret and cookie-secret" $p.existingSecret }}
+            # Readable by the pod's group (fsGroup), not by others.
+            defaultMode: 0440
+            items:
+              - {key: client-secret, path: client-secret}
+              - {key: cookie-secret, path: cookie-secret}
+        {{- include "audiocool.caVolume" . | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "oauth2-proxy") | nindent 4 }}
+spec:
+  type: {{ $v.service.type }}
+  selector:
+    {{- include "audiocool.selectorLabels" (dict "root" . "component" "oauth2-proxy") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $v.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

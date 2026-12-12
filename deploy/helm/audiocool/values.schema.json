@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AudioCool chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
+        "limits": {"type": "object", "additionalProperties": {"type": ["string", "number"]}}
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "accessModes"],
+      "properties": {
+        "existingClaim": {"type": "string"},
+        "storageClass": {"type": "string"},
+        "accessModes": {
+          "type": "array", "minItems": 1,
+          "items": {"enum": ["ReadWriteOnce", "ReadWriteOncePod", "ReadWriteMany", "ReadOnlyMany"]}
+        },
+        "size": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$"}
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9._/:-]*)?$", "description": "registry/name, as docker takes it: nothing else."},
+        "tag": {"type": "string", "not": {"const": "latest"}, "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[0-9a-f]{64})?)?$", "description": "A tag, with its digest after @ if you like: nothing else."},
+        "pullPolicy": {"enum": ["IfNotPresent", "Never"]}
+      }
+    },
+    "name": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$", "maxLength": 63},
+    "objectName": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$", "maxLength": 253, "description": "A Kubernetes object's name."},
+    "fileKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]*$", "description": "A ConfigMap's key."},
+    "quantity": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$"}
+  },
+  "properties": {
+    "image": {"$ref": "#/$defs/image"},
+    "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"]}},
+    "nameOverride": {"$ref": "#/$defs/name"},
+    "fullnameOverride": {"$ref": "#/$defs/name"},
+    "commonLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "host": {
+      "type": "string",
+      "description": "The name people open AudioCool by: no scheme, port or path.",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+    },
+    "https": {"type": "boolean"},
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+        "logLevel": {"enum": ["debug", "info", "warning", "error"]},
+        "probePath": {"type": "string", "pattern": "^(/.*)?$"},
+        "threads": {"type": ["string", "integer"], "pattern": "^[0-9]*$"},
+        "publicUrl": {"type": "string", "pattern": "^(https?://[^/\\s\\\\@?#:]+(:[0-9]{1,5})?)?$", "description": "scheme://name[:port], no path, as the server takes it (AUDIOCOOL_PUBLIC_URL)."},
+        "trustedProxies": {"type": "array", "items": {"type": "string", "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?|(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(:[0-9A-Fa-f]{1,4}){1,6}|:((:[0-9A-Fa-f]{1,4}){1,7}|:))(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)$", "description": "IPv4 or IPv6 addresses or networks, as the server takes them (AUDIOCOOL_TRUSTED_PROXIES); an IPv6 address has one :: at most."}},
+        "tokensLapseDays": {"type": "integer", "minimum": 1, "maximum": 99999, "description": "Days without a browser sign-in after which a person's pairing code and agent tokens stop working."},
+        "signOutUrl": {"type": "string", "pattern": "^(https?://[^/\\s\\\\@?#:]+(:[0-9]{1,5})?([/?#][^\\s\\\\\\x00-\\x1f\\x7f]*)?|/([^/\\s\\\\\\x00-\\x1f\\x7f][^\\s\\\\\\x00-\\x1f\\x7f]*)?)?$", "description": "Where the page's Sign out link goes, as the server takes it (AUDIOCOOL_SIGNOUT_URL): an http(s) address or a path on the server; empty: the proxy's sign-out."},
+        "extraArgs": {"type": "array", "items": {"type": "string"}},
+        "extraEnv": {"type": "array", "items": {"type": "object", "required": ["name"]}},
+        "resources": {"$ref": "#/$defs/resources"},
+        "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "podLabels": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["library", "settings", "models"],
+      "properties": {
+        "library": {"$ref": "#/$defs/claim"},
+        "settings": {"$ref": "#/$defs/claim"},
+        "models": {"$ref": "#/$defs/claim"}
+      }
+    },
+    "tmp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"sizeLimit": {"$ref": "#/$defs/quantity"}}
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowNoSpeech": {"type": "boolean", "description": "Fill the volume without a speech model, which nothing can then transcribe with (a test of the filling)."},
+        "parts": {
+          "type": "array", "uniqueItems": true,
+          "items": {"enum": ["text-reader", "voiceprint", "summaries"]}
+        },
+        "speech": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["repo", "revision"],
+            "properties": {
+              "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"},
+              "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A commit's full id: a branch or tag can move."}
+            }
+          }
+        },
+        "fill": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "source": {"enum": ["huggingface", "bundle"]},
+            "hfEndpoint": {"type": "string", "pattern": "^(https?://.+)?$"},
+            "hfTokenSecret": {"type": "string"},
+            "bundle": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {"type": "string", "pattern": "^(https?://.+)?$"},
+                "sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},
+                "waitSeconds": {"type": "integer", "minimum": 1}
+              }
+            },
+            "backoffLimit": {"type": "integer", "minimum": 0},
+            "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+            "ttlSecondsAfterFinished": {"type": "integer", "minimum": 0},
+            "resources": {"$ref": "#/$defs/resources"}
+          }
+        },
+        "verifyOnStart": {"type": "boolean"}
+      }
+    },
+    "summaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "llamaDir": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "modelFile": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+      }
+    },
+    "gpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "resourceName": {"type": "string"},
+        "count": {"type": "integer", "minimum": 1},
+        "runtimeClassName": {"$ref": "#/$defs/objectName"}
+      }
+    },
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array", "items": {"type": "object"}},
+    "affinity": {"type": "object"},
+    "allowNoSignIn": {"type": "boolean", "description": "Render the single-user server, with no sign-in, reached by kubectl port-forward only."},
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuerUrl": {"type": "string", "pattern": "^(https?://[^/].*[^/])?$", "description": "Exactly the tokens' iss: no trailing slash for Keycloak."},
+            "audience": {"type": "string"},
+            "usersGroup": {"type": "string", "pattern": "^(/[^/\\s].*)?$", "description": "Keycloak's full group path, with the leading slash: /audiocool-users."},
+            "adminsGroup": {"type": "string", "pattern": "^(/[^/\\s].*)?$", "description": "Keycloak's full group path, with the leading slash: /audiocool-admins."},
+            "groupsClaim": {"type": "string", "pattern": "^[^\\s]+$", "description": "The claim's name: no spaces."},
+            "jwksUrl": {"type": "string", "pattern": "^(https?://.+)?$"},
+            "jwksFile": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"configMap": {"$ref": "#/$defs/objectName"}, "key": {"$ref": "#/$defs/fileKey", "minLength": 1}}
+            },
+            "clients": {"type": "string", "pattern": "^([^,\\s]+(,[^,\\s]+)*)?$"},
+            "insecureHttp": {"type": "boolean"},
+            "caBundle": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"configMap": {"$ref": "#/$defs/objectName"}, "key": {"$ref": "#/$defs/fileKey"}}
+            }
+          }
+        }
+      }
+    },
+    "oauth2Proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/$defs/image"},
+        "clientId": {"type": "string"},
+        "redirectUrl": {"type": "string", "pattern": "^(https?://[^/\\s\\\\@?#:]+(:[0-9]{1,5})?/oauth2/callback)?$", "description": "scheme://name[:port]/oauth2/callback: the server's public address is taken from it, so it has no other path."},
+        "existingSecret": {"type": "string"},
+        "scope": {"type": "string", "pattern": "^[^\\s]+( [^\\s]+)*$", "description": "Scopes, one space between each."},
+        "trustedProxyIps": {"type": "array", "items": {"type": "string", "pattern": "^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$"}},
+        "trustedProxySetsForwardedUri": {"type": "boolean", "description": "Says that the controllers named in trustedProxyIps set X-Forwarded-Uri themselves, from the request they were sent."},
+        "cookieRefresh": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
+        "cookieExpire": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
+        "endProviderSession": {"type": "boolean"},
+        "endSessionUrl": {"type": "string", "pattern": "^(https?://\\S+)?$"},
+        "apiRoutes": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "skipAuthRoutes": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "extraArgs": {"type": "array", "items": {"type": "string", "pattern": "^--"}},
+        "resources": {"$ref": "#/$defs/resources"}
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"$ref": "#/$defs/objectName"},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tls": {"type": "array", "items": {"type": "object", "required": ["secretName"], "properties": {"secretName": {"$ref": "#/$defs/objectName"}}}}
+      }
+    },
+    "httpRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "parentRefs": {"type": "array", "items": {"type": "object", "required": ["name"]}}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ingressFrom": {"type": "array", "items": {"type": "object"}},
+        "egressTo": {"type": "array", "items": {"type": "object"}},
+        "dns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "namespace": {"type": "string"},
+            "podLabels": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "copyIn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "subject": {"type": "string", "pattern": "^\\S*$", "description": "The person's sub at the provider."},
+        "username": {"type": "string", "pattern": "^\\S*$", "description": "The person's username at the provider."},
+        "waitSeconds": {"type": "integer", "minimum": 60},
+        "sizeLimit": {"$ref": "#/$defs/quantity"},
+        "ttlSecondsAfterFinished": {"type": "integer", "minimum": 0},
+        "resources": {"$ref": "#/$defs/resources"}
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"create": {"type": "boolean"}, "name": {"type": "string"}}
+    },
+    "podSecurityContext": {
+      "type": "object",
+      "description": "Kept to the restricted pod security standard.",
+      "properties": {
+        "runAsNonRoot": {"const": true},
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "seccompProfile": {
+          "type": "object",
+          "properties": {"type": {"enum": ["RuntimeDefault", "Localhost"]}},
+          "required": ["type"]
+        }
+      },
+      "required": ["runAsNonRoot", "seccompProfile"]
+    },
+    "securityContext": {
+      "type": "object",
+      "description": "Kept to the restricted pod security standard.",
+      "properties": {
+        "allowPrivilegeEscalation": {"const": false},
+        "privileged": {"const": false},
+        "readOnlyRootFilesystem": {"type": "boolean"},
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "drop": {"type": "array", "contains": {"const": "ALL"}},
+            "add": {"type": "array", "items": {"const": "NET_BIND_SERVICE"}}
+          },
+          "required": ["drop"]
+        }
+      },
+      "required": ["allowPrivilegeEscalation", "capabilities"]
+    }
+  }
+}

@@ -1,0 +1,130 @@
+{{- if .Values.copyIn.enabled }}
+{{- /* Moves one person's single-user library into their space (files/copy-in.py, README.md,
+"Moving a library in"). The Job's pod mounts the server's library and settings volumes; it
+waits for the library to be copied into it while the server still runs, checks and unpacks it,
+and copies it into the space only once told that the server has stopped.
+
+A Job's pod can't be changed once it is made, so the Job (and its script and NetworkPolicy) is
+named by a hash of the whole of its pod as rendered and of the script it runs: whose space it
+copies into, the username, the image, the chart's version and every other value in it. Whatever
+is changed after a refusal gives another Job, which Helm puts in the place of the one that
+ended. The same values again give the same name, and Helm leaves an ended Job as it is:
+copyIn.enabled=false takes it out first. */ -}}
+{{- $pod := include "audiocool.copyInPod" (dict "root" . "script" "") -}}
+{{- $name := printf "%s-copy-in-%s" (include "audiocool.fullname" . | trunc 44 | trimSuffix "-") (printf "%s\n%s" $pod (.Files.Get "files/copy-in.py") | sha256sum | trunc 8) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "copy-in") | nindent 4 }}
+data:
+  copy-in.py: |
+    {{- .Files.Get "files/copy-in.py" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "copy-in") | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ add (mul .Values.copyIn.waitSeconds 2) 3600 }}
+  ttlSecondsAfterFinished: {{ .Values.copyIn.ttlSecondsAfterFinished }}
+  template:
+    {{- include "audiocool.copyInPod" (dict "root" . "script" $name) | nindent 4 }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The copy-in Job: reached by nothing, and reaches nothing (kubectl cp and exec go through the
+# kubelet, not the pod's network).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "copy-in") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "audiocool.selectorLabels" (dict "root" . "component" "copy-in") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+{{- end }}
+{{- end }}
+
+{{- /* The copy-in Job's pod: (dict "root" . "script" <the name of its script's ConfigMap>). */ -}}
+{{- define "audiocool.copyInPod" -}}
+{{- $root := .root -}}
+{{- $v := $root.Values -}}
+{{- $c := $v.copyIn -}}
+metadata:
+  labels:
+    {{- include "audiocool.labels" (dict "root" $root "component" "copy-in") | nindent 4 }}
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "audiocool.serviceAccountName" $root }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $v.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "audiocool.podSecurityContext" $root | nindent 4 }}
+  # Beside the server's pod where it runs, so that volumes one node at a time can mount are
+  # mounted by both while the library is copied in.
+  affinity:
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels:
+                {{- include "audiocool.selectorLabels" (dict "root" $root "component" "server") | nindent 16 }}
+  containers:
+    - name: copy-in
+      image: {{ include "audiocool.image" $root }}
+      imagePullPolicy: {{ $v.image.pullPolicy }}
+      command: ["python", "/etc/audiocool/copy-in/copy-in.py", "receive"]
+      args:
+        - --incoming=/incoming
+        - --staging=/incoming/staging
+        - {{ printf "--wait=%v" $c.waitSeconds | quote }}
+        - {{ printf "--issuer=%s" $v.auth.oidc.issuerUrl | quote }}
+        - {{ printf "--subject=%s" $c.subject | quote }}
+        - {{ printf "--username=%s" $c.username | quote }}
+        - --home=/settings
+        - --library=/library
+      securityContext:
+        {{- include "audiocool.securityContext" $root | nindent 8 }}
+      resources:
+        {{- toYaml $c.resources | nindent 8 }}
+      volumeMounts:
+        - {name: library, mountPath: /library}
+        - {name: settings, mountPath: /settings}
+        - {name: incoming, mountPath: /incoming}
+        - {name: tmp, mountPath: /tmp}
+        - {name: script, mountPath: /etc/audiocool/copy-in, readOnly: true}
+  volumes:
+    - name: library
+      persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" $root "name" "library") }}}
+    - name: settings
+      persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" $root "name" "settings") }}}
+    - name: incoming
+      emptyDir: {sizeLimit: {{ $c.sizeLimit }}}
+    - name: tmp
+      emptyDir: {sizeLimit: 1Gi}
+    - name: script
+      configMap: {name: {{ .script }}}
+  {{- with $v.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $v.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

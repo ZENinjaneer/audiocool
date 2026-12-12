@@ -1,0 +1,27 @@
+# The NVIDIA Container Runtime's settings inside the kind node (up.sh --gpu mounts this file at
+# /etc/nvidia-container-runtime/config.toml there). The node's containerd runs it for pods of the
+# RuntimeClass "nvidia". It works in CDI mode: the GPUs a pod is given (NVIDIA_VISIBLE_DEVICES,
+# which the device plugin sets) are looked up in /etc/cdi/nvidia.yaml, a spec of only the node's
+# GPUs that up.sh makes in the node, and their devices, libraries and hooks added to the pod's
+# container. Nothing in CDI mode touches cgroups, which a node of a rootless docker can't.
+
+# The device plugin asks for a pod's GPUs by this variable, in pods that aren't privileged.
+accept-nvidia-visible-devices-envvar-when-unprivileged = true
+accept-nvidia-visible-devices-as-volume-mounts = false
+supported-driver-capabilities = "compat32,compute,display,graphics,ngx,utility,video"
+
+[nvidia-container-cli]
+no-cgroups = true
+
+[nvidia-container-runtime]
+log-level = "info"
+mode = "cdi"
+runtimes = ["runc"]
+
+[nvidia-container-runtime.modes.cdi]
+annotation-prefixes = ["cdi.k8s.io/"]
+default-kind = "nvidia.com/gpu"
+spec-dirs = ["/etc/cdi"]
+
+[nvidia-ctk]
+path = "/usr/bin/nvidia-ctk"

@@ -1,0 +1,60 @@
+# The chart's values for the local kind cluster (up.sh): the CPU image loaded into the node, the
+# test Keycloak, ingress-nginx, and everything shut off that can be. Plain HTTP: a test cluster.
+image:
+  repository: audiocool-desktop
+  tag: 1.1.0-cpu
+host: audiocool.audiocool.test
+https: false
+app:
+  threads: "2"
+  # The proxy's pods, by kind's pod network (their addresses change; only the proxy reaches the
+  # server through its NetworkPolicy).
+  trustedProxies: [10.244.0.0/16]
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 6Gi}
+persistence:
+  library: {size: 2Gi, accessModes: [ReadWriteOnce]}
+  settings: {size: 256Mi, accessModes: [ReadWriteOnce]}
+  models: {size: 8Gi, accessModes: [ReadWriteOnce]}
+tmp:
+  sizeLimit: 2Gi
+auth:
+  oidc:
+    issuerUrl: http://keycloak.audiocool.test:28481/realms/demo
+    usersGroup: /audiocool-users
+    adminsGroup: /audiocool-admins
+    # The keys, from inside the cluster (the server's NetworkPolicy lets it reach Keycloak only).
+    jwksUrl: http://keycloak.keycloak.svc.cluster.local:28481/realms/demo/protocol/openid-connect/certs
+    # The test Keycloak speaks plain http. Here only: never in the chart's defaults.
+    insecureHttp: true
+    # The proxy's client, and the test realm's command-line client (whose tokens never carry
+    # admin rights).
+    clients: audiocool,audiocool-cli
+oauth2Proxy:
+  existingSecret: audiocool-oauth2-proxy
+  # The test realm's client has the groups mapper itself: no "groups" scope to ask for.
+  scope: openid profile email
+  redirectUrl: http://audiocool.audiocool.test:28480/oauth2/callback
+  extraArgs:
+    - --whitelist-domain=audiocool.audiocool.test:28480
+models:
+  # The smallest parts: enough to prove the filling. carry-bundle.sh carries Parakeet in as a bundle.
+  parts: [text-reader, voiceprint]
+  speech: []
+  allowNoSpeech: true
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  egressTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: keycloak

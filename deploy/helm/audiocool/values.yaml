@@ -1,0 +1,316 @@
+# AudioCool Desktop for several people. README.md beside this file says how to install it.
+# Values left empty here that the chart needs (the image, the address, the sign-in provider,
+# the proxy's secret) stop the render with a message naming them; so does a value still at an
+# example of example.com.
+
+# The server's image (desktop/Dockerfile): the cpu flavour for nodes without a GPU, the cuda
+# flavour for nodes with one. A tag, never "latest".
+image:
+  repository: ""          # e.g. registry.example.com/audiocool/audiocool-desktop
+  tag: "1.1.0-cpu"
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+commonLabels: {}
+
+# The name people open it by (no scheme, no path), e.g. audiocool.example.com. The proxy's
+# redirect after sign-in goes to it, and the server answers requests that name it.
+host: ""
+# Whether people open it over HTTPS (a TLS-terminating Ingress or gateway in front). Browsers give
+# the Record page the microphone only over HTTPS; turn it off only for a test cluster.
+https: true
+
+app:
+  port: 8765
+  logLevel: info
+  # The path the kubelet asks to see whether the server is up. Empty: /healthz (started, alive)
+  # and /readyz (ready) with sign-in on, which need no token; without sign-in (allowNoSignIn),
+  # whether the server's port takes a connection, as its web UI answers only its own pod then.
+  probePath: ""
+  # Threads for PyTorch's work on the CPU (OMP_NUM_THREADS). Empty: as many as the node has
+  # cores, whatever the pod's CPU limit, so set it to the CPUs the pod is given.
+  threads: ""
+  # The address people (and their phones) open AudioCool by, as the Pair page shows it
+  # (AUDIOCOOL_PUBLIC_URL; the request's headers are then not looked at). Empty: the base of
+  # oauth2Proxy.redirectUrl, or else https://<host> (http without https).
+  publicUrl: ""
+  # Addresses or CIDRs whose X-Forwarded-For the server believes (AUDIOCOOL_TRUSTED_PROXIES,
+  # comma-separated): those of the proxy's pods, which is the cluster's pod network, as their
+  # addresses change. Only the proxy reaches the server when networkPolicy is on. Empty: none.
+  trustedProxies: []      # e.g. [10.244.0.0/16]
+  # A person's phone pairing code and agent tokens stop working once they haven't signed in
+  # through the browser for this many days (AUDIOCOOL_TOKENS_LAPSE_DAYS), and at once when a
+  # browser sign-in shows they have left auth.oidc.usersGroup.
+  tokensLapseDays: 30
+  # Where the page's Sign out link goes (AUDIOCOOL_SIGNOUT_URL). Empty: the proxy's sign-out,
+  # <public address>/oauth2/sign_out, which ends the provider's session too
+  # (oauth2Proxy.endProviderSession) and goes back to the page, which then asks for a password.
+  signOutUrl: ""
+  # --remote-ui is refused here: the chart never serves the web UI without sign-in beyond its pod.
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      memory: 8Gi
+  podAnnotations: {}
+  podLabels: {}
+
+# Where the server keeps what it writes. Each is a PersistentVolumeClaim made by the chart, or one
+# that exists (existingClaim). They are mounted by one pod at a time: the Deployment is replaced,
+# not rolled.
+persistence:
+  library:      # the library of sessions: recordings, transcripts
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 50Gi
+  settings:     # config.json, the job queue (SQLite: keep it off NFS), the voice library
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 1Gi
+  models:       # filled once by the models Job, then mounted read-only by the server
+    existingClaim: ""
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    size: 20Gi
+# Uploads being imported and audio being worked on: an emptyDir of this size at most.
+tmp:
+  sizeLimit: 20Gi
+
+# What goes on the models volume (python -m audiocool_desktop.model_volume).
+models:
+  # Parts whose revisions and checksums the server pins itself: text-reader (names and slides on
+  # a meeting's screen), voiceprint (the voice library), summaries (the summary model and
+  # llama.cpp, 14.6 GB: GPU only).
+  parts: [text-reader, voiceprint]
+  # Speech models: a Hugging Face repository at a commit (40 hex digits). The server loads a
+  # speech model by its name, so these must be the models it knows (desktop/README.md,
+  # "Models"); which revisions is the deployment's choice. Without a GPU the server's default
+  # is Parakeet, e.g.:
+  #   - repo: nvidia/parakeet-tdt-0.6b-v3
+  #     revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+  speech: []
+  # The render stops when models.speech is empty, as nothing could be transcribed: true lets it
+  # through (to test the filling alone, say, and carry a speech model in later).
+  allowNoSpeech: false
+  fill:
+    enabled: true
+    # huggingface: downloaded by the Job (from hfEndpoint, a mirror, if set).
+    # bundle: carried in (model_volume bundle on a machine with the internet), from bundle.url,
+    #   or, with no url, copied into the Job's pod with kubectl cp (README.md, "No internet").
+    source: huggingface
+    hfEndpoint: ""
+    # A Secret with an HF_TOKEN key, for a Hub that asks for one.
+    hfTokenSecret: ""
+    bundle:
+      url: ""
+      sha256: ""
+      waitSeconds: 86400
+    backoffLimit: 2
+    activeDeadlineSeconds: 172800
+    ttlSecondsAfterFinished: 86400
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        memory: 2Gi
+  # Check every file's SHA-256 each time the server starts (an init container), not only once.
+  verifyOnStart: false
+
+# The summary model on the server's GPU (needs gpu.enabled, the cuda image and "summaries" in
+# models.parts). These are the names summaries.py looks for in its folder.
+summaries:
+  enabled: false
+  llamaDir: llama-b11364
+  modelFile: gemma-4-26B_q4_0-it.gguf
+
+# GPUs for the server's pod: gpu.count of gpu.resourceName, from the cluster's device plugin.
+# The server puts each model it loads on the GPU with the most free memory that has room for it
+# (gpus.py), so with two the speech models and the summary model each get one.
+gpu:
+  enabled: false
+  resourceName: nvidia.com/gpu
+  count: 1
+  # The RuntimeClass that gives a pod its GPUs, where the cluster's nodes have one for that (the
+  # kind cluster's is "nvidia").
+  runtimeClassName: ""
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The single-user server, with no sign-in at all: one person's, reached by kubectl port-forward.
+# Without auth.oidc.issuerUrl the chart refuses to render unless this is true, and even then it
+# renders no Ingress, no route and no Service but a ClusterIP one, and the server serves its web
+# UI to its own pod only (never --remote-ui). Its phone API takes the pairing code in its log from
+# whatever reaches the Service. Not for several people: leave it false and set auth.oidc.
+allowNoSignIn: false
+
+# How the server verifies a sign-in: the provider's signed token, on every request (AUDIOCOOL_OIDC_*).
+auth:
+  oidc:
+    issuerUrl: ""         # exactly the tokens' iss, e.g. https://sso.example.com/realms/example
+    audience: audiocool   # a value the token's aud must hold: the proxy's client id
+    # Groups as the token writes them: Keycloak's full paths, with the leading slash.
+    usersGroup: ""        # who may use it, e.g. /audiocool-users
+    adminsGroup: ""       # who manages it, e.g. /audiocool-admins
+    groupsClaim: groups
+    jwksUrl: ""           # keys from here, not the issuer's discovery document
+    # Or the keys from a JWK Set in a ConfigMap (AUDIOCOOL_OIDC_JWKS_FILE), so that the server
+    # fetches nothing: re-read every 15 minutes, so a change to the ConfigMap is taken up.
+    jwksFile:
+      configMap: ""
+      key: jwks.json
+    # Only tokens issued to these clients (comma-separated, the token's azp). Empty: the proxy's
+    # clientId when the proxy is on.
+    clients: ""
+    # The server fetches the provider's keys over https only. true lets it use http, for a
+    # provider in a test cluster; never for one people use.
+    insecureHttp: false
+    # A ConfigMap holding the provider's CA bundle, for a provider with a private CA (SSL_CERT_FILE).
+    caBundle:
+      configMap: ""
+      key: ca.crt
+
+# oauth2-proxy signs people in through the provider and forwards each request with its token.
+oauth2Proxy:
+  enabled: true
+  image:
+    repository: quay.io/oauth2-proxy/oauth2-proxy
+    tag: v7.15.6
+    pullPolicy: IfNotPresent
+  clientId: audiocool
+  # Where the provider sends people back to. Empty: https://<host>/oauth2/callback (http without
+  # https). Set it when people open the name at another port.
+  redirectUrl: ""
+  # A Secret with keys client-secret and cookie-secret (32 random bytes, base64:
+  # openssl rand -base64 32 | tr -- '+/' '-_').
+  existingSecret: ""
+  scope: openid profile email groups
+  # The addresses or CIDRs (the ingress controller's pods) whose X-Forwarded-* headers the proxy
+  # believes (--reverse-proxy with --trusted-proxy-ip). Empty: it believes nobody's, which costs
+  # nothing here, as every address it sends people to is set; leave it empty. The proxy matches
+  # skipAuthRoutes against the X-Forwarded-Uri of an address named here, so a controller that
+  # passes on a client's own header (ingress-nginx does, unless its proxy-set-headers ConfigMap
+  # sets X-Forwarded-Uri to $request_uri) would let any path past the sign-in. So the chart takes
+  # these only with trustedProxySetsForwardedUri: true, your word that each controller named sets
+  # X-Forwarded-Uri itself; and never a network of every address (/0).
+  trustedProxyIps: []
+  trustedProxySetsForwardedUri: false
+  # Shorter than the provider's access token lifespan (Keycloak's is 5 minutes unless changed),
+  # so the token forwarded to the server is renewed before it expires.
+  cookieRefresh: 4m
+  cookieExpire: 12h
+  # Sign out ends the person's session at the provider too, not only the proxy's cookie: the
+  # proxy calls the provider's end-session endpoint with their ID token (--backend-logout-url),
+  # so whoever uses that browser next is asked for a password. A copy of the cookie taken before
+  # sign-out works until the proxy next renews it (cookieRefresh), as the provider then refuses.
+  endProviderSession: true
+  # The address the proxy calls, {id_token} standing for the person's ID token. Empty: Keycloak's,
+  # <issuer>/protocol/openid-connect/logout?id_token_hint={id_token}.
+  endSessionUrl: ""
+  # Paths answered 401 rather than sent to sign in (regular expressions).
+  apiRoutes:
+    - ^/ui/api/
+    - ^/api/
+    - ^/mcp$
+  # Paths let through with no sign-in at the proxy (regular expressions, optionally METHOD=):
+  # the server's health checks, and the phone's API and the agents' endpoint, where the server
+  # takes each person's own pairing code or agent token and checks it itself. The proxy drops
+  # any X-Forwarded-Access-Token a client sends on these (--skip-auth-strip-headers=true).
+  skipAuthRoutes:
+    - ^/(healthz|readyz)$
+    - ^/api/
+    - ^/mcp$
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}         # e.g. nginx.ingress.kubernetes.io/proxy-body-size: "0" for uploads
+  tls: []                 # - secretName: audiocool-tls
+
+# A Gateway API HTTPRoute, for a gateway the platform owns.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []          # - name: shared-gateway
+                          #   namespace: gateway-system
+                          #   sectionName: https
+
+networkPolicy:
+  enabled: false
+  # Who may reach the entrance (the proxy, or the server where there is no proxy): the ingress
+  # controller's or gateway's pods. NetworkPolicy peers, e.g.
+  #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+  # Empty: anything in the cluster.
+  ingressFrom: []
+  # Where the server may connect besides DNS: the provider's keys (auth.oidc.jwksUrl), say.
+  # Empty: nowhere else, which with sign-in on the chart refuses unless the keys come from a file
+  # (auth.oidc.jwksFile): without them nobody could sign in. The models Job may go anywhere when
+  # it downloads, and nowhere when it unpacks a bundle copied in.
+  egressTo: []
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+
+# Moving one person's single-user library into their space here (README.md, "Moving a library
+# in"). A Job that waits for the library to be copied into its pod (kubectl cp), checks it, and
+# then waits for the server to be stopped before it copies it into the space of the person
+# copyIn.subject at auth.oidc.issuerUrl. The library is in the Job's pod only, which nothing can
+# reach, and goes with it. Off until needed; turn it off again afterwards, and after a refusal
+# before trying again (README.md, "If the Job refuses, or fails").
+copyIn:
+  enabled: false
+  # The person's subject at the provider (the sub of their tokens; Keycloak's user id).
+  subject: ""
+  # Their username there. The Job says whose the space of copyIn.subject is before anything is
+  # copied, and refuses one that somebody else has signed in to (a subject given by mistake).
+  username: ""
+  # How long the Job waits for the library to be copied in, and then for the server to stop.
+  waitSeconds: 86400
+  # Room in the Job's pod for the library, as copied in and unpacked: twice its size.
+  sizeLimit: 20Gi
+  ttlSecondsAfterFinished: 86400
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+serviceAccount:
+  create: true
+  name: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]

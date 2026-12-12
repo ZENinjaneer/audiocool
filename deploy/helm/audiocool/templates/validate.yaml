@@ -1,0 +1,177 @@
+{{- /*
+Stops the render, saying what to set, when a value the chart needs is missing, still an example,
+or doesn't fit with the others. Renders nothing otherwise.
+*/ -}}
+{{- $v := .Values -}}
+{{- $errors := list -}}
+{{- $example := list -}}
+{{- range $name, $value := dict "image.repository" $v.image.repository "host" $v.host "auth.oidc.issuerUrl" $v.auth.oidc.issuerUrl "auth.oidc.jwksUrl" $v.auth.oidc.jwksUrl "app.publicUrl" $v.app.publicUrl -}}
+{{- if or (contains "example.com" (toString $value)) (contains "CHANGE-ME" (toString $value)) -}}
+{{- $example = append $example $name -}}
+{{- end -}}
+{{- end -}}
+{{- if $example -}}
+{{- $errors = append $errors (printf "still the example: %s (set your own)" (join ", " (sortAlpha $example))) -}}
+{{- end -}}
+{{- if not $v.image.repository -}}
+{{- $errors = append $errors "image.repository is required: where the AudioCool Desktop image (desktop/Dockerfile) is in your registry" -}}
+{{- end -}}
+{{- if or (not $v.image.tag) (eq (toString $v.image.tag) "latest") -}}
+{{- $errors = append $errors "image.tag is required, and not \"latest\": the image's tag, e.g. 1.1.0-cpu" -}}
+{{- end -}}
+{{- if eq $v.image.pullPolicy "Always" -}}
+{{- $errors = append $errors "image.pullPolicy Always: use IfNotPresent with a pinned tag" -}}
+{{- end -}}
+{{- if not $v.host -}}
+{{- $errors = append $errors "host is required: the name people open AudioCool by, e.g. audiocool.example.com" -}}
+{{- else if or (contains "/" $v.host) (contains ":" $v.host) -}}
+{{- $errors = append $errors (printf "host %q is a name only: no scheme, port or path" $v.host) -}}
+{{- end -}}
+{{- if $v.oauth2Proxy.enabled -}}
+{{- if not $v.oauth2Proxy.existingSecret -}}
+{{- $errors = append $errors "oauth2Proxy.existingSecret is required: a Secret with client-secret and cookie-secret" -}}
+{{- end -}}
+{{- if not $v.oauth2Proxy.clientId -}}
+{{- $errors = append $errors "oauth2Proxy.clientId is required: the proxy's client at the provider" -}}
+{{- end -}}
+{{- end -}}
+{{- if or $v.oauth2Proxy.enabled $v.auth.oidc.issuerUrl -}}
+{{- if not $v.auth.oidc.issuerUrl -}}
+{{- $errors = append $errors "auth.oidc.issuerUrl is required: the provider's issuer, exactly as its tokens' iss" -}}
+{{- end -}}
+{{- if not $v.auth.oidc.audience -}}
+{{- $errors = append $errors "auth.oidc.audience is required: a value the tokens' aud must hold" -}}
+{{- end -}}
+{{- if not $v.auth.oidc.usersGroup -}}
+{{- $errors = append $errors "auth.oidc.usersGroup is required: the provider's group of the people who may use AudioCool, as its full path (/audiocool-users)" -}}
+{{- end -}}
+{{- /* The server fetches its keys from jwksUrl, or else by the issuer's discovery document, and
+     takes an http issuer or key address only when told it is a test cluster. */ -}}
+{{- if not $v.auth.oidc.insecureHttp -}}
+{{- range $name, $value := dict "auth.oidc.jwksUrl" $v.auth.oidc.jwksUrl "auth.oidc.issuerUrl" $v.auth.oidc.issuerUrl -}}
+{{- if hasPrefix "http://" (toString $value) -}}
+{{- $errors = append $errors (printf "%s is http: the server fetches the provider's keys over https only (auth.oidc.insecureHttp is for a test cluster)" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The proxy takes the last of a flag given twice, and extraArgs come after the chart's own:
+     so the flags that decide who gets past it, and what it believes, are the chart's alone. The
+     name is the part before "=" (a bare --name takes its value as the next argument); the
+     proxy's flags take no abbreviations. */ -}}
+{{- $chartsOwn := dict
+    "--allowed-group" "the server checks the groups itself, so that a person who has left the users group is seen and their codes stop"
+    "--allowed-role" "the server checks the groups itself"
+    "--keycloak-group" "the server checks the groups itself (the old keycloak provider's group check)"
+    "--provider" "the chart's provider is keycloak-oidc, whose groups the server checks"
+    "--oidc-issuer-url" "set auth.oidc.issuerUrl: the server and the proxy have the same issuer"
+    "--alpha-config" "a config file could set any of the flags here"
+    "--email-domain" "the server checks the groups itself (the chart sets --email-domain=*)"
+    "--reverse-proxy" "set oauth2Proxy.trustedProxyIps"
+    "--trusted-proxy-ip" "set oauth2Proxy.trustedProxyIps"
+    "--trusted-ip" "it lets the addresses it names past the sign-in"
+    "--skip-auth-route" "set oauth2Proxy.skipAuthRoutes"
+    "--skip-auth-regex" "set oauth2Proxy.skipAuthRoutes"
+    "--upstream" "the server is the proxy's only upstream"
+    "--config" "a config file could set any of the flags above"
+    "--pass-authorization-header" "the server gets the access token, not the ID token"
+    "--client-secret" "the secrets come from existingSecret's files"
+    "--cookie-secret" "the secrets come from existingSecret's files"
+    "--skip-auth-strip-headers" "a token a client sends on a skipped route is dropped"
+-}}
+{{- range $v.oauth2Proxy.trustedProxyIps -}}
+{{- if hasSuffix "/0" (toString .) -}}
+{{- $errors = append $errors (printf "oauth2Proxy.trustedProxyIps: %s is every address, whose X-Forwarded-Uri the proxy would then believe: name the ingress controller's pods" (toString .)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $v.oauth2Proxy.trustedProxyIps (not $v.oauth2Proxy.trustedProxySetsForwardedUri) -}}
+{{- $errors = append $errors "oauth2Proxy.trustedProxyIps needs oauth2Proxy.trustedProxySetsForwardedUri: true, saying that each controller named sets X-Forwarded-Uri itself (ingress-nginx passes on a client's own unless its proxy-set-headers ConfigMap sets it): else any path would pass the proxy's sign-in. Nothing here needs it: leave trustedProxyIps empty" -}}
+{{- end -}}
+{{- range $v.oauth2Proxy.extraArgs -}}
+{{- $flag := regexReplaceAll "[=\\s].*" (toString .) "" -}}
+{{- if hasKey $chartsOwn $flag -}}
+{{- $errors = append $errors (printf "oauth2Proxy.extraArgs: %s is not allowed (%s)" (regexReplaceAll "=.*" (toString .) "=...") (get $chartsOwn $flag)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* A server nobody signs in to is the single-user app: everything in it is anybody's who
+     reaches it. It is rendered only when asked for by name, and then reached only through
+     kubectl port-forward (its web UI) and inside the cluster (its phone API). */ -}}
+{{- if not $v.auth.oidc.issuerUrl -}}
+{{- if not $v.allowNoSignIn -}}
+{{- $errors = append $errors "a server without sign-in: set auth.oidc (and oauth2Proxy) for several people, or allowNoSignIn: true for one person's server reached by kubectl port-forward" -}}
+{{- else -}}
+{{- if or $v.ingress.enabled $v.httpRoute.enabled -}}
+{{- $errors = append $errors "an Ingress or route to a server without sign-in: turn on oauth2Proxy and set auth.oidc (allowNoSignIn is for kubectl port-forward only)" -}}
+{{- end -}}
+{{- if ne (toString $v.service.type) "ClusterIP" -}}
+{{- $errors = append $errors (printf "service.type %s for a server without sign-in: only ClusterIP (allowNoSignIn is for kubectl port-forward only)" (toString $v.service.type)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* --remote-ui serves the web UI with no login to whoever reaches the server: never rendered.
+     The server's command line takes any start of a long option that is no other's (--r,
+     --remote, --remote-u), so each of those is refused too, with or without a value. */ -}}
+{{- range $v.app.extraArgs -}}
+{{- $option := regexReplaceAll "=.*" (toString .) "" -}}
+{{- if or (hasPrefix "--remote-ui" (toString .)) (and (ge (len $option) 3) (hasPrefix $option "--remote-ui")) -}}
+{{- $errors = append $errors "app.extraArgs: --remote-ui is not allowed (it serves the web UI to anybody who reaches the server, with no login)" -}}
+{{- end -}}
+{{- end -}}
+{{- range $v.app.extraEnv -}}
+{{- if or (eq (toString .name) "AUDIOCOOL_REMOTE_UI") (hasPrefix "AUDIOCOOL_OIDC_" (toString .name)) (eq (toString .name) "AUDIOCOOL_HOST") -}}
+{{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (the chart sets how the server is reached and how it checks sign-ins)" (toString .name)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $v.auth.oidc.jwksUrl $v.auth.oidc.jwksFile.configMap -}}
+{{- $errors = append $errors "auth.oidc.jwksUrl and auth.oidc.jwksFile are both set: the keys come from one or the other" -}}
+{{- end -}}
+{{- /* With NetworkPolicies, the server reaches only DNS and egressTo: it needs a way to the
+     provider's keys, or the keys in a file, or nobody can sign in. */ -}}
+{{- if and $v.networkPolicy.enabled $v.auth.oidc.issuerUrl (not $v.networkPolicy.egressTo) (not $v.auth.oidc.jwksFile.configMap) -}}
+{{- $errors = append $errors "networkPolicy.egressTo is empty, so the server couldn't fetch the provider's keys and nobody could sign in: name where they are (where auth.oidc.jwksUrl, or else the issuer, points), or give them as a file (auth.oidc.jwksFile)" -}}
+{{- end -}}
+{{- if $v.copyIn.enabled -}}
+{{- if not $v.auth.oidc.issuerUrl -}}
+{{- $errors = append $errors "copyIn.enabled needs sign-in (auth.oidc): a library is copied into a person's space" -}}
+{{- end -}}
+{{- if not $v.copyIn.subject -}}
+{{- $errors = append $errors "copyIn.subject is required: the person's subject (sub) at the provider, whose space the library goes into" -}}
+{{- end -}}
+{{- if not $v.copyIn.username -}}
+{{- $errors = append $errors "copyIn.username is required: the username of the person copyIn.subject is, so that a space somebody else has signed in to is refused" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $v.ingress.enabled $v.httpRoute.enabled -}}
+{{- $errors = append $errors "ingress and httpRoute are both on: choose one (or neither)" -}}
+{{- end -}}
+{{- if and $v.httpRoute.enabled (not $v.httpRoute.parentRefs) -}}
+{{- $errors = append $errors "httpRoute.parentRefs is required: the gateway (and listener) the route attaches to" -}}
+{{- end -}}
+{{- if and $v.models.fill.enabled (not $v.models.speech) (not $v.models.allowNoSpeech) -}}
+{{- $errors = append $errors "models.speech is empty: the server would have no speech model, and nothing could be transcribed (name one the server knows, e.g. nvidia/parakeet-tdt-0.6b-v3 at a commit; models.allowNoSpeech: true to fill the volume without one)" -}}
+{{- end -}}
+{{- range $v.models.speech -}}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$" (toString .repo)) -}}
+{{- $errors = append $errors (printf "models.speech: repo %q must be written owner/name" (toString .repo)) -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{40}$" (toString .revision)) -}}
+{{- $errors = append $errors (printf "models.speech: %s needs a revision that is a commit's 40 hex digits, not %q" (toString .repo) (toString .revision)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $v.models.fill.source "bundle") $v.models.fill.bundle.url (not $v.models.fill.bundle.sha256) -}}
+{{- $errors = append $errors "models.fill.bundle.sha256 is required with bundle.url: the bundle's SHA-256 (its .sha256 file)" -}}
+{{- end -}}
+{{- if $v.summaries.enabled -}}
+{{- if not $v.gpu.enabled -}}
+{{- $errors = append $errors "summaries.enabled needs gpu.enabled: the summary model runs on a GPU" -}}
+{{- end -}}
+{{- if not (has "summaries" $v.models.parts) -}}
+{{- $errors = append $errors "summaries.enabled needs \"summaries\" in models.parts" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $v.gpu.enabled (contains "-cpu" (toString $v.image.tag)) -}}
+{{- $errors = append $errors (printf "gpu.enabled with image.tag %q: a GPU needs the cuda flavour of the image" (toString $v.image.tag)) -}}
+{{- end -}}
+{{- if $errors -}}
+{{- fail (printf "\n\nAudioCool can't be installed with these values:\n  - %s\n" (join "\n  - " $errors)) -}}
+{{- end -}}

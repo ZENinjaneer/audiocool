@@ -1,0 +1,17 @@
+{{- /* The server's own Service. Without the proxy it is the entrance, on service.port; with the
+proxy, only the proxy's pods use it (and the NetworkPolicy, when on, lets nothing else in). */ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "audiocool.fullname" . }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  type: {{ if .Values.oauth2Proxy.enabled }}ClusterIP{{ else }}{{ .Values.service.type }}{{ end }}
+  selector:
+    {{- include "audiocool.selectorLabels" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ if .Values.oauth2Proxy.enabled }}{{ .Values.app.port }}{{ else }}{{ .Values.service.port }}{{ end }}
+      targetPort: http
+      protocol: TCP

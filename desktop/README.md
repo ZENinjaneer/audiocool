@@ -229,6 +229,459 @@ Pandemonium fails and says so, and the summary model doesn't start and says how 
 has been loaded on, until the server stops. Jobs still run one at a time, however many GPUs
 there are.
 
+### In a container
+
+`desktop/Dockerfile` builds the server as an image, in two flavours chosen at build time:
+
+```sh
+docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu  -t audiocool-desktop:1.1.0-cpu  desktop   # 1.9 GB
+docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop   # PyTorch for CUDA 12.8
+```
+
+Every package is pinned with its SHA-256 in `docker/requirements-cpu.lock` and
+`docker/requirements-cuda.lock` (`docker/lock.sh` writes them from `requirements.txt` and
+`run.sh`'s PyTorch version). The image holds no model, runs as user 10001, and writes only to
+its mounts, so it runs with a read-only root file system:
+
+| Mount | What | Set by |
+|---|---|---|
+| `/library` | the library of sessions | `$AUDIOCOOL_LIBRARY` |
+| `/settings` | `config.json`, the job queue, the voice library | `$AUDIOCOOL_HOME` |
+| `/models` | the models, filled beforehand; read-only is enough | `$HF_HOME` is `/models/huggingface` |
+| `/tmp` | imports in progress, audio being worked on | |
+
+It starts the server with `--no-prefetch` and `HF_HUB_OFFLINE=1`: it downloads nothing. The
+models go on `/models` before it starts, with `python -m audiocool_desktop.model_volume` in the
+same image (the parts the server pins itself, and speech models named as `REPO@COMMIT`, every
+file checked; `bundle` and `unpack` carry them to a machine without the internet). Filling
+downloads, so it runs with `HF_HUB_OFFLINE=0`:
+
+```sh
+docker run --rm -e HF_HUB_OFFLINE=0 -v audiocool-models:/models audiocool-desktop:1.1.0-cpu \
+  python -m audiocool_desktop.model_volume fetch --into /models text-reader voiceprint \
+  --speech nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b
+docker run --read-only --tmpfs /tmp -p 127.0.0.1:8765:8765 -e AUDIOCOOL_REMOTE_UI=1 \
+  -v audiocool-models:/models:ro -v audiocool-library:/library -v audiocool-settings:/settings \
+  audiocool-desktop:1.1.0-cpu
+```
+
+To the server in the container, the browser's requests come from outside it, so the web UI
+opens only with `AUDIOCOOL_REMOTE_UI=1` (`--remote-ui`); the port published on 127.0.0.1 keeps
+it to this computer.
+
+Not in the image: the optional Pandemonium engine (an environment of its own, with another
+PyTorch), and llama.cpp, which the models volume carries with the summary model (the `cuda`
+flavour, with a GPU; in a read-only container its folder,
+`/opt/audiocool/desktop/.cache/summaries`, has to be a mount). `deploy/helm/audiocool` runs the
+image in Kubernetes, for several people behind a sign-in; its README says how.
+
+## Signing in with a provider
+
+For a server that several people use, AudioCool Desktop can have them sign in through Keycloak
+(an OpenID Connect provider; others haven't been tried, and one that doesn't mark its access
+tokens as Keycloak or RFC 9068 does isn't taken). It is off unless the settings below are there,
+and the app started without them is the one described everywhere else here.
+
+The browser's login is done by [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) in
+front of the server, which passes each request on with the person's access token. The server
+checks that token itself on every request, as if it had come from anybody: that it is signed by
+one of the provider's published keys (RS, PS, ES or EdDSA signatures; never `none`, never a
+shared secret), is from the issuer named here and for the audience named here, was issued to the
+proxy's client (or another client named here), is within its times (give or take 30 seconds for
+clocks), says it is an access token and not an ID or refresh token, and names a person in the
+users group or the admins group. So a request that gets round the proxy gets nothing, and what
+the proxy itself says about a person (`X-Forwarded-User`, `X-Forwarded-Groups`) isn't believed.
+While sign-in is on, the only other way in is a person's own pairing code (for their phone) or
+agent token (for their agents), each on its own routes (below, "Each person's space"). Nothing
+else lets a request in: not the server's pairing code or agent token, not coming from the
+server's own machine, not `--remote-ui`.
+
+Settings, in the server's environment (the names and addresses are examples):
+
+| Variable | | Example | What it is |
+|---|---|---|---|
+| `AUDIOCOOL_OIDC_ISSUER` | needed | `https://sso.example.com/realms/example` | the tokens' `iss`, exactly (Keycloak: the realm's address, no trailing slash) |
+| `AUDIOCOOL_OIDC_AUDIENCE` | needed | `audiocool` | what a token's `aud` must name: the proxy's client id |
+| `AUDIOCOOL_OIDC_USERS_GROUP` | needed | `/audiocool-users` | who may use it: a group's full path |
+| `AUDIOCOOL_OIDC_ADMINS_GROUP` | | `/audiocool-admins` | who manages it, through the browser (they may use it too): a group's full path |
+| `AUDIOCOOL_OIDC_GROUPS_CLAIM` | | `groups` (the default) | the claim the groups are in |
+| `AUDIOCOOL_OIDC_CLIENTS` | | `audiocool,audiocool-cli` | the clients whose tokens are taken (`azp`); unless given, the proxy's alone (the audience) |
+| `AUDIOCOOL_OIDC_JWKS_URL` | | `https://keycloak.sso.svc:8443/realms/example/protocol/openid-connect/certs` | where the provider's keys are, instead of its discovery document |
+| `AUDIOCOOL_OIDC_JWKS_FILE` | | `/etc/audiocool/jwks.json` | or a file of them (a JWK Set) |
+| `AUDIOCOOL_OIDC_INSECURE_HTTP` | | `yes` | take the issuer and the keys over plain `http://`: for a test cluster only (below) |
+
+Sign-in is on as soon as any of these names is in the environment, even with an empty value
+(as a chart renders a value nobody set). Then a needed one that is missing or empty, a name that
+isn't one of these, or a value that makes no sense stops the server before it starts: it never
+runs without the login it was meant to have.
+
+**Groups** are named by their full path, as Keycloak writes them with "Full group path" on:
+`/audiocool-users`; a bare name stops the server. Somebody in one of its subgroups
+(`/audiocool-users/team-a`) is in it too, as Keycloak's subgroups take their parent's roles: so
+whoever may make subgroups of the admins group makes admins, which should be nobody but the
+realm's own administrators. A group that only begins the same way (`/audiocool-users-old`) is
+another group, and case counts. With "Full group path" off the token has bare names, which any
+group of that name anywhere in the realm shares (one that somebody allowed to make subgroups of a
+group they manage could make and join), so a token with bare names lets nobody in, and the log
+says to turn it on. Realm and client roles don't stand in for groups.
+
+**The provider's keys** are what every check rests on, so they are fetched over HTTPS only, and
+a redirect isn't followed. They come from the issuer's discovery document
+(`/.well-known/openid-configuration`, whose `issuer` must be the one named here), or from
+`AUDIOCOOL_OIDC_JWKS_URL`: in a cluster, the Keycloak inside it by its service's HTTPS address,
+which needs no way out to the internet; its certificate, if a private authority signed it, is
+trusted with the usual `SSL_CERT_FILE` (the authority's certificate, PEM). With no network to a
+provider at all, put its key set in a file (`AUDIOCOOL_OIDC_JWKS_FILE`) and replace the file
+when the provider's keys change. Over plain HTTP, whoever can answer for that address between
+the server and the provider (another pod, a spoofed name) could hand over keys of their own and
+sign in as anybody, admins included; `AUDIOCOOL_OIDC_INSECURE_HTTP=yes` allows it anyway, for a
+test cluster whose Keycloak has no certificate, and the server warns about it as it starts.
+
+The keys are fetched again every 15 minutes, so that one the provider has dropped is dropped here
+too, and at once when a token names a key that isn't known (the provider has rotated its keys),
+but not more than once in 30 seconds however many such tokens arrive. If the keys can't be had,
+nobody gets in (503): the keys already held are used for up to an hour while the provider
+doesn't answer, and the server's log says what went wrong. `/healthz` answers whenever the
+server does, and `/readyz` only when tokens can be checked; both answer without a token, and say
+nothing else.
+
+**What a change in Keycloak takes to reach the server.** The server takes a token for as long as
+it is valid, so somebody taken out of the groups, or disabled, keeps their access until the
+access token they have runs out: Keycloak's Access Token Lifespan (5 minutes unless changed),
+and 30 seconds more for clocks. Keep that lifespan short. A key the provider has dropped (one
+that has leaked, say) is still taken for up to 15 minutes, or up to an hour while the provider
+can't be reached; restarting the server drops it at once.
+
+**In Keycloak**, for the proxy's client (`audiocool` here: confidential, standard flow):
+
+- an *Audience* mapper in the client's own (dedicated) scope, with Included Client Audience
+  `audiocool` and **Add to access token** on. Without it, Keycloak's access tokens don't name
+  this client in `aud`, and are refused. Put it in a scope shared with other clients and their
+  tokens name `audiocool` too; they are still refused unless their client is in
+  `AUDIOCOOL_OIDC_CLIENTS`;
+- a client scope `groups` with a *Group Membership* mapper: Token Claim Name `groups`, Full group
+  path on, **Add to access token** on; give the client that scope;
+- the `basic` client scope left on the client: it puts `sub`, the person's lasting id, in the
+  access token (Keycloak 25 and later);
+- the access tokens signed as Keycloak does by default (RS256); not "lightweight", and not bound
+  to a key (DPoP), which are refused.
+
+**oauth2-proxy**, beside the server (the same pod, say), with the server started with
+`--host 127.0.0.1` so that nothing but the proxy reaches it (a probe from outside the pod then
+goes through the proxy, as below):
+
+```
+--provider=keycloak-oidc
+--oidc-issuer-url=https://sso.example.com/realms/example
+--client-id=audiocool
+--client-secret-file=/etc/oauth2-proxy/client-secret     # the secret alone, no newline at its end
+--cookie-secret-file=/etc/oauth2-proxy/cookie-secret     # 32 random bytes: dd if=/dev/urandom bs=32 count=1
+--code-challenge-method=S256
+--redirect-url=https://audiocool.example.com/oauth2/callback
+--scope="openid profile email groups"
+--email-domain=*                      # the server's groups decide who comes in; without it, nobody does
+--pass-access-token=true              # the access token, in X-Forwarded-Access-Token: needed
+--cookie-refresh=4m                   # shorter than Keycloak's access token lifespan (5 minutes unless changed)
+--cookie-secure=true --cookie-samesite=lax
+--skip-jwt-bearer-tokens=true         # scripts with a token of their own (below)
+--api-route=^/ui/api/ --api-route=^/mcp$ --api-route=^/api/
+--skip-auth-route=^/(healthz|readyz)$
+--skip-auth-route=^/api/ --skip-auth-route=^/mcp$   # the phone and agents: the server checks their codes
+--http-address=0.0.0.0:4180           # its default, 127.0.0.1:4180, can't be reached from outside the pod
+--upstream=http://127.0.0.1:8765/
+```
+
+The secrets are files (or the matching `OAUTH2_PROXY_CLIENT_SECRET` and
+`OAUTH2_PROXY_COOKIE_SECRET` variables from a secret), not values on the command line, where
+anybody who can see the process list or the pod's spec could read them. Without
+`--cookie-refresh`, oauth2-proxy never renews the access token it passes on, and once that has
+run out every request is refused until the person signs in again; oauth2-proxy's own advice is
+the token's lifespan less a minute. Leave `--pass-authorization-header` off: it passes the ID
+token, which is for the proxy and not for the server, and a request that carries it as well as
+the access token is refused. Don't give the proxy `--allowed-group`: the server turns away
+whoever is in neither group on every request, and it has to see the browser sign-in of
+somebody who has left the users group to stop their phone's code and agents' token at once
+(below); turned away at the proxy, that sign-in never reaches it. Somebody it turns away still
+holds a session at the proxy and at the provider, so a browser's request for a page (one it
+navigates to: `Sec-Fetch-Mode: navigate`, or, where a browser sends no such header, an `Accept`
+that prefers `text/html`) is answered with a small page of its own: it says that their account
+isn't allowed to use this AudioCool, and has a Sign out button to the address the page's own
+Sign out goes to (`AUDIOCOOL_SIGNOUT_URL`, below), so that the next person on that browser can
+sign in. It has no script and nothing of the app's, its `Content-Security-Policy` lets nothing
+else load, and no cache keeps it. Every other refusal is as it was: JSON on `/ui/api/...`,
+`/api/...` and `/mcp`, a line of text for the rest, the static files among them. Leave
+`--reverse-proxy` off, behind an ingress or a gateway too: with every address the proxy sends
+people to set (`--redirect-url`), nothing needs it. With it on and no `--trusted-proxy-ip`,
+oauth2-proxy believes anybody's `X-Forwarded-Uri`, and matches `--skip-auth-route` against it,
+so that `X-Forwarded-Uri: /api/x` takes any path past its sign-in (the server still asks for a
+token); and an ingress controller named in `--trusted-proxy-ip` passes on a client's own header
+unless it sets that header itself (ingress-nginx passes it on). The phone and agents have no
+login with the provider, so the proxy lets `/api/...` and `/mcp` through without one
+(`--skip-auth-route`), and the server checks the code they bring. Keep oauth2-proxy's
+`--skip-auth-strip-headers` on (it is unless changed), so that on those routes it drops an
+`X-Forwarded-Access-Token` a caller sent itself. Every other route still needs the proxy's login.
+The flags are oauth2-proxy's (its
+[options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview)); every one can be
+given as an `OAUTH2_PROXY_...` variable instead.
+
+**Scripts and agents** call the API with a token from the provider of their own, as
+`Authorization: Bearer ...`, through the proxy (with `--skip-jwt-bearer-tokens`) or straight to
+the server. The same token works on the web UI's API (`/ui/api/...`, with the `X-AudioCool: 1`
+header on changes), the phone's (`/api/v1/...`) and the agents' (`/mcp`). On these last two the
+token must be in `Authorization`: one the proxy added for a browser's cookie isn't taken there,
+so a page on another site can't use a signed-in browser to reach them. A token for this is had
+from the provider like any other. With Keycloak, a public client `audiocool-cli` with the device
+authorization grant on, the same Audience mapper and the `groups` scope, named in
+`AUDIOCOOL_OIDC_CLIENTS` (`audiocool,audiocool-cli`), and then:
+
+```sh
+SSO=https://sso.example.com/realms/example/protocol/openid-connect
+curl -s $SSO/auth/device -d client_id=audiocool-cli -d "scope=openid groups"   # open verification_uri_complete, sign in
+TOKEN=$(curl -s $SSO/token -d client_id=audiocool-cli -d device_code=<device_code> \
+          -d grant_type=urn:ietf:params:oauth:grant-type:device_code | jq -r .access_token)
+curl -H "Authorization: Bearer $TOKEN" https://audiocool.example.com/api/v1/sessions
+```
+
+Ask for the `groups` scope as above unless it is one of the client's default scopes: without it
+the token has no groups, and is let in nowhere. The token lasts as long as Keycloak's access
+tokens do (5 minutes unless changed); the same answer has a refresh token for the next one.
+
+Admins are admins through the browser only: a token issued to any client but the proxy's own
+has a user's rights at most, whoever it names. So a member of the admins group is let in by a
+script's token only if they are in the users group too, and then as a user.
+
+A public client with the device grant has a risk of its own (RFC 8628, section 5.4): anybody can
+start a sign-in as `audiocool-cli` and send a colleague the link it gives; whoever opens it and
+signs in hands the sender their tokens, refresh token included, and with them everything they
+may do here as a user. Have Keycloak show a consent screen for that client
+(its "Consent required"), so that it says what is being signed in to, keep the lifespan of its
+device codes short, and tell people never to sign in from a link somebody sent them. If scripts
+aren't needed, leave the client out, and `AUDIOCOOL_OIDC_CLIENTS` unset.
+
+### Each person's space
+
+When sign-in is on, everybody who signs in has a space of their own, made the first time they
+sign in. It holds their meetings, their voice library (voice prints and pictures), their phone's
+pairing code, their agent token and their own settings. Nobody else sees any of it, admins
+included. Somebody else's meeting is answered as a meeting that doesn't exist, on every route:
+the web UI, the phone's API, the agents', streams, jobs, files and pictures. Voices in a
+person's meetings are matched against their own voice library only.
+
+A space is a pair of folders, named by a key made from the provider's issuer and the person's
+lasting id (`sub`), so that the same id at another provider is somebody else:
+
+```
+<settings folder>/spaces/u<32 hex>/   space.json (whose it is, when last here), config.json,
+                                      people.json, people-pictures/
+<library>/spaces/u<32 hex>/           the person's session folders, laid out as any library is
+```
+
+Each meeting's `audiocool-desktop.json` records its owner too (`"owner": {"issuer", "subject"}`).
+What decides who may see a meeting is which space's folder it is in. The record is there for
+when meetings can be shared. `session.json` doesn't change.
+
+**The phone and agents.** Each person pairs their phone from their own Pair page. The pairing
+code there is theirs and has 16 letters (about 79 bits), since it is the only thing that lets
+a phone in from anywhere. Their agents get a token on their own Settings page. These go in
+`Authorization: Bearer`, the code on `/api/...` and the agent token on `/mcp`. The server tells
+them from a provider's token (which has dots) and finds whose space they open. A new code or
+token takes the old one's place at once.
+
+A person's code and token **lapse**. They stop working once the person hasn't signed in through
+the browser for 30 days (`AUDIOCOOL_TOKENS_LAPSE_DAYS`, a number of days; `0` turns this off).
+They also stop at once when a browser sign-in of theirs is refused because they are no longer
+in the users group (behind oauth2-proxy, only when it is given no `--allowed-group`, as above).
+Their next browser sign-in makes them work again, with a token the provider issued later than
+the one it refused: a token another browser of theirs was given before they left doesn't count,
+nor does one of the same second (a token's time of issue is in whole seconds). A lapsed code or
+token is
+answered as a wrong one is, and the server's log says why. The page is told when theirs will
+lapse (`signedIn.codesLapseAt` in `/ui/api/info` and `/ui/api/settings`, milliseconds since
+1970, or null with the days rule off), and Settings and the Pair page say so in words. Only a sign-in through the proxy's own client counts: a script's token
+neither keeps them from lapsing nor stops them, and for somebody who has never signed in
+through the browser the days count from when their space was made. The time of the last browser
+sign-in is kept in `space.json` (`browserAt`) and written at most every 10 minutes; a refusal
+(`refusedAt`, with `refusedIssued`, when the refused token was issued) is written at once, and
+taken away by the good sign-in that ends it. The owner or an admin can still take them back at any time.
+An admin's list of the people (`/ui/api/admin/accounts`, on Settings) gives for each, besides
+who they are, when they last signed in through the browser (`browserAt`), when a refused browser
+sign-in stopped their code and token (`refusedAt`, while that stands; null otherwise), and when
+they lapse, or lapsed, unless the person signs in through the browser again (`lapsesAt`; null
+with the days rule off), and Settings says it in words.
+
+When a token has no `groups` claim, the server's log says that either the person is in no group
+at all, which Keycloak's group mapper then leaves the claim out for, or the provider doesn't put
+the groups in the access token. Once a token issued to the same client has had the claim since
+the server started, the mapper is there, and the log says the person is in no group.
+
+Settings in the server's environment for running behind a proxy:
+
+- `AUDIOCOOL_PUBLIC_URL` (`https://audiocool.example.com`) is the address the Pair page gives
+  the phone. Unset, the page gives the address the browser asked for (its `Host`, and
+  `X-Forwarded-Proto`).
+- `AUDIOCOOL_TRUSTED_PROXIES` (`127.0.0.1, 10.0.0.0/8`) lists the addresses or networks of the
+  proxies in front of the server. After 10 wrong codes in a minute from one address, that
+  address's wrong guesses are slowed down. The address used is the one a request came from,
+  except from a proxy named here, where `X-Forwarded-For` is read back past each named proxy.
+  With oauth2-proxy beside the server, name `127.0.0.1`, and the ingress's network if one is in
+  front of it. Unset, every request behind a proxy counts as the proxy's. While sign-in is on,
+  nothing else reads `X-Forwarded-For` (uvicorn's own reading of it is off).
+- `AUDIOCOOL_SIGNOUT_URL` is where the page's Sign out goes: a path on the server or an
+  `http(s)://` address. The default, `/oauth2/sign_out`, is the proxy's sign-out. On its own
+  that ends only the proxy's session, so the next person on that browser would be signed
+  straight back in as the last one while the provider's session lasts. The deployment has to
+  end the provider's session too. The chart (`deploy/helm/audiocool`) does it in the proxy:
+  oauth2-proxy's `--backend-logout-url` calls Keycloak's logout with the person's ID token, and
+  this setting is `<public address>/oauth2/sign_out?rd=%2F`. Another way is
+  `/oauth2/sign_out?rd=` followed by Keycloak's logout address, URL-encoded, with Keycloak's
+  host in the proxy's `--whitelist-domain`. The page is told it in `signedIn.signOutUrl`.
+
+A bad value of any of these stops the server from starting. `AUDIOCOOL_PUBLIC_URL`'s host also
+counts as the server's own name for `/mcp`'s check of a web page's `Origin`. Each person may
+stream 2 recordings at once, within the server's 4. When the server is full, the answer doesn't
+say who else is recording.
+
+**Jobs and recordings.** The jobs are one queue for everybody, done one at a time. The people
+take turns in it: the next job is the oldest of whoever's last job started longest ago (by the
+order the jobs started in since the server started, not by the clock, which may be set back), so one
+person's thirty jobs don't keep another's one waiting behind all of them, and a person's recap
+and slides wait for their own other jobs, not for everybody's. Each person sees their own, and
+for one that waits, how many jobs are ahead of it (`ahead` in `/ui/api/jobs`: a number, nothing
+of whose). The number counts the jobs that wait for now too (somebody's who is recording, or one
+put off), as they run first as soon as they may: so it doesn't move when somebody else starts or
+stops recording. A job may then start before all of those it was told were ahead of it have run,
+as those held for a recording stay behind it: starting early says that somebody's jobs are held,
+most likely as they are recording. While a person records, their own jobs wait, as on the phone; everybody else's
+go on, on a server with no GPU too. The live text is the server's loaded speech model, so a job
+that runs beside somebody else's recording gets a model of its own: on a GPU other than the live
+text's that has room for it, else on the processor. Where the live text is on the processor as
+well (a server with no GPU, or none with room for it), the two share the processor: the job has
+half of PyTorch's threads and the live text keeps all of its own, and the job's model is a second
+copy in memory for as long as the job runs. Nothing looks at how much memory is free first: a
+server with no GPU needs room for the live text's model and the largest model a person may
+choose at once (the chart's README, "GPUs", says how much). The live text may fall behind while the job runs
+(`lagMs` in a stream's answer says by how much); it is not stopped for the job, and it catches up,
+with nothing of the recording left out. A transcription of somebody else's that is running when a
+recording starts goes on where it is, where the live text is on the processor: the model it has
+becomes its own, and the live text loads another. Where the live text is on a GPU, the job stops
+where it is and starts again at once beside the recording, with a model of its own, so that the
+live text doesn't wait for it: first it waits for the live text to have loaded (two minutes at
+most), so that a GPU other than the live text's can be found for it, and it doesn't go back to
+the queue, so it keeps its place and its start. It makes way only once: started again beside a
+recording, it goes on beside every recording after. A GPU that fails meanwhile (out of memory,
+say) has it start again beside the recording too, rather than fail. Slides being found and a
+recap being written that are running then go on in the same way where the live text is on the
+processor, and else start again beside the recording in the same way. A recap started again
+needs the summary model on a GPU other than the live text's: where none has room (a server with
+one GPU, say), it goes back to the queue until the recording ends, and its owner sees it go from
+running to queued just as somebody else starts recording; so does a model that only runs on a
+GPU. Holding such a job where it is would hold everybody else's jobs behind it on the one worker
+for as long as the recording goes on. A job that goes on, starts
+again, or runs beside a recording, is shown to its owner as any other running job: nothing says
+that somebody is recording, though it may take longer (what it does again, up to where it had
+got, isn't shown: its progress stands still meanwhile). Somebody else's reading of a screen,
+matching of voices or finding of slides doesn't hold up a recording's live text, as none of them
+uses the speech model. On a server with one GPU, a job that started again on the processor beside
+a recording goes on there to its end, though the recording may end first and leave the GPU free:
+starting again on the GPU would lose what it had done once more. One of the
+recorder's own that is running finishes first, and their live text waits for it, as on the
+single-user app. A model that only runs on a GPU, with no GPU that has room, waits until there is
+room or the recording ends. A recap beside a recording starts the summary model on another GPU,
+or waits, and so does a phone's summary request (`/api/v1/reply` answers 503, "try again
+shortly", meanwhile; so, where no other GPU has room, a pairing code's requests can tell when
+somebody is recording). The summary model keeps no prompt for the next one signed in
+(`cache_prompt` off): a reply that came back faster because its prompt began as the one before
+would say something of somebody else's. Signed in, the jobs left in the server's own library (from before sign-in was on) wait
+for good and its unfinished streams aren't picked up: that library is nobody's.
+
+**Models.** The speech models and the summary model are the server's. A person chooses among
+those the server has (`status` "ready" in `/ui/api/info`'s models): naming one it hasn't, to
+transcribe with or as their default model, is refused, and a job doesn't download one. An
+admin's asking for one in the web UI lets the server fetch it, and is kept in its settings
+(`modelsAsked` in `config.json`) through a restart. Only an admin sees whether a model
+is loaded now (`loaded`), and whether the summary model is running and how long and how fast it
+last replied (`running`, `lastSeconds`, `tokensPerSecond` in `/ui/api/summaries`): those come of
+other people's work. Nor does anybody learn from what is theirs that somebody else is recording:
+a recording's live text says it is ready once the model hears it, not when the model is (somebody
+else's recording may have it loaded already); the live text's model named, in `/ui/api/info`
+and a stream's state, is the one the settings choose, not one a recording under way has kept;
+and a person's own jobs don't say what they ran on or when they started and ended (`device`,
+`startedAt` and `finishedAt` are null), as a job beside somebody else's recording runs on a
+model of its own, maybe on the processor, and so more slowly. A job's phases are the same beside
+a recording as without one (signed in, "Loading" is shown at the start of every transcription,
+whether its model is loaded already or not), and a GPU's failure is told without saying which
+GPU it was. A transcript still says when it was written (`transcribedAt` in a recording's info,
+"wrote the words" on its page), which is when its job ended: with when the job was queued
+(its `createdAt`), that tells how long it waited and ran, as watching the job would. How soon live
+text comes, how long a job takes, and how long a phone's summary request takes (the summary
+model may have been started already for somebody else, or not), can still be timed by watching.
+
+**What a browser keeps.** Signed in, the page (`/`) and every answer of `/ui/api/` are sent
+with `Cache-Control: no-store`, pictures, sound, transcripts and exports included, so that a
+browser people take turns on keeps nothing of anybody's after a sign-out. The page itself keeps
+a little in the browser: what is heard of each recording, and the notices put away. Signed in,
+that is kept under a mark of the person's own, made from their space's key (`signedIn.key`),
+and only theirs is read; when somebody else signs in on that browser, what the one before kept
+goes, and a page open at the time is loaded again for the new person. Sign out takes
+everything the page keeps but the theme (local and session storage, the Cache API, service
+workers and IndexedDB), and then goes to the sign-out address. A page left for another site is
+loaded again when Back brings it back, and a page left open after its person signed out
+elsewhere says so and shows nothing of theirs.
+
+**Settings.** What is a person's own: their name (`yourName`), their default model, whether
+their voice library is used, whether to keep a video's screen, and whether to tell voices apart and write a recap on their own.
+Their glossary is theirs too ("Names and terms" on their Settings page, `glossary` in
+`/ui/api/settings`, at most 4000 characters, kept as `"glossary"` in their space's
+`config.json`): it holds names and terms of their meetings, and Qwen3-ASR sometimes writes
+it out as if it had been said, so each person's jobs are given their own and nobody else's. The
+live text, which is everybody's, is given none.
+What is the server's, and only an admin changes: its name, the live text model and the
+summary model. Nobody changes the library folder from the web UI, and nobody imports a file by
+its path on the server. Both would reach outside the person's space.
+
+**Admins** (people in the admins group) have a list on their Settings page of the spaces on
+the server: who each belongs to and when they were last here. From there an admin can give a
+person a new pairing code (for a lost phone) or take their agent token back. The admin never
+sees a code, a token or a meeting. The same is in the web UI's API:
+`GET /ui/api/admin/accounts`, `POST /ui/api/admin/accounts/{key}/pairing` and
+`DELETE /ui/api/admin/accounts/{key}/agents`. An admin is one only when signed in through the
+browser. An admin's phone, their agents and their scripts do what any person's may: a pairing
+code or an agent token never carries an admin's rights.
+
+**Moving a single-user library in.** A library used without sign-in can become one person's
+space. Stop the server. Then copy it in with the person's `sub` (from their access token, or
+Keycloak's user page). The issuer is the server's, `AUDIOCOOL_OIDC_ISSUER`: the tool takes it
+from there, or from `--issuer`, and refuses one that isn't the server's. A trailing slash makes
+no difference to which space it is.
+
+```sh
+AUDIOCOOL_OIDC_ISSUER=https://sso.example.com/realms/example \
+python -m audiocool_desktop.spaces copy-in \
+    --subject 3f2c... --from-home ~/.config/audiocool-desktop --from-library ~/"AudioCool Library" \
+    --home /srv/audiocool/settings --library /srv/audiocool/library
+```
+
+It needs nothing but the folders: no provider, no models and no network, and it writes only
+into the space's two folders. So it can run in a pod that mounts the server's two volumes and
+a copy of the single-user folders, with the server scaled down, as the user the server runs
+as. The chart has a Job that does that (`copyIn`, "Moving a library in" in
+`deploy/helm/audiocool/README.md`). It says whether it made the space or found it there already
+(somebody has signed in, or it was run before). With `--username`, a space that somebody else has
+signed in to, or that was copied in for somebody else, is refused, and nothing is copied (a `sub`
+given by mistake); a space it makes keeps that username (`copiedFor` in its `space.json`), and
+until somebody has signed in to it, a sign-in as anybody else is refused (403, "ask an admin"),
+so that a colleague who hasn't signed in yet isn't given the library; `spaces whose
+--subject ... --home ...` says whose a space is without changing anything. The copy brings the
+meetings, the voice library and the person's own settings, their glossary among them, each
+setting only where the space hasn't one: what the person has set since they signed in stays. It leaves out
+the server's pairing code and agent token, so the phone is paired again and agents get a new
+token. Nothing in the source is changed. A meeting the space already has (the same id or
+folder) is skipped, and the voice library is copied only into a space whose own is empty, so
+running it twice copies nothing more. A copy that was stopped half-way leaves a hidden folder,
+which the next run deletes before it copies that meeting again. `python -m audiocool_desktop.spaces key --issuer ...
+--subject ...` prints the folder name a person's space has. Copying the two folders by hand
+works too.
+
 ## Recording a meeting
 
 The Record page records a meeting on screen as well as a microphone: a call in Google Meet,
@@ -427,8 +880,10 @@ clicking a line starts right where it was said.
 
 **Glossary.** A `"glossary"` in `config.json`, a string of names and terms such as
 `"Ada Lovelace, Kestrel, R&D"`, is given to Qwen3-ASR as context so that it spells them your way.
-A chunk whose text only recites the glossary is recognized again without it. There is no field for
-it in the web UI yet, and Parakeet doesn't use it.
+A chunk whose text only recites the glossary is recognized again without it. On the single-user
+app there is no field for it in the web UI yet; on a server people sign in to, each person sets
+their own on their Settings page ([Each person's space](#each-persons-space)). Parakeet doesn't
+use it.
 
 **Review and timing.** New desktop transcripts store coverage diagnostics and alignment fallback
 intervals in `audiocool-desktop.json`. The web UI flags long untranscribed intervals with audible
@@ -479,7 +934,8 @@ recording goes on without it. When the recording ends, the ordinary job transcri
 again with the default model, with its words timed, and that replaces the live text.
 Transcription jobs wait while any recording is streaming in, as they do on the phone while it
 records. A job that is already running goes on, and live text starts when it has finished,
-since the two use one loaded model.
+since the two use one loaded model. (On a server that people sign in to, only the jobs of the
+person recording wait: "Jobs and recordings", above.)
 
 How far behind the live text runs has been measured on a CPU only (a Ryzen 5 220 laptop, six
 PyTorch threads, no GPU, so with the CPU Parakeet), by sending the 11 s test clip through the
@@ -1456,7 +1912,9 @@ many at once.
 reply>", "model": "gemma-4-26b-a4b"}`. The phone's summary prompts, answered by Gemma 4 26B as a
 single user turn (temperature 0.3, top-k 40, top-p 0.95, thinking off, 32,768 tokens of context);
 one at a time. 400 for an empty prompt, over 60,000 characters, or `maxTokens` outside 1–2048;
-503 when the model isn't downloaded; 500 (with the reason) when it fails. The first request after
+503 when the model isn't downloaded, or, on a server people sign in to, when it can't be
+started just now away from the GPU of somebody's recording ("try again shortly"); 500 (with
+the reason) when it fails. The first request after
 a while loads the model, so allow a few minutes.
 
 **`GET /api/v1/sessions`** — every session in the library, newest first.
@@ -1667,7 +2125,9 @@ None in request/response shapes or status codes. Choices the contract left open:
   on each transcribed recording.
 - Times above the year 9999 are rejected as bad input.
 - Addition: `files` and the upload route also accept note photos (see the extension above).
-- Addition: `summaries` in `ping`, and `POST /api/v1/reply` (summaries for the phone).
+- Addition: `summaries` in `ping`, and `POST /api/v1/reply` (summaries for the phone), whose
+  503 on a server people sign in to may also mean "try again shortly" (the GPU is the live
+  text's of somebody's recording).
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
   for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
@@ -1692,6 +2152,15 @@ None in request/response shapes or status codes. Choices the contract left open:
   (`POST /api/v1/streams/{id}/frames`, `picture` in a stream's state, `frames` in the answer to
   `end` and in the list of streams), for a meeting recorded with its screen.
 - With HTTPS switched on (see Hosting), the phone API is served over HTTPS only.
+- With sign-in through a provider switched on ([Signing in with a provider](#signing-in-with-a-provider)),
+  the phone API takes as its bearer token either a token from the provider or the person's own
+  pairing code, which has 16 letters, not 8. Either one opens only that person's space
+  ([Each person's space](#each-persons-space)). There, a session id that is another person's is
+  a session that doesn't exist: a `PUT` with it makes a new session of the caller's own.
+  `streams.max` in `ping` is the person's own limit (2). A pairing code that has lapsed is
+  answered as a wrong one (401), and `transcribe` naming a model the server doesn't have is a
+  400. The shapes and status codes are as they are otherwise, with 403 for a person outside the
+  deployment's groups and 503 while the provider's keys can't be had.
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
 
@@ -1921,6 +2390,46 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   page's player plays of each channel), the shared tab closed while recording, the server killed
   and started again, and the meeting's sound alone and the microphone alone. Chrome runs muted,
   which silences a shared tab, so the meeting's sound is a tone made in the page in its place.
+- `tools/signin_check.py`: the web UI of a server people sign in to, in headless Chrome (muted),
+  with stand-ins for the provider and its tokens, and people taking turns on one browser profile.
+  It checks what a user and an admin see on Settings and Import, a user saving their own
+  settings and letting their agents in, and an admin giving a person a new pairing code and
+  taking their agent token back. Then what the browser keeps: each person's things kept under
+  their own mark, gone when somebody else signs in on it and, with everything else the page
+  keeps, when they sign out; Sign out going where the server says; the Back button and the
+  back/forward cache not bringing a signed-out person's page back. And a person's Jobs (their
+  own, with how many are ahead of one that waits), until when their pairing code and agent token
+  work, and their own glossary. Only oauth2-proxy's sign-out page is a stand-in; the server is
+  given the sign-out address the chart gives it. `--shots DIR` saves screenshots. Needs PyJWT
+  and cryptography, and Chrome or Chromium.
+- `tools/cluster_check.py`: a person's whole way through a deployment in headless Chrome
+  (muted), one profile throughout: sent to the provider, a password typed, a meeting recorded
+  from the fake microphone (the public-domain JFK clip) and transcribed, a phone's meeting with a
+  photo, Sign out ending the provider's session and Back showing nothing of theirs, then the
+  next person on the same browser seeing none of the first one's meetings, ids or pictures, and
+  somebody outside the users group refused. By default against the kind cluster
+  (`deploy/kind`); `--stand-in` runs it against this checkout behind a stand-in for oauth2-proxy
+  (as the chart sets it up) and a Keycloak-shaped provider, all on this computer. The tool's
+  header says what the stand-in does and doesn't show.
+- `tools/two_people_check.py`: two people signed in at once, each in a headless Chrome of their
+  own (muted): one starts recording from the fake microphone (the JFK clip) while a longer job of
+  the other's is running, and the other then uploads the clip through the Import page. The
+  other's jobs have to go on and finish meanwhile, none going back to the queue once it has run
+  or showing its progress go back, with the phases a job of hers shows with nobody recording, and
+  her Jobs page saying how many are ahead of the one that waits (at least her own ahead of it);
+  the recorder's own upload has to wait until she stops, and her pages say so. While one records,
+  the other's API answers and Record page have to say what they said with nobody recording: not
+  the live state a recording of theirs starts in, not where their jobs ran or anything else of
+  how. Then each sees only their own meetings, jobs and voices, in the API, search and pages and
+  by id. The live text has to keep up with the whole recording, however far it lags (no stretch
+  of two rounds of the clip without a line). With a real speech model, the live text and every
+  transcript have the clip's "country"; without one it says what it skipped. It prints how long the other's jobs took while one recorded and with nobody recording,
+  how far the live text ran behind, and where each job ran. Against a kind cluster by the same
+  addresses and password files as `tools/cluster_check.py`, the ports from `--app-port` and
+  `--keycloak-port` (or the harness's environment); `--stand-in` runs it against this checkout
+  behind cluster_check's stand-ins, with no GPU and the server's own way of having live text, so
+  the rule for a server with no GPU is the one that decides; `--stand-in-gpus N` gives that
+  stand-in N stand-in GPUs.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
@@ -1950,6 +2459,9 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/adts.py` | AAC written as ADTS frames while the audio arrives; counting a file's whole frames |
 | `audiocool_desktop/engines/live.py` | live text: the interface, the phrase finder, and the engine that recognizes the open phrase again as it grows |
 | `audiocool_desktop/tls.py` | the self-signed certificate for `--https-self-signed` |
+| `audiocool_desktop/auth.py` | sign-in through a provider: the token a request carries, its checks, the provider's keys, groups |
+| `audiocool_desktop/spaces.py` | each signed-in person's space: its folders, settings, pairing code and agent token; copying a single-user library in |
+| `audiocool_desktop/model_volume.py` | filling a folder with the models for a server that doesn't download (a container's `/models`): fetching, checking, bundles |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
 | `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css`, `pcm-reader.js` (the capture straight from a track, in a worker) and `pcm-worklet.js` (the capture in an audio graph, on the browser's audio thread) |
 

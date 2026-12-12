@@ -1,0 +1,7 @@
+# The RuntimeClass of pods given GPUs (up.sh --gpu): the node's containerd runs them with the
+# NVIDIA Container Runtime (gpu/node-runtime.toml), configured into it by nvidia-ctk.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nvidia
+handler: nvidia

@@ -1,0 +1,35 @@
+# On top of values.yaml, for up.sh --gpu: the cuda image, both of the machine's GPUs for the one
+# server pod, and the speech models that run on a GPU. The server puts each model it loads on the
+# GPU with the most free memory that has room for it (gpus.py), so the speech models and the
+# summary model (up.sh --summaries) each get a GPU of their own, and a second speech model can
+# load beside the first.
+image:
+  tag: 1.1.0-cuda
+gpu:
+  enabled: true
+  count: 2
+  runtimeClassName: nvidia
+app:
+  threads: "8"
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits: {memory: 48Gi}
+tmp:
+  sizeLimit: 20Gi
+persistence:
+  # The speech models (8.4 GB) and, with --summaries, the summary model and llama.cpp (14.8 GB).
+  models: {size: 40Gi, accessModes: [ReadWriteOnce]}
+  library: {size: 20Gi, accessModes: [ReadWriteOnce]}
+models:
+  parts: [text-reader, voiceprint]
+  # The revisions the chart was tried with; which ones is the deployment's choice (the app pins none).
+  speech:
+    - {repo: nvidia/parakeet-tdt-0.6b-v3, revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b}
+    - {repo: Qwen/Qwen3-ASR-1.7B-hf, revision: bcd2b5b7f32b480ab5790554cfa8347f246a14f3}
+    - {repo: Qwen/Qwen3-ForcedAligner-0.6B-hf, revision: c07281df297b9905d24a508279258cccf987a064}
+  fill:
+    # Downloading 8 to 23 GB takes a while.
+    activeDeadlineSeconds: 14400
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 4Gi}

@@ -1,0 +1,121 @@
+suite: the server's settings, only in forms the server takes
+templates:
+  - templates/deployment.yaml
+values: [values/base.yaml]
+# The server stops at start (exit 2) on a value of AUDIOCOOL_PUBLIC_URL, AUDIOCOOL_SIGNOUT_URL,
+# AUDIOCOOL_TRUSTED_PROXIES or AUDIOCOOL_TOKENS_LAPSE_DAYS it can't take (server.py, spaces.py),
+# so the chart refuses those values rather than render a pod that never starts.
+tests:
+  - it: takes a sign-out address that is a path on the server
+    set:
+      app.signOutUrl: /oauth2/sign_out?rd=%2F
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNOUT_URL, value: "/oauth2/sign_out?rd=%2F"}}
+
+  - it: refuses a sign-out address with a name and password in it
+    set:
+      app.signOutUrl: https://someone:secret@sso.corp.test/logout
+    asserts:
+      - failedTemplate: {errorPattern: "signOutUrl"}
+
+  - it: refuses a sign-out address that leaves the server without a scheme
+    set:
+      app.signOutUrl: //elsewhere.corp.test/
+    asserts:
+      - failedTemplate: {errorPattern: "signOutUrl"}
+
+  - it: refuses a sign-out address with a backslash in it
+    set:
+      app.signOutUrl: https://sso.corp.test\logout
+    asserts:
+      - failedTemplate: {errorPattern: "signOutUrl"}
+
+  - it: refuses a sign-out address with no host
+    set:
+      app.signOutUrl: https:///logout
+    asserts:
+      - failedTemplate: {errorPattern: "signOutUrl"}
+
+  - it: refuses a public address with a path
+    set:
+      app.publicUrl: https://audiocool.corp.test/meetings
+    asserts:
+      - failedTemplate: {errorPattern: "publicUrl"}
+
+  - it: refuses a public address with a name and password in it
+    set:
+      app.publicUrl: https://someone@audiocool.corp.test
+    asserts:
+      - failedTemplate: {errorPattern: "publicUrl"}
+
+  - it: refuses a public address with a query
+    set:
+      app.publicUrl: https://audiocool.corp.test?x=1
+    asserts:
+      - failedTemplate: {errorPattern: "publicUrl"}
+
+  - it: refuses a proxy's callback with a path before it, which would make the public address one with a path
+    set:
+      oauth2Proxy.redirectUrl: https://audiocool.corp.test/meetings/oauth2/callback
+    asserts:
+      - failedTemplate: {errorPattern: "redirectUrl"}
+
+  - it: refuses a proxy address that isn't one
+    set:
+      app.trustedProxies: [999.1.2.3]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: refuses an IPv4 network wider than its address
+    set:
+      app.trustedProxies: [10.0.0.0/33]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: refuses an IPv4 address with leading zeros, which the server reads as no address
+    set:
+      app.trustedProxies: [010.0.0.1]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: "refuses an IPv6 address with a \":::\" in it, which the server reads as no address"
+    set:
+      app.trustedProxies: ["1:::2"]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: "refuses an IPv6 address with two \"::\""
+    set:
+      app.trustedProxies: ["fd00::10::1"]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: "refuses an IPv6 address that starts or ends with a single \":\""
+    set:
+      app.trustedProxies: [":1:2", "1:2:"]
+    asserts:
+      - failedTemplate: {errorPattern: "trustedProxies"}
+
+  - it: "takes IPv6 addresses written in full, or ending in \"::\""
+    set:
+      app.trustedProxies: ["1:2:3:4:5:6:7:8", "fd00::", "2001:db8::1/128"]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TRUSTED_PROXIES, value: "1:2:3:4:5:6:7:8,fd00::,2001:db8::1/128"}}
+
+  - it: takes IPv4 and IPv6 addresses and networks
+    set:
+      app.trustedProxies: [127.0.0.1, 10.244.0.0/16, "::1", "fd00:10:244::/56"]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TRUSTED_PROXIES, value: "127.0.0.1,10.244.0.0/16,::1,fd00:10:244::/56"}}
+
+  - it: refuses more days than the server takes
+    set:
+      app.tokensLapseDays: 100000
+    asserts:
+      - failedTemplate: {errorPattern: "tokensLapseDays"}
+
+  - it: takes the most days the server takes, written out as a whole number
+    set:
+      app.tokensLapseDays: 99999
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: "99999"}}

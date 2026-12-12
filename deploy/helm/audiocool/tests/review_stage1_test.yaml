@@ -1,0 +1,41 @@
+suite: stage-1 review (each test is the behaviour a finding asked for, and failed on the tree as reviewed)
+templates:
+  - templates/oauth2-proxy.yaml
+  - templates/deployment.yaml
+  - templates/validate.yaml
+release:
+  name: ac
+tests:
+  - it: lets the phone's /api and the agents' /mcp past the proxy's login, for the server to check their own codes (R4)
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    values: [values/base.yaml]
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+
+  - it: refuses to render a server with no sign-in that a LoadBalancer exposes (R2)
+    template: templates/validate.yaml
+    set:
+      image.repository: registry.test/audiocool/audiocool-desktop
+      host: audiocool.corp.test
+      oauth2Proxy.enabled: false
+      service.type: LoadBalancer
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses to render a server with no sign-in that serves its whole web UI to any pod (--remote-ui) (R2)
+    template: templates/validate.yaml
+    set:
+      image.repository: registry.test/audiocool/audiocool-desktop
+      host: audiocool.corp.test
+      oauth2Proxy.enabled: false
+    asserts:
+      - failedTemplate: {}
+
+  - it: probes the kind cluster's signed-in server where it answers without a token (R5)
+    template: templates/deployment.yaml
+    values: [../../../kind/values.yaml]
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /readyz}
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /healthz}

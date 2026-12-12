@@ -1,0 +1,29 @@
+# The NVIDIA Container Runtime's settings for this account's rootless docker (host-setup.sh writes
+# this into env.sh's DOCKER_GPU_DIR, with CDI_DIR filled in, and docker runs the runtime with
+# NVIDIA_CTK_CONFIG_FILE_PATH naming it). The system's own /etc/nvidia-container-runtime is not
+# changed, and nobody else's docker reads this.
+#
+# CDI mode: a container asks for GPUs and is given them from this account's CDI spec (made by
+# nvidia-ctk cdi generate), with no cgroups touched, which rootless docker can't. A container asks
+# by mounting /dev/null at /var/run/nvidia-container-devices/all, as kind's node does (gpu/mounts.yaml),
+# or with docker run --device nvidia.com/gpu=all. NVIDIA_VISIBLE_DEVICES in an image is not taken
+# from containers that aren't privileged, so that none gets a GPU without asking.
+accept-nvidia-visible-devices-envvar-when-unprivileged = false
+accept-nvidia-visible-devices-as-volume-mounts = true
+supported-driver-capabilities = "compat32,compute,display,graphics,ngx,utility,video"
+
+[nvidia-container-cli]
+no-cgroups = true
+
+[nvidia-container-runtime]
+log-level = "info"
+mode = "cdi"
+runtimes = ["runc"]
+
+[nvidia-container-runtime.modes.cdi]
+annotation-prefixes = ["cdi.k8s.io/"]
+default-kind = "nvidia.com/gpu"
+spec-dirs = ["CDI_DIR"]
+
+[nvidia-ctk]
+path = "/usr/bin/nvidia-ctk"

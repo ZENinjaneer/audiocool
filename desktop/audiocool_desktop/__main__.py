@@ -27,8 +27,10 @@ def port_free(host: str, port: int) -> bool:
 
 
 def banner(version: str, port: int, host: str, lan: list[str], token: str, library: Path, gpu: str | None, model: str,
-           summaries: str | None, live: str | None, https: bool = False, remote_ui: bool = False, self_signed: bool = False) -> str:
-    """What the server prints when it starts: where it is, and what it is open to."""
+           summaries: str | None, live: str | None, https: bool = False, remote_ui: bool = False, self_signed: bool = False,
+           signin: str | None = None) -> str:
+    """What the server prints when it starts: where it is, and what it is open to. ``signin``
+    describes sign-in through a provider, when that is on."""
     scheme = "https" if https else "http"
     everywhere = host in ("0.0.0.0", "::")
     line = "─" * 64
@@ -44,14 +46,18 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
             out.append("  Phone URL:                none: no LAN address found (is Wi-Fi/Ethernet connected?)")
     else:
         out.append(f"  Listening on:             {scheme}://{host}:{port} (LAN access needs --host 0.0.0.0)")
-    out.append(f"  Pairing code:             {token}")
+    if signin:
+        out.append(f"  Sign-in:                  {signin}")
+        out.append("  Pairing code:             not taken while sign-in is on")
+    else:
+        out.append(f"  Pairing code:             {token}")
     out.append(f"  Library:                  {library}")
     out.append(f"  GPU:                      {gpu + ' (CUDA)' if gpu else 'none found; transcribing on the CPU'}")
     out.append(f"  Default model:            {model}")
     out.append(f"  Live text (recording):    {live or 'off'}")
     out.append(f"  Summaries for the phone:  {summaries + ' (ready)' if summaries else 'off (Settings › Summaries for the phone)'}")
     out.append(line)
-    if remote_ui:
+    if remote_ui and not signin:
         out += [
             "  WARNING: --remote-ui is on, and the web UI has NO LOGIN.",
             f"  Anyone who can reach port {port} on this machine can read, play, change and",
@@ -72,7 +78,7 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
             "  the phone can't pair with this server while it runs like this.",
             line,
         ]
-    out.append("  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.")
+    out.append("  Ctrl+C stops." if signin else "  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.")
     out += [line, ""]
     return "\n".join(out)
 
@@ -110,6 +116,45 @@ def main(argv: list[str] | None = None) -> int:
     for noisy in ("httpx", "huggingface_hub", "urllib3", "filelock"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    # Sign-in through a provider (auth.py), when the deployment's environment asks for it: settings
+    # that are there but wrong stop the server, so that it never starts without the login it was meant to have.
+    verifier = signin = None
+    if any(name.startswith("AUDIOCOOL_OIDC_") for name in os.environ):
+        try:
+            from . import auth
+        except ImportError as e:
+            print(f"\nSign-in through a provider needs PyJWT and cryptography (desktop/requirements.txt): {e}", file=sys.stderr)
+            return 2
+        try:
+            settings = auth.Settings.from_env()
+        except auth.SettingsError as e:
+            print(f"\nCan't sign people in: {e}", file=sys.stderr)
+            return 2
+        if settings is not None:
+            verifier = auth.Verifier(settings)
+            signin = f"{settings.issuer} (users {settings.users_group}" + (f", admins {settings.admins_group})" if settings.admins_group else ")")
+            why = verifier.ready()
+            if why is not None:  # it may come up later; until then, nobody gets in (/readyz says so)
+                logging.getLogger("audiocool_desktop.auth").warning("Nobody can sign in yet: %s", why)
+
+    # Behind a proxy, with sign-in: the proxies whose X-Forwarded-For is believed (for throttling
+    # wrong codes by where they really come from), the address the Pair page gives, where the
+    # page's Sign out goes, and how long a person's codes work after a browser sign-in.
+    trusted_proxies, public_address = os.environ.get("AUDIOCOOL_TRUSTED_PROXIES", ""), os.environ.get("AUDIOCOOL_PUBLIC_URL")
+    signout, lapse = os.environ.get("AUDIOCOOL_SIGNOUT_URL"), None
+    if verifier is not None:
+        from .server import fixed_address, signout_address, trusted_networks
+        from .spaces import lapse_days
+
+        for name, check in (("AUDIOCOOL_TRUSTED_PROXIES", trusted_networks), ("AUDIOCOOL_PUBLIC_URL", fixed_address),
+                            ("AUDIOCOOL_SIGNOUT_URL", signout_address), ("AUDIOCOOL_TOKENS_LAPSE_DAYS", lapse_days)):
+            try:
+                check(os.environ.get(name, "") if name == "AUDIOCOOL_TRUSTED_PROXIES" else os.environ.get(name))
+            except ValueError as e:
+                print(f"\n{name}: {e}", file=sys.stderr)
+                return 2
+        lapse = lapse_days(os.environ.get("AUDIOCOOL_TOKENS_LAPSE_DAYS"))
+
     if not port_free(args.host, args.port):
         print(f"\nPort {args.port} is already in use by another program.", file=sys.stderr)
         print(f"Stop it (see: ss -ltnp 'sport = :{args.port}'), or run on another port with --port.", file=sys.stderr)
@@ -140,8 +185,19 @@ def main(argv: list[str] | None = None) -> int:
     from .server import create_app
 
     config = Config(Path(args.home).expanduser() if args.home else None, library=args.library)
-    registry = Registry(default_specs(glossary=lambda: config.glossary, pandemonium_python=config.pandemonium_python))
-    app = App(config, registry)
+    # Signed in, the glossary is each person's: their job gives it to the engine (App._glossary),
+    # and an engine is made with none.
+    registry = Registry(default_specs(glossary=(lambda: config.glossary) if verifier is None else None,
+                                      pandemonium_python=config.pandemonium_python))
+    # Signed in, the server's own library is nobody's: each space picks up its own streams.
+    app = App(config, registry, start_worker=verifier is None, recover_streams=verifier is None)
+    if verifier is not None:
+        # Everybody's space is opened before the worker starts, so that the jobs queued in each
+        # (and the streams it had going) carry on in it (spaces.py).
+        from .spaces import Spaces
+
+        Spaces.of_app(app)
+        app.jobs.start()
     default = registry.get(registry.default_id)
     if not args.no_prefetch and default is not None:
         models_cache.prefetch_in_background(default.repos)
@@ -152,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         __version__, args.port, args.host, netinfo.lan_addresses(), config.token, config.library, registry.gpu_name,
         registry.name_of(registry.default_id), summaries["model"] if summaries["state"] == "ready" else None,
         f"{live.name} ({'GPU' if live.device == 'cuda' else 'CPU'})" if live else None,
-        https=cert is not None, remote_ui=args.remote_ui, self_signed=args.https_self_signed,
+        https=cert is not None, remote_ui=args.remote_ui, self_signed=args.https_self_signed, signin=signin,
     ), flush=True)
 
     import uvicorn
@@ -163,8 +219,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         uvicorn.run(
             create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
-                       certificate=cert if args.https_self_signed else None),
+                       certificate=cert if args.https_self_signed else None, verifier=verifier,
+                       **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
+                           "tokens_lapse_days": lapse} if verifier is not None else {})),
             host=args.host, port=args.port, log_level="warning", access_log=False,
+            # Signed in, what a proxy says of where a request came from is believed only as
+            # AUDIOCOOL_TRUSTED_PROXIES says (server.py), not as uvicorn would on its own.
+            proxy_headers=verifier is None,
             ssl_certfile=str(cert) if cert else None, ssl_keyfile=str(key) if key else None,
         )
     finally:

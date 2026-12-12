@@ -1,0 +1,15 @@
+    # (up.sh --gpu) The node's GPUs. The host's NVIDIA runtime, which is this account's docker's
+    # default (host-setup.sh), gives a container a GPU for each file mounted under
+    # /var/run/nvidia-container-devices/ (accept-nvidia-visible-devices-as-volume-mounts), named by
+    # its index or UUID or "all", from the host's CDI spec: the devices, the driver's libraries and
+    # nvidia-smi. kind has no other way to ask for them. env.sh's cluster_config puts a line here
+    # for each GPU that AUDIOCOOL_KIND_GPUS names (every GPU when it names none).
+    extraMounts:
+      # GPU_DEVICES
+      # For the node's containerd to give its pods their GPUs: the host's NVIDIA Container Toolkit
+      # (the runtime, its CDI hook, nvidia-ctk, which up.sh makes the node's CDI spec with, in the
+      # node) and the runtime's settings for the node (gpu/node-runtime.toml).
+      - {hostPath: /usr/bin/nvidia-container-runtime, containerPath: /usr/bin/nvidia-container-runtime, readOnly: true}
+      - {hostPath: /usr/bin/nvidia-cdi-hook, containerPath: /usr/bin/nvidia-cdi-hook, readOnly: true}
+      - {hostPath: /usr/bin/nvidia-ctk, containerPath: /usr/bin/nvidia-ctk, readOnly: true}
+      - {hostPath: KIND_DIR/gpu/node-runtime.toml, containerPath: /etc/nvidia-container-runtime/config.toml, readOnly: true}

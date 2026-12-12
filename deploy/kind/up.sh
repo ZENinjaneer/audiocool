@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Makes a one-node kind cluster on this machine and installs AudioCool in it, as a cluster with
+# real sign-in would have it: ingress-nginx, a Keycloak with a realm of invented people,
+# oauth2-proxy, NetworkPolicies, the restricted pod security standard enforced on its namespace,
+# and the models volume filled by the chart's Job.
+#
+#   deploy/kind/host-setup.sh          once: this account's rootless docker, its GPUs, kind
+#   deploy/kind/up.sh                  cluster, image, Keycloak, chart (the models' small parts)
+#   deploy/kind/up.sh --gpu            the same with the machine's GPUs, the cuda image and the
+#                                      speech models (values-gpu.yaml)
+#   deploy/kind/up.sh --gpu --summaries   and the summary model on the second GPU
+#   AUDIOCOOL_KIND_GPUS=0 deploy/kind/up.sh --gpu   only GPU 0 (indices or UUIDs, comma-separated),
+#                                      on a machine whose other GPUs are in use; a cluster keeps
+#                                      the GPUs it was made with (later runs need not name them)
+#   AUDIOCOOL_KIND_NODE_DATA=/big/disk/folder deploy/kind/up.sh ...   the node's images and the
+#                                      cluster's volumes there, not with docker's data
+#   deploy/kind/check.sh               the checks, from outside, with real requests
+#   deploy/kind/check-gpu.sh           (--gpu) the GPUs inside the server's pod
+#   deploy/kind/copy-in.sh             a single-user library moved into a person's space (the copy-in Job)
+#   deploy/kind/check-copy-in.sh       checks that, with a made-up library
+#   deploy/kind/carry-bundle.sh F      a bundle of models carried in, as to a cluster without the internet
+#   deploy/kind/down.sh                takes it all away
+#
+# Needs docker (this account's rootless daemon), kind, kubectl, helm and openssl, and the image
+# built first:
+#   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu  -t audiocool-desktop:1.1.0-cpu  desktop
+#   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop   (--gpu)
+# (another tag: AUDIOCOOL_IMAGE=audiocool-desktop:<tag>, for this script and check.sh alike).
+# Pushes no image anywhere; pulls only public ones. Ports are published on 127.0.0.1 only. Other
+# arguments go to helm (--set ...).
+source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+
+gpu=0 summaries=0 helm_args=()
+for arg in "$@"; do
+  case "$arg" in
+    --gpu) gpu=1 ;;
+    --summaries) summaries=1 ;;
+    *) helm_args+=("$arg") ;;
+  esac
+done
+[ $summaries = 0 ] || [ $gpu = 1 ] || { echo "--summaries needs --gpu: the summary model runs on a GPU" >&2; exit 1; }
+if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE=audiocool-desktop:1.1.0-cuda; fi
+
+[ "$KUBECONFIG" != "$HOME/.kube/config" ] || { echo "KUBECONFIG must be this cluster's own file" >&2; exit 1; }
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+require_docker
+docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Build $IMAGE first (see the top of this script)." >&2; exit 1; }
+if [ $gpu = 1 ]; then
+  [ "$(docker info --format '{{.DefaultRuntime}}')" = nvidia ] || { echo "This account's docker doesn't give containers GPUs yet: run deploy/kind/host-setup.sh." >&2; exit 1; }
+  for f in /usr/bin/nvidia-container-runtime /usr/bin/nvidia-cdi-hook /usr/bin/nvidia-ctk; do
+    [ -x "$f" ] || { echo "$f is missing: the NVIDIA Container Toolkit isn't installed on this machine." >&2; exit 1; }
+  done
+  # The CDI spec this account's docker gives containers their GPUs from (host-setup.sh's), made
+  # again so that it matches the driver as it is now (one made for a driver since replaced names
+  # libraries that aren't there), and put in place in one step, as docker may be reading it. It is
+  # made outside the spec folder: docker reads every .yaml there, and nvidia-ctk gives the file it
+  # writes a .yaml ending if it hasn't one.
+  if [ -f "$DOCKER_GPU_DIR/cdi/nvidia.yaml" ]; then
+    nvidia-ctk --quiet cdi generate --output="$DOCKER_GPU_DIR/nvidia.new.yaml" >/dev/null 2>&1 \
+      && mv "$DOCKER_GPU_DIR/nvidia.new.yaml" "$DOCKER_GPU_DIR/cdi/nvidia.yaml" \
+      || { rm -f "$DOCKER_GPU_DIR/nvidia.new.yaml"; echo "nvidia-ctk cdi generate failed: is the NVIDIA driver loaded (nvidia-smi)?" >&2; exit 1; }
+  fi
+  # The node's GPUs: AUDIOCOOL_KIND_GPUS, or all. Each must be one of this machine's, or the host's
+  # runtime would refuse to start the node, and none named twice (by its index and its UUID).
+  gpu_list="$(gpu_ids)" || exit 1
+  # A cluster that is up keeps the GPUs it was made with: its node's mounts can't be changed, and
+  # the node's CDI spec and the pod's gpu.count are made again from the choice on every run, so a
+  # run without the choice would give the node's pods every GPU of the machine. With
+  # AUDIOCOOL_KIND_GPUS unset, the cluster's own; with another choice, a refusal.
+  if cluster_exists; then
+    made="$(made_gpus | paste -sd,)"
+    [ -n "$made" ] || { echo "The cluster $CLUSTER has no GPUs of its node's own: was it made without --gpu? (down.sh, then up.sh --gpu)" >&2; exit 1; }
+    if [ -z "${AUDIOCOOL_KIND_GPUS:-}" ]; then
+      GPUS="$made"
+      gpu_list="$(gpu_ids)" || exit 1
+    elif [ "$(sort -u <<<"$gpu_list" | paste -sd,)" != "$made" ]; then
+      echo "The cluster $CLUSTER was made with the GPUs $made, not $GPUS: a node's GPUs can't be changed. Leave AUDIOCOOL_KIND_GPUS unset (or the same), or run down.sh first and then up.sh --gpu with the new choice." >&2
+      exit 1
+    fi
+  fi
+  generate=()
+  if [ "$gpu_list" != all ]; then
+    uuids=" "
+    for id in $gpu_list; do
+      uuid="$(nvidia-smi -i "$id" --query-gpu=uuid --format=csv,noheader 2>/dev/null)" \
+        || { echo "AUDIOCOOL_KIND_GPUS: this machine has no GPU '$id' (nvidia-smi -L lists them)" >&2; exit 1; }
+      case "$uuids" in *" $uuid "*) echo "AUDIOCOOL_KIND_GPUS names the GPU $uuid twice ('$id' is it too)" >&2; exit 1 ;; esac
+      uuids+="$uuid "
+      generate+=(--device-id="$id")
+    done
+    # The server's pod asks for every GPU the node has (values-gpu.yaml asks for two).
+    helm_args=(--set gpu.count=${#generate[@]} "${helm_args[@]}")
+    echo "The node gets the GPUs $(paste -sd, <<<"$gpu_list") of: $(nvidia-smi -L | paste -sd ';')"
+  fi
+fi
+
+# Secrets of the test realm, made once and kept in the state folder, each a file with no newline
+# at its end. They go into the cluster from those files, never as a program's arguments, which
+# every account on this machine can read (/proc/<pid>/cmdline) while it runs; printf is the
+# shell's own, so the value given to it is in no process's arguments either.
+keep_secret() {  # NAME, then the command that makes a new one
+  local name="$1" value; shift
+  if [ -s "$STATE/$name" ]; then value="$(cat "$STATE/$name")"; else value="$("$@")"; fi
+  (umask 077; printf %s "$value" > "$STATE/$name")   # (one an earlier run made may end in a newline)
+}
+for name in ada-password grace-password mallory-password client-secret keycloak-admin; do keep_secret "$name" openssl rand -hex 16; done
+keep_secret cookie-secret sh -c "openssl rand -base64 32 | tr -- '+/' '-_'"
+
+say "Cluster $CLUSTER"
+if ! cluster_exists; then
+  cluster_config "$gpu" "$STATE/cluster.yaml"
+  if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ] && [ -z "$(ls -A "$AUDIOCOOL_KIND_NODE_DATA/containerd")" ]; then
+    # kind's node image brings its own images (Kubernetes', kindnet's) in /var/lib/containerd, which
+    # docker copies into a node's volume of its own. A folder mounted there instead gets the same
+    # copy, once, so that the node starts as it would have.
+    docker run --rm --name "$CLUSTER-seed" --entrypoint /bin/cp -v "$AUDIOCOOL_KIND_NODE_DATA/containerd:/seed" "$NODE_IMAGE" -a /var/lib/containerd/. /seed/
+  fi
+  "$KIND" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --config "$STATE/cluster.yaml" --kubeconfig "$KUBECONFIG" --wait 120s
+fi
+kubectl config use-context "$CONTEXT" >/dev/null
+require_cluster
+if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ] && [ ! -f "$AUDIOCOOL_KIND_NODE_DATA/$NODE_DATA_OWNER" ]; then
+  # A cluster made before the folder named its cluster (down.sh empties only one that does): named
+  # now, if this cluster's node keeps its images there.
+  sources="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$CLUSTER-control-plane" 2>/dev/null || true)"
+  if grep -qx "$AUDIOCOOL_KIND_NODE_DATA/containerd" <<<"$sources"; then
+    printf '%s\n' "$CLUSTER" > "$AUDIOCOOL_KIND_NODE_DATA/$NODE_DATA_OWNER"
+  fi
+fi
+
+if [ $gpu = 1 ]; then
+  node="$CLUSTER-control-plane"
+  say "GPUs in the node $node"
+  docker exec "$node" nvidia-smi -L || { echo "The node has no GPUs: was the cluster made without --gpu? (down.sh, then up.sh --gpu)" >&2; exit 1; }
+  # The node's CDI spec, made in the node, so that it names the driver's files where they are
+  # there (the host's runtime puts some of them elsewhere than on the host, e.g. Vulkan's
+  # nvidia_icd.json in /etc rather than /usr/share), of only the node's GPUs (nvidia-ctk's
+  # --device-id): the node's runtime gives its pods their GPUs from it, so the device plugin offers
+  # no other. (A node is a privileged container, so it has every GPU's device file; its pods have
+  # only those of their own GPUs.) Made again on each run, to match the driver as it is now.
+  docker exec "$node" mkdir -p /etc/cdi
+  docker exec "$node" nvidia-ctk --quiet cdi generate "${generate[@]}" --output=/etc/cdi/nvidia.yaml >/dev/null \
+    || { echo "nvidia-ctk cdi generate failed in the node for the GPUs $GPUS" >&2; exit 1; }
+  echo "The node's CDI spec: $(docker exec "$node" nvidia-ctk --quiet cdi list --spec-dir /etc/cdi 2>/dev/null | paste -sd ' ')"
+  # The node's containerd gets a runtime "nvidia" (the host's NVIDIA Container Runtime, mounted in,
+  # in CDI mode: gpu/node-runtime.toml), as NVIDIA's own kind recipe (nvkind) does it.
+  if ! docker exec "$node" grep -rqs nvidia-container-runtime /etc/containerd; then
+    docker exec "$node" nvidia-ctk runtime configure --runtime=containerd
+    docker exec "$node" systemctl restart containerd
+    k wait --for=condition=Ready "node/$node" --timeout=180s
+  fi
+  k apply -f "$KIND_DIR/gpu/runtimeclass.yaml" >/dev/null
+  say "NVIDIA's device plugin"
+  curl -fsSL --max-time 60 -o "$STATE/nvidia-device-plugin.yml" "$DEVICE_PLUGIN_URL"
+  echo "$DEVICE_PLUGIN_SHA256  $STATE/nvidia-device-plugin.yml" | sha256sum -c --quiet
+  pin_device_plugin "$STATE/nvidia-device-plugin.yml" "$STATE/nvidia-device-plugin.pinned.yml"
+  k apply -f "$STATE/nvidia-device-plugin.pinned.yml" >/dev/null
+  k -n kube-system rollout status daemonset/nvidia-device-plugin-daemonset --timeout=300s
+  for _ in $(seq 60); do
+    gpus="$(k get node "$node" -o jsonpath='{.status.allocatable.nvidia\.com/gpu}')"
+    [ -n "$gpus" ] && [ "$gpus" != 0 ] && break
+    sleep 2
+  done
+  echo "The node offers $gpus GPUs (nvidia.com/gpu)."
+  [ -n "$gpus" ] && [ "$gpus" != 0 ] || { echo "The device plugin offers no GPU: kubectl -n kube-system logs ds/nvidia-device-plugin-daemonset" >&2; exit 1; }
+fi
+
+say "Image $IMAGE into the node"
+"$KIND" load docker-image "$IMAGE" --name "$CLUSTER"   # (does nothing when the node has that very image)
+
+say "ingress-nginx"
+curl -fsSL --max-time 60 -o "$STATE/ingress-nginx.yaml" "$INGRESS_URL"
+echo "$INGRESS_SHA256  $STATE/ingress-nginx.yaml" | sha256sum -c --quiet
+k apply -f "$STATE/ingress-nginx.yaml" >/dev/null
+k -n ingress-nginx rollout status deployment/ingress-nginx-controller --timeout=300s
+
+say "CoreDNS: $KEYCLOAK_HOST is Keycloak's Service inside the cluster too"
+if ! k -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' | grep -q "$KEYCLOAK_HOST"; then
+  k -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' \
+    | sed "s|^\(\s*\)ready$|\1ready\n\1rewrite name $KEYCLOAK_HOST keycloak.keycloak.svc.cluster.local|" > "$STATE/Corefile"
+  k -n kube-system create configmap coredns --from-file=Corefile="$STATE/Corefile" --dry-run=client -o yaml | k apply -f - >/dev/null
+  k -n kube-system rollout restart deployment/coredns >/dev/null
+  k -n kube-system rollout status deployment/coredns --timeout=120s
+fi
+
+say "Keycloak, realm $REALM"
+k create namespace keycloak --dry-run=client -o yaml | k apply -f - >/dev/null
+# The realm's passwords and client secret are read from their files by the script, not given to it.
+(umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" < "$KIND_DIR/realm.json" > "$STATE/realm.json")
+k -n keycloak create secret generic keycloak-realm --from-file=demo-realm.json="$STATE/realm.json" --dry-run=client -o yaml | k apply -f - >/dev/null
+k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/keycloak-admin" --dry-run=client -o yaml | k apply -f - >/dev/null
+sed -e "s|KEYCLOAK_IMAGE|$KEYCLOAK_IMAGE|" -e "s|ISSUER_BASE|http://$KEYCLOAK_HOST:$KEYCLOAK_PORT|" \
+    -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" "$KIND_DIR/keycloak.yaml" | k apply -f - >/dev/null
+k -n keycloak rollout status deployment/keycloak --timeout=600s
+
+say "Namespace $NAMESPACE (restricted pod security, enforced)"
+k create namespace "$NAMESPACE" --dry-run=client -o yaml | k apply -f - >/dev/null
+k label namespace "$NAMESPACE" --overwrite pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/enforce-version=latest pod-security.kubernetes.io/warn=restricted >/dev/null
+k -n "$NAMESPACE" create secret generic audiocool-oauth2-proxy --from-file=client-secret="$STATE/client-secret" \
+  --from-file=cookie-secret="$STATE/cookie-secret" --dry-run=client -o yaml | k apply -f - >/dev/null
+
+values=(-f "$KIND_DIR/values.yaml")
+wait_models=900s
+if [ $gpu = 1 ]; then
+  values+=(-f "$KIND_DIR/values-gpu.yaml")
+  wait_models=7200s
+fi
+if [ $summaries = 1 ]; then
+  values+=(--set summaries.enabled=true --set "models.parts={text-reader,voiceprint,summaries}")
+fi
+
+say "AudioCool (chart $CHART_DIR)"
+h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@]}" \
+  --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
+  --set auth.oidc.issuerUrl="$ISSUER" \
+  --set auth.oidc.jwksUrl="http://keycloak.keycloak.svc.cluster.local:$KEYCLOAK_PORT/realms/$REALM/protocol/openid-connect/certs" \
+  --set oauth2Proxy.redirectUrl="http://$APP_HOST:$APP_PORT/oauth2/callback" \
+  --set "oauth2Proxy.extraArgs[0]=--whitelist-domain=$APP_HOST:$APP_PORT" \
+  "${helm_args[@]}"
+job="$(k -n "$NAMESPACE" get job -l app.kubernetes.io/component=models --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')"
+say "Models Job $job"
+k -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout="$wait_models"
+k -n "$NAMESPACE" rollout status deployment/"$RELEASE" --timeout=600s
+k -n "$NAMESPACE" rollout status deployment/"$RELEASE"-oauth2-proxy --timeout=300s
+wait_entrance
+say "Up: http://$APP_HOST:$APP_PORT/ (resolve both names to 127.0.0.1); deploy/kind/check.sh checks it"

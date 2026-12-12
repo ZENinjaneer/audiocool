@@ -1,0 +1,28 @@
+{{- if .Values.httpRoute.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "audiocool.fullname" . }}
+  labels:
+    {{- include "audiocool.labels" (dict "root" . "component" "entrance") | nindent 4 }}
+  {{- with .Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml .Values.httpRoute.parentRefs | nindent 4 }}
+  hostnames:
+    - {{ .Values.host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "audiocool.entrance" . }}
+          port: {{ .Values.service.port }}
+      # Uploads of a meeting's recording, and the proxy's own upstream timeout is an hour.
+      timeouts:
+        request: 3600s
+{{- end }}

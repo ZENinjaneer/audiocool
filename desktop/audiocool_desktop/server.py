@@ -11,26 +11,47 @@ cross-site page can't add without a CORS preflight that this server never approv
 ``remote_ui`` (off unless asked for) serves the web UI to other machines as well. It has no
 login, so that hands the library to whoever can reach the port; the Host header must still be
 one of this machine's addresses or names.
+
+With a ``verifier`` (auth.py: sign-in through a provider, switched on by the deployment's
+``AUDIOCOOL_OIDC_*`` settings) every request is let in by a good token from the provider and
+by nothing else, wherever it comes from, this computer included: the web UI's (which
+oauth2-proxy passes on), the phone's and the agents' (``Authorization: Bearer``, a person's own
+provider token). The pairing code, the agent token, the local address and ``remote_ui`` let no
+one in then. Who the token names is ``request.state.identity`` for the routes
+(``identity_of``); ``/healthz`` and ``/readyz`` answer without a token, for the cluster's probes.
+
+Signed in, everybody has a space of their own (spaces.py), and a request is answered from the
+space of the person it is from and from nothing else: each space has its own set of the routes
+below, made for its own App (App.for_person), and the guard hands the request to it
+(``request.state.space``). A phone and an agent are let in by their owner's own pairing code or
+agent token too, which takes them to that person's space. What is the server's (its name, the
+model for live text, the summary model) only an admin changes, and the admin's routes
+(``/ui/api/admin/...``) say whose each space is and take a code or a token back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
+import hashlib
+import html
 import io
 import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Iterable
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any, Iterable
+from urllib.parse import quote, urlsplit
 
 import segno
 from fastapi import FastAPI, Request
@@ -40,6 +61,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
+from starlette.routing import Match, Mount
 
 from . import APP_ID, API_VERSION, __version__
 from . import agents, media, models_cache, naming, netinfo, people, screen, screenread
@@ -50,9 +72,13 @@ from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES
 from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Changed, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
-from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_capture, check_format, delivery
-from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME
+from .streams import MAX_APPEND_S, MAX_OWN_STREAMS, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_capture, check_format, delivery
+from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME, NoRoom
 from .sessionfmt import AUDIO_NAME, SESSION_ID, BadInput
+
+if TYPE_CHECKING:  # auth.py needs PyJWT, which the single-user app does without
+    from .auth import Verifier
+    from .spaces import Space, Spaces
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +93,22 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 def error(status: int, message: str, headers: dict | None = None) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status, headers=headers)
+
+
+class NotSignedIn(Exception):
+    """A route asked who a request is from, with sign-in on, and the request names nobody: only
+    the probes are let in so, and they don't ask. Answered 401, never as anybody."""
+
+
+def identity_of(request: Request):
+    """Who a request is from (an auth.Identity), as the guard found when it let it in; None in
+    the single-user app, which has no sign-in. With sign-in on there is always somebody: a
+    request without them raises NotSignedIn, so that "nobody" can never be taken for the owner
+    of a single-user library."""
+    identity = getattr(request.state, "identity", None)
+    if identity is None and getattr(request.app.state, "signin", False):
+        raise NotSignedIn()
+    return identity
 
 
 def check_session_id(sid: str) -> None:
@@ -314,7 +356,9 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         "speakersFrom": owned.get("speakersFrom") if owned else None,
         "speakersName": app.registry.name_of(owned["speakersFrom"]) if owned and owned.get("speakersFrom") not in (None, naming.SCREEN) else None,
         "transcribedAt": owned.get("createdAt") if owned else None,
-        "device": owned.get("device") if owned else None,
+        # What it ran on: signed in, nobody's to see (beside somebody else's recording a job may
+        # run on the processor: jobs.UNSHOWN).
+        "device": owned.get("device") if owned and not app.owner else None,
         "quality": owned.get("quality") if owned else None,
         "segments": len(rec.get("transcript") or []),
         # What its two channels are, for a meeting recorded from a browser: ["recorder", "meeting"]
@@ -374,9 +418,12 @@ def qr_svg(content: str) -> str:
     return buf.getvalue().decode()
 
 
-def pair_info(app: App, port: int, scheme: str = "http") -> dict:
+def pair_info(app: App, port: int, scheme: str = "http", urls: list[str] | None = None) -> dict:
+    """The Pair page: the pairing code, and a QR code for each address the phone may reach this
+    server by (``urls``; by default, this machine's on the LAN)."""
     token = app.config.token
-    urls = [f"{scheme}://{ip}:{port}" for ip in netinfo.lan_addresses()]
+    if urls is None:
+        urls = [f"{scheme}://{ip}:{port}" for ip in netinfo.lan_addresses()]
     codes = []
     for url in urls:
         content = f"audiocool://pair?url={quote(url, safe='')}&token={quote(token, safe='')}"
@@ -384,21 +431,141 @@ def pair_info(app: App, port: int, scheme: str = "http") -> dict:
     return {"token": token, "urls": urls, "codes": codes, "port": port, "name": app.config.name}
 
 
+def trusted_networks(text: str | Iterable[str]) -> tuple:
+    """The proxies whose X-Forwarded-For is believed ($AUDIOCOOL_TRUSTED_PROXIES): addresses
+    or networks (``10.0.0.0/8``), separated by commas or spaces. Raises ValueError for one that
+    is neither."""
+    parts = re.split(r"[,\s]+", text) if isinstance(text, str) else list(text)
+    try:
+        return tuple(ipaddress.ip_network(p.strip(), strict=False) for p in parts if p.strip())
+    except ValueError as e:
+        raise ValueError(f"not an address or a network: {e}") from None
+
+
+def fixed_address(text: str | None) -> str | None:
+    """The address the server is reached by, as the Pair page is to give it ($AUDIOCOOL_PUBLIC_URL):
+    ``https://audiocool.example.com`` or with a port, and no path. Raises ValueError otherwise."""
+    if text is None or not text.strip():
+        return None
+    parts = urlsplit(text.strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment \
+            or parts.username or parts.password:
+        raise ValueError(f"{text.strip()!r} isn't an address such as https://audiocool.example.com")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+#: The most characters a person's glossary may have (the Settings page takes no more).
+GLOSSARY_MAX = 4000
+
+#: Where the page's Sign out goes on a server people sign in to, unless $AUDIOCOOL_SIGNOUT_URL says
+#: otherwise: the proxy's own, which ends its session (its cookie) and no more.
+SIGNOUT_URL = "/oauth2/sign_out"
+
+
+def signout_address(text: str | None) -> str:
+    """The address the page's Sign out goes to ($AUDIOCOOL_SIGNOUT_URL): a path on this server
+    (``/oauth2/sign_out?rd=...``) or an http(s) address, as the deployment builds it to end the
+    provider's session too; SIGNOUT_URL when unset or empty. Raises ValueError for anything else
+    (another scheme, a path that leaves the server, spaces or control characters)."""
+    if text is None or not text.strip():
+        return SIGNOUT_URL
+    text = text.strip()
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text) or "\\" in text:
+        raise ValueError(f"{text[:120]!r} has spaces or control characters in it")
+    parts = urlsplit(text)
+    if parts.scheme or parts.netloc:
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+            raise ValueError(f"{text[:120]!r} isn't an address such as https://audiocool.example.com/oauth2/sign_out")
+    elif not text.startswith("/") or text.startswith("//"):
+        raise ValueError(f"{text[:120]!r} isn't a path on this server (/oauth2/sign_out) or an https:// address")
+    return text
+
+
+def wants_page(headers) -> bool:
+    """Whether a request is a browser's for a page to show: a navigation (the address bar, a
+    link, a redirect), not a script's fetch, an image or a stylesheet. A browser says so in
+    Sec-Fetch-Mode where it sends it, which is the surest sign: a script may ask for text/html
+    too. It doesn't send that header to an http address that isn't this computer (only to a
+    secure context), and older browsers send none; then an Accept that names text/html first,
+    or with no other type above it, is a navigation's (a fetch's own is */*, curl's too)."""
+    mode = headers.get("sec-fetch-mode")
+    if mode is not None:
+        return mode.strip().lower() == "navigate"
+    best: dict[str, float] = {}
+    for part in (headers.get("accept") or "").split(","):
+        kind, *params = [p.strip() for p in part.split(";")]
+        quality = 1.0
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        if kind:
+            best[kind.lower()] = max(quality, best.get(kind.lower(), 0.0))
+    html_q = max(best.get("text/html", 0.0), best.get("application/xhtml+xml", 0.0))
+    return html_q > 0 and all(q <= html_q for kind, q in best.items() if kind not in ("text/html", "application/xhtml+xml"))
+
+
+#: The refusal's page (refusal_page): its own style, allowed by its hash and nothing else.
+_REFUSAL_STYLE = ("body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:12vh 1.5rem;color:#1f2328;background:#f6f8fa}"
+                  "main{max-width:32rem;margin:0 auto}h1{font-size:1.25rem;margin:0 0 .75rem}p{margin:0 0 1rem}"
+                  "a{display:inline-block;padding:.5rem 1rem;border-radius:6px;background:#0969da;color:#fff;text-decoration:none}"
+                  "@media (prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}a{background:#2f81f7}}")
+_REFUSAL_CSP = (f"default-src 'none'; style-src 'sha256-{base64.b64encode(hashlib.sha256(_REFUSAL_STYLE.encode()).digest()).decode()}'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def refusal_page(message: str, signout: str, status: int = 403, headers: dict | None = None) -> Response:
+    """The page a browser is shown when the server won't let its person in (they are in neither
+    group, or have left the users group): the refusal's words, and a way to sign out at the
+    address the page's own Sign out goes to (signout_address), so that the next person on that
+    browser isn't kept out by the refused one's sessions. Nothing of the app's: no script, no
+    picture, nothing fetched, and a policy that lets nothing else run or load; kept by no cache."""
+    body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>AudioCool</title><style>{_REFUSAL_STYLE}</style></head><body><main>'
+            f'<h1>AudioCool: {html.escape(message)}</h1>'
+            '<p>Sign out, so that you or somebody else can sign in with an account that may use it.</p>'
+            f'<p><a id="sign-out" href="{html.escape(signout, quote=True)}">Sign out</a></p></main></body></html>\n')
+    return Response(body.encode(), status_code=status, media_type="text/html; charset=utf-8", headers={
+        **(headers or {}), "Cache-Control": "no-store", "Content-Security-Policy": _REFUSAL_CSP, "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+
 # ---------------------------------------------------------------------------------------------
 
 
 def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Iterable[str] = (), https: bool = False,
-               certificate: Path | None = None) -> FastAPI:
+               certificate: Path | None = None, verifier: Verifier | None = None, spaces: Spaces | None = None,
+               space: Space | None = None, trusted_proxies: str | Iterable[str] = (), public_address: str | None = None,
+               signout: str | None = None, tokens_lapse_days: float | None = None) -> FastAPI:
     """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
     server is reached by; ``https`` says the server is started with a certificate, and
     ``certificate`` is that certificate's file where it was made here (self-signed), for an
-    agent's computer to trust."""
+    agent's computer to trust. ``verifier`` switches on sign-in through a provider (the module's
+    docstring); without it, nothing of that is in the way. With it, ``spaces`` are everybody's
+    spaces (by default, the App's: spaces.Spaces.of_app), and the server made is the guard and
+    the admin's routes in front of the routes of each space. ``space`` is for that: the routes of
+    one person's space, for their App, with no guard of their own. Signed in, ``trusted_proxies``
+    are the proxies whose X-Forwarded-For says where a request came from (trusted_networks), and
+    ``public_address`` is the address the Pair page gives (fixed_address) instead of the one a
+    request names, and a name of the server's own (for /mcp's Origin check); ``signout`` is the
+    address the page's Sign out goes to (signout_address); ``tokens_lapse_days`` how long a
+    person's pairing code and agent token work after their last browser sign-in (spaces.py)."""
+    trusted = trusted_networks(trusted_proxies)
+    public_address = fixed_address(public_address)
+    signout = signout_address(signout)
     api = FastAPI(title="AudioCool Desktop", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     api.state.app = app
+    # A space's routes are a server of their own behind the signed-in one, and are signed in too.
+    api.state.signin = verifier is not None or space is not None
     lib = app.library
     url_scheme = "https" if https else "http"
     local_addrs = netinfo.all_local_addresses()
     own_names = {h.strip().lower() for h in hosts if h.strip()} | {"localhost"}
+    if public_address:  # the address the deployment gives for the server is one of its names
+        own_names.add((urlsplit(public_address).hostname or "").lower())
     if remote_ui:  # (looking up the full name can take a moment, so only when it is needed)
         node = os.uname().nodename.lower()
         own_names |= {node, f"{node}.local", socket.getfqdn().lower()}
@@ -421,6 +588,28 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if len(recent) > 10:
             async with penalty.setdefault(ip, asyncio.Lock()):
                 await asyncio.sleep(1.0)
+
+    def client_address(request: Request) -> str:
+        """Where a request came from, for throttling wrong codes: the address it was made from,
+        unless that is a trusted proxy, whose X-Forwarded-For is then read from its end, past
+        each trusted proxy, to the first address that isn't one."""
+        found = request.client.host if request.client else "?"
+        hops = [h.strip() for value in request.headers.getlist("x-forwarded-for") for h in value.split(",")]
+        while hops and is_trusted(found):
+            hop = hops.pop()
+            try:
+                ipaddress.ip_address(hop)
+            except ValueError:
+                break  # not an address: the proxy's is the last one known
+            found = hop
+        return found
+
+    def is_trusted(address: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        return any(ip in net for net in trusted)
 
     def is_local(request: Request) -> bool:
         client = request.client.host if request.client else ""
@@ -450,7 +639,6 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         host = host_name(origin.split("://", 1)[-1])
         return host in own_names or host in local_addrs or host in ("localhost", "127.0.0.1", "::1") or host == app.config.name.lower()
 
-    @api.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
         if path == "/mcp":
@@ -488,7 +676,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 )
         if request.method not in SAFE_METHODS and request.headers.get("x-audiocool") != "1":
             return error(403, "missing X-AudioCool header")
-        response = await call_next(request)
+        return web_headers(path, await call_next(request))
+
+    def web_headers(path: str, response: Response) -> Response:
         if path == "/" or path.startswith("/ui/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
         # No framing by other sites (clickjacking), no type sniffing, no referrers.
@@ -497,6 +687,133 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
+
+    async def guard_signed_in(request: Request, call_next):
+        """The guard with sign-in through a provider: every request needs a good token from it
+        (the module's docstring), whatever address it comes from; a proxy beside the server
+        reaches it from this computer, so being local counts for nothing."""
+        from . import auth
+        from .spaces import NotTheirs
+
+        path = request.url.path
+        if path in ("/healthz", "/readyz"):
+            return await call_next(request)
+        machine = path == "/mcp" or path.startswith("/api/")
+        if path == "/mcp":
+            origin = request.headers.get("origin")
+            if origin and not own_origin(origin):
+                return error(403, "no web page may use /mcp")
+        scheme, _, bearer = request.headers.get("authorization", "").strip().partition(" ")
+        if machine and scheme.lower() != "bearer":
+            # The phone's and the agents' routes take only the token their caller sends itself,
+            # never one a proxy added for a browser's cookie: else a page on another site could
+            # have a signed-in browser send them requests that would carry one.
+            return refuse(path, 401, "sign in: send your token as Authorization: Bearer", {"WWW-Authenticate": "Bearer"})
+        if machine and bearer.strip() and "." not in bearer:
+            # Not a provider's token (a signed token has dots): a person's own pairing code (the
+            # phone's, on /api) or agent token (on /mcp), which says whose space it is for.
+            return await own_code(request, call_next, path, bearer.strip())
+        try:
+            identity = await run_in_threadpool(verifier.identify, request.headers)
+        except auth.AuthError as e:
+            log.info("Refused %s %s: %s", request.method, path[:200], e)
+            if isinstance(e, auth.NotAllowed) and from_browser(e.identity):
+                # The provider says they are no longer in the users group: their phone's code and
+                # their agents' token stop now, not when the days run out (spaces.py).
+                await run_in_threadpool(spaces.refused, e.identity)
+            if isinstance(e, auth.NotAllowed) and not machine and not path.startswith(("/ui/api/", "/static/")) \
+                    and request.method in ("GET", "HEAD") and wants_page(request.headers):
+                # A browser's page: the refusal says the same, and gives a way to sign out (with
+                # it, the sessions the refused person holds at the proxy and the provider end, so
+                # that the next person on that browser can sign in). Everything else, the static
+                # files among them, keeps its answer.
+                return refusal_page(e.public, signout, e.status)
+            return refuse(path, e.status, e.public, {"WWW-Authenticate": 'Bearer error="invalid_token"'} if e.status == 401 else None)
+        except Exception as e:  # noqa: BLE001 (a surprise is a refusal, in one line, never a 500 with a traceback)
+            log.warning("Refused %s %s: checking its token failed (%s: %s)", request.method, path[:200], type(e).__name__, str(e)[:80])
+            return refuse(path, 401, auth.BadToken.public, {"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        if identity is None:
+            return refuse(path, 401, "sign in first", {"WWW-Authenticate": "Bearer"})
+        request.state.identity = identity
+        try:
+            request.state.space = await run_in_threadpool(spaces.of, identity, from_browser(identity))
+        except NotTheirs as e:
+            if not machine and not path.startswith(("/ui/api/", "/static/")) and request.method in ("GET", "HEAD") \
+                    and wants_page(request.headers):
+                return refusal_page(e.public, signout, e.status)
+            return refuse(path, e.status, e.public)
+        if machine:
+            return await call_next(request)
+        if request.method not in SAFE_METHODS and request.headers.get("x-audiocool") != "1":
+            return error(403, "missing X-AudioCool header")
+        response = web_headers(path, await call_next(request))
+        if path == "/" or path.startswith("/ui/api/"):
+            # A browser that people take turns on keeps nothing of anybody's: not a picture, a
+            # sound, a transcript or an export in its cache, nor the page in its back-and-forward
+            # cache, for the next person to be shown after a sign-out.
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def from_browser(identity) -> bool:
+        """Whether a provider's token was issued to the proxy's own client: a sign-in through the
+        browser, which is what keeps a person's codes from lapsing (spaces.py)."""
+        return identity is not None and identity.client == verifier.settings.audience
+
+    async def own_code(request: Request, call_next, path: str, presented: str) -> Response:
+        """Lets a phone or an agent in by its owner's pairing code or agent token (spaces.py)."""
+        if request.headers.get("x-forwarded-access-token"):
+            # A provider's token beside a code: which of them counts is not to be guessed.
+            return refuse(path, 401, "sign in again", {"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        agent = path == "/mcp"
+        found = await run_in_threadpool(spaces.by_agent_token if agent else spaces.by_pairing_code, presented)
+        lapsed = spaces.lapsed(found) if found is not None else None
+        if lapsed is not None:
+            # Answered as a wrong one is: the caller learns nothing of whose it was.
+            log.info("Refused %s %s: the %s of %s (%s) has lapsed: %s", request.method, path[:200],
+                     "agent token" if agent else "pairing code", found.profile.get("username"), found.key, lapsed)
+        if found is None or lapsed is not None:
+            await throttle_failure(client_address(request))
+            return refuse(path, 401, "missing or wrong agent token" if agent else "missing or wrong pairing code", {"WWW-Authenticate": "Bearer"})
+        request.state.identity = found.identity("agent" if agent else "phone")
+        request.state.space = found
+        return await call_next(request)
+
+    def refuse(path: str, status: int, message: str, headers: dict | None = None) -> Response:
+        """JSON for the APIs, a line of text for a page."""
+        if path == "/mcp" or path.startswith(("/api/", "/ui/api/")):
+            return error(status, message, headers)
+        return PlainTextResponse(f"AudioCool: {message}\n", status_code=status, headers=headers)
+
+    if verifier is not None and space is None and spaces is None:
+        from .spaces import Spaces as _Spaces
+
+        spaces = _Spaces.of_app(app)
+    if spaces is not None and tokens_lapse_days is not None:
+        spaces.lapse_days = tokens_lapse_days
+    if space is None:
+        api.middleware("http")(guard if verifier is None else guard_signed_in)
+    else:  # a space's routes are behind the signed-in server's guard, and take nothing else
+        api.add_middleware(_OnlyItsOwner, space=space)
+
+    if verifier is not None and space is None:
+        @api.get("/healthz")
+        def healthz():
+            """For the cluster's liveness probe: the server answers. Nothing about sign-in."""
+            return {"ok": True}
+
+        @api.get("/readyz")
+        def readyz():
+            """For the readiness probe: tokens can be checked now (the provider's keys are had).
+            Why not goes to the log, not to whoever asks."""
+            why = verifier.ready()
+            if why is not None:
+                log.warning("Not ready: %s", why)
+                return error(503, "sign-in is unavailable at the moment")
+            return {"ok": True}
+
+    @api.exception_handler(NotSignedIn)
+    async def _nobody(_: Request, exc: NotSignedIn):
+        return error(401, "sign in first", {"WWW-Authenticate": "Bearer"})
 
     @api.exception_handler(BadInput)
     async def _bad(_: Request, exc: BadInput):
@@ -528,6 +845,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     async def _http(_: Request, exc: StarletteHTTPException):
         return error(exc.status_code, str(exc.detail) if exc.detail else "error")
 
+    if verifier is not None and space is None:
+        signed_in_routes(api, spaces, lambda each: create_app(each.app, port=port, remote_ui=remote_ui, hosts=hosts, https=https,
+                                                               certificate=certificate, space=each, spaces=spaces,
+                                                               public_address=public_address, signout=signout))
+        return api
+
     def entry_or_404(sid: str) -> Entry:
         check_session_id(sid)
         entry = lib.get(sid)
@@ -535,12 +858,27 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise NotFound(f"unknown session {sid}")
         return entry
 
-    def submit_jobs(entry: Entry, body: Any) -> list[dict]:
-        model, targets = transcription_asked(entry, body)
+    def submit_jobs(entry: Entry, body: Any, admin: bool = False) -> list[dict]:
+        model, targets = transcription_asked(entry, body, admin)
         return [app.jobs.submit(entry.id, r["id"], model) for r in targets]
 
-    def transcription_asked(entry: Entry, body: Any) -> tuple[str, list[dict]]:
-        """The model and the recordings a request to transcribe asks for, checked."""
+    def is_admin(request: Request) -> bool:
+        """Whether the request is an admin's of a server people sign in to (through the browser)."""
+        return space is not None and identity_of(request).admin
+
+    def model_on_server(model: str, admin: bool) -> None:
+        """Signed in, a model a person names must be one the server has: it fetches none for
+        anybody but an admin (App.may_load), whose asking lets it (App.allow_fetch)."""
+        spec = app.registry.get(model)
+        if space is None or spec is None or app.may_load(spec):
+            return
+        if not admin:
+            raise BadInput(f"{spec.name} isn't on this server: an admin of the server can put it there")
+        app.allow_fetch(spec.id)
+
+    def transcription_asked(entry: Entry, body: Any, admin: bool = False) -> tuple[str, list[dict]]:
+        """The model and the recordings a request to transcribe asks for, checked. ``admin``:
+        it is an admin's, who may name a model the server doesn't have yet (model_on_server)."""
         if body is None:
             body = {}
         if not isinstance(body, dict):
@@ -550,6 +888,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             model = app.registry.default_id
         if not isinstance(model, str) or app.registry.get(model) is None:
             raise BadInput(f"unknown model {model!r}; see /api/v1/ping for the list")
+        if body.get("model") is not None:
+            model_on_server(model, admin)
         rec_ids = body.get("recordingIds")
         recs = entry.session.get("recordings", [])
         if rec_ids is None:
@@ -705,7 +1045,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         summaries = {"id": MODEL_ID, "name": MODEL_NAME} if app.summaries.ready else None
         return {"app": APP_ID, "version": API_VERSION, "name": app.config.name, "models": app.registry.models(), "summaries": summaries,
                 # A recording can be sent as it is made (the streams routes), in these formats.
-                "streams": {"formats": [PCM], "max": MAX_STREAMS}}
+                "streams": {"formats": [PCM], "max": MAX_STREAMS if space is None else min(MAX_OWN_STREAMS, MAX_STREAMS)}}
 
     @api.post("/api/v1/reply")
     async def reply(request: Request):
@@ -720,8 +1060,16 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise BadInput(f"the prompt is longer than {MAX_PROMPT_CHARS} characters")
         if not app.summaries.ready:
             return error(503, f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries for the phone)")
+        # On a server people sign in to, while anybody records, the model keeps off the GPU of
+        # their live text, as a recap beside a recording does; where it can't now, the phone is
+        # told to ask again shortly (and meanwhile uses its own model).
+        root = app._root or app
+        beside = app._live_place() if app.signed_in and root.streams.busy else None
         try:
-            text = await run_in_threadpool(app.summaries.reply, body["prompt"], max_tokens)
+            text = await run_in_threadpool(app.summaries.reply, body["prompt"], max_tokens, beside)
+        except NoRoom as e:
+            log.info("Summary reply put off: %s", e)
+            return error(503, f"{MODEL_NAME} has no room just now: try again shortly")
         except Exception as e:  # noqa: BLE001 - the phone shows it, or uses its own model
             log.warning("Summary reply failed: %s", e)
             return error(500, str(e).splitlines()[0][:300] if str(e) else e.__class__.__name__)
@@ -807,13 +1155,50 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     # ---------------------------------------------------------------------------------------
     # Web UI API (local only)
 
+    def signed_in(request: Request) -> dict | None:
+        """Who is signed in, for the page (None on the single-user app): their names, and
+        whether they are an admin, who may change what is the server's."""
+        if space is None:
+            return None
+        who = identity_of(request)
+        return {"username": who.username, "name": who.name, "admin": who.admin,
+                # Their space's key, which doesn't change when their username does: the page
+                # keeps what it keeps of theirs in the browser under a mark made of it.
+                "key": space.key,
+                # Where Sign out goes: built by the deployment to end the provider's session too.
+                "signOutUrl": signout,
+                # When their pairing code and agent token stop working unless they sign in
+                # through the browser again before then (ms; None: they don't lapse by days).
+                "codesLapseAt": spaces.lapses_at(space) if spaces is not None else None}
+
+    def public_url(request: Request) -> str:
+        """The address a request reached the server by: its Host, and https where the proxy in
+        front says the request came that way (X-Forwarded-Proto). For showing and pairing only:
+        nothing is let in by it. A fixed one (public_address) is given whatever the request says."""
+        if public_address:
+            return public_address
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or f"localhost:{port}"
+        return f"{proto if proto in ('http', 'https') else url_scheme}://{host.split(',')[0].strip()}"
+
+    def only_admins(request: Request) -> Response | None:
+        """A refusal for somebody who isn't an admin of a server people sign in to; None for an
+        admin, and on the single-user app, where whoever has the page has it all."""
+        if space is None or identity_of(request).admin:
+            return None
+        return error(403, "only an admin of this server can change that")
+
     @api.get("/ui/api/info")
-    def ui_info():
+    def ui_info(request: Request):
         reg = app.registry
+        live = app.streams.live_model()
         models = reg.describe()
         for m in models:
             spec = reg.get(m["id"])
             m["status"] = models_cache.status(spec.repos) if spec and spec.repos else None
+            if space is not None and not identity_of(request).admin:
+                # Which model is loaded now says what somebody else's job or recording is using.
+                m.pop("loaded", None)
         return {
             "app": APP_ID,
             "version": __version__,
@@ -832,13 +1217,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "streams": len([s for s in app.streams.all() if s.closed is None]),
             # The model that tells voices apart, if one is set up: run on a recorded meeting for its speaker turns.
             "speakerModel": reg.speaker_model,
-            "liveModel": app.streams.live.name if app.streams.live else None,
-            "liveDevice": app.streams.live.device if app.streams.live else None,
+            # Signed in, the model the settings choose, not the one a recording under way (maybe
+            # somebody else's) has loaded (StreamManager.live_model).
+            "liveModel": live[1] if live else None,
+            "liveDevice": live[2] if live else None,
             "remoteUi": remote_ui,
             "https": https,
             # What the voice on the microphone of a meeting recorded here is called: the name set
             # in Settings (None: none is), else the plain label.
             "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL,
+            # On a server people sign in to: who is (signed_in); None on the single-user app.
+            "signedIn": signed_in(request),
         }
 
     @api.get("/ui/api/sessions")
@@ -992,7 +1381,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             body = json.loads(await request.body() or b"null")
         except ValueError:
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}, status_code=400)
-        page = f"{url_scheme}://{request.headers.get('host')}" if (remote_ui or is_local(request)) and request.headers.get("host") else ""
+        page = (public_url(request) if space is not None else
+                f"{url_scheme}://{request.headers.get('host')}" if (remote_ui or is_local(request)) and request.headers.get("host") else "")
         status, found = await run_in_threadpool(agents.answer, agent_tools, body, page)
         return Response(status_code=202) if found is None else JSONResponse(found, status_code=status)
 
@@ -1301,12 +1691,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         entry = entry_or_404(sid)
         body = await read_json(request, required=False)
         if not (isinstance(body, dict) and "hear" in body):
-            return {"jobs": submit_jobs(entry, body)}
+            return {"jobs": submit_jobs(entry, body, is_admin(request))}
         body = dict(body)
         hear = body.pop("hear")
         if hear not in HEAR:
             raise BadInput(f"hear must be one of {', '.join(HEAR)}")
-        model, targets = transcription_asked(entry, body)  # the rest is checked before anything is kept
+        model, targets = transcription_asked(entry, body, is_admin(request))  # the rest is checked before anything is kept
         for rec in targets:
             if entry.channel_roles(rec["id"]) is not None:
                 app.library.update_stream(entry.id, rec["id"], hear=hear)
@@ -1384,18 +1774,28 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise NotFound("no such queued or running job")
         return {"cancelled": jid}
 
+    def pair_urls(request: Request) -> list[str] | None:
+        """Where a phone reaches this server: on the single-user app, this machine's addresses
+        on the LAN (None); signed in, the address the page itself was opened by, as the
+        proxy in front of the server passes it on, since a phone reaches the server that way too."""
+        return None if space is None else [public_url(request)]
+
     @api.get("/ui/api/pair")
-    def ui_pair():
-        return pair_info(app, port, url_scheme)
+    def ui_pair(request: Request):
+        return pair_info(app, port, url_scheme, pair_urls(request))
 
     @api.post("/ui/api/pair/reset")
-    def ui_pair_reset():
+    def ui_pair_reset(request: Request):
         app.config.reset_token()
-        return pair_info(app, port, url_scheme)
+        return pair_info(app, port, url_scheme, pair_urls(request))
 
     @api.post("/ui/api/import/path")
     async def ui_import_path(request: Request):
         """A path on this computer: a backup folder, a zip of one, or an audio or video file."""
+        if space is not None:
+            # The server's disk holds everybody's spaces: nobody signed in imports from it by
+            # name. A file is uploaded instead (import/media, import/zip).
+            return error(403, "a file on the server can't be imported by its path here: upload it instead")
         body = await read_json(request)
         if not isinstance(body, dict) or not isinstance(body.get("path"), str) or not body["path"].strip():
             raise BadInput("expected {\"path\": \"...\"}")
@@ -1432,24 +1832,41 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    def summaries_status(request: Request) -> dict:
+        """The summary model's status. Signed in, whether it is running and how long its last
+        reply took, and how fast, are for an admin: they come of anybody's recap or phone."""
+        status = app.summaries.status()
+        if space is not None and not identity_of(request).admin:
+            for activity in ("running", "lastSeconds", "tokensPerSecond"):
+                status.pop(activity, None)
+        return status
+
     @api.get("/ui/api/summaries")
-    def ui_summaries():
-        return app.summaries.status()
+    def ui_summaries(request: Request):
+        return summaries_status(request)
+
+    # The summary model is the server's: signed in, only an admin fetches or deletes it.
 
     @api.post("/ui/api/summaries/download")
-    def ui_summaries_download():
+    def ui_summaries_download(request: Request):
+        if (refused := only_admins(request)) is not None:
+            return refused
         app.summaries.download()
-        return app.summaries.status()
+        return summaries_status(request)
 
     @api.post("/ui/api/summaries/cancel")
-    def ui_summaries_cancel():
+    def ui_summaries_cancel(request: Request):
+        if (refused := only_admins(request)) is not None:
+            return refused
         app.summaries.cancel()
-        return app.summaries.status()
+        return summaries_status(request)
 
     @api.delete("/ui/api/summaries")
-    async def ui_summaries_delete():
+    async def ui_summaries_delete(request: Request):
+        if (refused := only_admins(request)) is not None:
+            return refused
         await run_in_threadpool(app.summaries.delete)
-        return app.summaries.status()
+        return summaries_status(request)
 
     @api.exception_handler(people.NotKnown)
     async def _unknown_person(_: Request, exc: people.NotKnown):
@@ -1545,8 +1962,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return [m for m in reg.order if can_do_live(reg.specs[m].factory(reg.device_for(reg.specs[m])))]
 
     @api.get("/ui/api/settings")
-    def ui_settings():
+    def ui_settings(request: Request):
         return {"library": str(lib.root), "name": app.config.name, "defaultModel": app.registry.default_id,
+                # Signed in: who is, and so what they may change here (signed_in).
+                "signedIn": signed_in(request),
                 "libraryOverridden": app.config.library_overridden,
                 # The model for live text: None for the default model, which is how it starts out.
                 "liveModel": app.config.live_model, "liveModels": live_models(),
@@ -1558,33 +1977,57 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 "autoRecap": app.config.auto_recap,
                 # What the voice on the microphone of a meeting recorded from a browser is called
                 # (naming.py): None, as it is unless set, for the plain label ("You").
-                "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL}
+                "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL,
+                # Signed in, the person's own names and terms for the speech model (None: none).
+                # The single-user app's glossary is set in config.json alone, as it was.
+                **({"glossary": app.config.glossary} if space is not None else {})}
 
     @api.put("/ui/api/settings")
     async def ui_settings_put(request: Request):
         body = await read_json(request)
         if not isinstance(body, dict):
             raise BadInput("expected an object")
+        # Signed in, a person's settings are their own (config.PersonConfig); the server's name
+        # and its model for live text are the server's, which only an admin changes, and the
+        # library folder is the deployment's: each person's sessions are in a folder of their own.
+        server = app.config.system if space is not None else app.config
+        if space is not None:
+            if "library" in body and not (isinstance(body["library"], str) and body["library"].strip()
+                                          and Path(os.path.expanduser(body["library"].strip())).resolve() == lib.root.resolve()):
+                return error(403, "the library folder is the server's: your sessions are kept in a folder of your own")
+            body.pop("library", None)
+            now = {"name": app.config.name, "liveModel": app.config.live_model}
+            if any(key in body and (body[key] or None) != now[key] for key in now) and (refused := only_admins(request)) is not None:
+                return refused
         if "name" in body:
             if not isinstance(body["name"], str) or not body["name"].strip():
                 raise BadInput("the computer name can't be empty")
-            app.config.update(name=body["name"].strip()[:60])
+            server.update(name=body["name"].strip()[:60])
         if "defaultModel" in body:
             model = body["defaultModel"]
             if model is not None and app.registry.get(model) is None:
                 raise BadInput(f"unknown model {model!r}")
+            if model is not None and model != app.registry.default_id:
+                model_on_server(model, is_admin(request))
             app.config.update(defaultModel=model)
             app.registry.preferred_default = model
         if "liveModel" in body:
             model = body["liveModel"] or None  # nothing: the default model
             if model is not None and model not in live_models():
                 raise BadInput(f"{model!r} isn't a model that can write live text")
-            app.config.update(liveModel=model)
+            server.update(liveModel=model)
         for switch in ("voiceLibrary", "keepScreen", "autoTellVoices", "autoRecap"):
             if switch in body:
                 if not isinstance(body[switch], bool):
                     raise BadInput(f"{switch} must be true or false")
                 app.config.update(**{switch: body[switch]})
+        if "glossary" in body and space is not None:
+            if body["glossary"] is not None and not isinstance(body["glossary"], str):
+                raise BadInput("glossary must be text, or null for none")
+            words = (body["glossary"] or "").strip()
+            if len(words) > GLOSSARY_MAX:
+                raise BadInput(f"the glossary is at most {GLOSSARY_MAX} characters")
+            app.config.update(glossary=words or None)
         if "yourName" in body:
             if body["yourName"] is not None and not isinstance(body["yourName"], str):
                 raise BadInput("yourName must be text, or null for none")
@@ -1605,7 +2048,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 await run_in_threadpool(app.set_library, target)
             else:
                 await run_in_threadpool(lib.refresh, True)  # same folder: just look at it again
-        return ui_settings()
+        return ui_settings(request)
 
     stream_routes("/ui/api")
 
@@ -1631,6 +2074,93 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     api.mount("/static", _Fresh(directory=STATIC_DIR), name="static")
     return api
+
+
+def signed_in_routes(api: FastAPI, spaces: Spaces, build) -> None:
+    """The routes of a server people sign in to, behind its guard: an admin's, which say whose
+    each space is and take its pairing code or agent token back (never showing either, nor
+    anything in the space), and then everything else, which is answered by the routes of the
+    space of whoever the request is from (``build(space)`` makes them, once for each space)."""
+
+    def refused(request: Request) -> Response | None:
+        return None if identity_of(request).admin else error(403, "only an admin of this server can do that")
+
+    @api.get("/ui/api/admin/accounts")
+    def admin_accounts(request: Request):
+        """Everybody's space: whose it is (the names they signed in with lately), when they
+        were first and last here, and whether an agent may use it."""
+        return refused(request) or {"accounts": spaces.accounts()}
+
+    @api.post("/ui/api/admin/accounts/{key}/pairing")
+    def admin_reset_pairing(key: str, request: Request):
+        """Gives a space a new pairing code: the phone paired with it is let in no more."""
+        if (no := refused(request)) is not None:
+            return no
+        if not spaces.reset_pairing(key):
+            raise NotFound("no such account")
+        return {"accounts": spaces.accounts()}
+
+    @api.delete("/ui/api/admin/accounts/{key}/agents")
+    def admin_drop_agent(key: str, request: Request):
+        """Takes a space's agent token back: no agent is let into it any more."""
+        if (no := refused(request)) is not None:
+            return no
+        if not spaces.drop_agent(key):
+            raise NotFound("no such account")
+        return {"accounts": spaces.accounts()}
+
+    api.router.routes.append(_EveryPath("", app=_SpaceRoutes(build)))
+
+
+class _EveryPath(Mount):
+    """Every path but the probes', which are answered as they would be without it (a HEAD is a
+    405, say): what the server's own routes don't answer goes to a space's."""
+
+    def matches(self, scope):
+        if scope.get("type") == "http" and scope.get("path") in ("/healthz", "/readyz"):
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+class _SpaceRoutes:
+    """Hands each request on to the routes of the space the guard found for it (``build``
+    makes a space's the first time they are needed)."""
+
+    def __init__(self, build):
+        self.build = build
+        self._apis: dict[str, FastAPI] = {}
+        self._lock = threading.Lock()
+
+    async def __call__(self, scope, receive, send) -> None:
+        space = (scope.get("state") or {}).get("space")
+        if space is None:  # only the probes have none, and they are answered before this
+            await error(404, "not found")(scope, receive, send)
+            return
+        api = self._apis.get(space.key)
+        if api is None:
+            with self._lock:
+                api = self._apis.get(space.key)
+                if api is None:
+                    api = self._apis[space.key] = self.build(space)
+        await api(scope, receive, send)
+
+
+class _OnlyItsOwner:
+    """In front of a space's routes: lets through only what the signed-in server's guard has
+    found to be for this space and from somebody. Reached in any other way (wired up wrongly,
+    say), they answer as the guard does to a request with no token, and nobody is taken for the
+    space's owner."""
+
+    def __init__(self, app, space: Space):
+        self.app, self.space = app, space
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            state = scope.get("state") or {}
+            if state.get("space") is not self.space or state.get("identity") is None:
+                await error(401, "sign in first", {"WWW-Authenticate": "Bearer"})(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class _Fresh(StaticFiles):

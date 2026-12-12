@@ -195,3 +195,58 @@ def test_lines_say_where_each_word_starts():
     # Words that don't line up with the text one to one (CJK, joined without spaces) aren't timed.
     cjk = build_segments([Word("你好", 0.0, 0.5), Word("世界", 0.5, 1.0)])
     assert cjk[0]["t"] == "你好世界" and "w" not in cjk[0]
+
+
+CUSTOM_LAYOUT = r"""
+import sys
+from pathlib import Path
+
+import av
+import numpy as np
+
+from audiocool_desktop import audio, media
+
+folder = Path(sys.argv[1])
+# A layout in an order of its own (right before left), copied and let go.
+layout = av.AudioLayout("FR+FL")
+copy = av.AudioLayout(layout)
+assert [c.name for c in copy.channels] == ["FR", "FL"], copy.channels
+del layout, copy
+
+# 7.1 in AIFF, as FFmpeg writes it: read back, its layout is in a custom order.
+path = folder / "surround.aif"
+rate = 48_000
+wave = (np.sin(np.arange(rate) * 2 * np.pi * 440 / rate) * 8000).astype(np.int16)
+with av.open(str(path), "w", format="aiff") as out:
+    stream = out.add_stream("pcm_s16be", rate=rate, layout="7.1")
+    frame = av.AudioFrame.from_ndarray(np.repeat(wave, 8).reshape(1, -1), format="s16", layout="7.1")
+    frame.sample_rate = rate
+    for packet in [*stream.encode(frame), *stream.encode(None)]:
+        out.mux(packet)
+
+info = media.probe(path)
+assert info.channels == 8, info
+x = audio.decode(path)
+assert abs(len(x) - 16_000) < 200, len(x)
+# Imported as a meeting's recording: encoded to AAC (in stereo at most) and decoded again.
+(folder / "session").mkdir()
+name, how = media.store(path, folder / "session", info)
+assert (name, how) == ("recording-1.m4a", media.ENCODED), (name, how)
+y = audio.decode(folder / "session" / name)
+assert abs(len(y) / 16_000 - 1.0) < 0.1, len(y)
+print("decoded with PyAV", av.__version__)
+"""
+
+
+def test_decodes_audio_whose_channels_are_in_a_custom_order(tmp_path):
+    """PyAV 18.1.0, 19.0.0 and 19.0.1 (withdrawn from PyPI) freed a custom-order channel layout
+    twice, which aborts the whole process: copying a layout such as "FR+FL", or reading a 7.1
+    AIFF or a film-order 5.1 MOV. This runs in a process of its own, so that such a PyAV, put
+    back by mistake, fails this test rather than taking pytest down with it."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    desktop = Path(audio.__file__).resolve().parent.parent
+    run = subprocess.run([sys.executable, "-c", CUSTOM_LAYOUT, str(tmp_path)], cwd=desktop, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0 and "decoded with PyAV" in run.stdout, (run.returncode, run.stdout, run.stderr[-2000:])

@@ -68,6 +68,8 @@ log = logging.getLogger(__name__)
 SESSION_JSON = "session.json"
 NOTES_MD = "notes.md"
 SIDECAR = "audiocool-desktop.json"
+#: Where a sidecar says whose the session is, on a server people sign in to (Library's ``owner``).
+OWNER = "owner"
 PHONE_MODEL = "phone"
 # A replacement audio file whose length differs by more than this is a different recording
 # (e.g. the first upload was cut short), so a transcript of the old file no longer applies.
@@ -1018,9 +1020,18 @@ def _apply_title_rule(base_title: str, sidecar: dict) -> bool:
 
 
 class Library:
-    def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None, keep_screen: Callable[[], bool] = lambda: True):
-        """``keep_screen`` says whether an imported video's picture is kept, reduced (a setting)."""
+    def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None, keep_screen: Callable[[], bool] = lambda: True,
+                 owner: dict | None = None):
+        """``keep_screen`` says whether an imported video's picture is kept, reduced (a setting).
+
+        ``owner``, for the library of a person's space on a server people sign in to
+        (spaces.py), says whose its sessions are: ``{"issuer", "subject"}``, as the provider
+        names them. Each session's sidecar records it (``OWNER``), written when the session is
+        read or written; whatever a sidecar brought with it (an import) is replaced. What a
+        session is somebody's by is the space it is in: the record is for what comes later
+        (sharing, which will be kept in the sidecar beside it) and for whoever reads the folder."""
         self.keep_screen = keep_screen
+        self.owner = dict(owner) if owner else None
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()  # media files are imported one at a time
         self._entries: dict[str, Entry] = {}
@@ -1088,7 +1099,7 @@ class Library:
             return None
         try:
             # (Both rules are applied: "or" would stop at the first that changed something.)
-            changed = [_apply_title_rule(base.get("title", ""), sidecar), _apply_names_rule(base, sidecar)]
+            changed = [_apply_title_rule(base.get("title", ""), sidecar), _apply_names_rule(base, sidecar), self._own(sidecar)]
             if any(changed):
                 self._write_sidecar(folder, sidecar)
             return Entry(id=base["id"], folder=folder, session=merge(base, sidecar), sidecar=sidecar, key=_stat_key(folder))
@@ -1135,8 +1146,17 @@ class Library:
     def _write_sidecar(folder: Path, sidecar: dict) -> None:
         atomic_write_text(folder / SIDECAR, json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
 
+    def _own(self, sidecar: dict) -> bool:
+        """Records the library's owner in a sidecar (``owner``); whether that changed it."""
+        if self.owner is None or sidecar.get(OWNER) == self.owner:
+            return False
+        sidecar[OWNER] = dict(self.owner)
+        return True
+
     def _write(self, folder: Path, base: dict, sidecar: dict, sidecar_changed: bool = True) -> Entry:
         """Saves a session (phone data + sidecar) and regenerates notes.md."""
+        if self._own(sidecar):
+            sidecar_changed = True
         effective = merge(base, sidecar)
         if _tidy_names(effective, sidecar):
             sidecar_changed, effective = True, merge(base, sidecar)
