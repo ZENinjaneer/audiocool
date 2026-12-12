@@ -186,3 +186,26 @@ def test_what_agents_can_do(meeting):
     assert "unknown model 'nope'" in refused(env, "transcribe", meeting=SID, model="nope")
     # (No model that tells voices apart is set up here: the reason is the answer.)
     assert "no model that tells voices apart" in refused(env, "tell_voices_apart", meeting=SID)
+
+
+def test_a_speaker_remembered_by_an_agent_says_whether_a_voiceprint_or_a_sample_was_kept(env):
+    from test_people import ADA, HIGH, LOW, recording
+
+    env.token = env.ui("POST", "/agents/token").json()["token"]
+    (described,) = [t["description"] for t in rpc(env, "tools/list").json()["result"]["tools"] if t["name"] == "name_speaker"]
+    assert "with 5 s or more it is kept as a sample" in described and "that takes 30 s" not in described
+    voices = recording(env, "a1b2c3d4e5f6", [(18, LOW), (2, 0), (40, HIGH)])
+    # Too little for a voiceprint: kept as a sample, and the answer says so, what there was before kept as it was.
+    sample = tool(env, "name_speaker", meeting="a1b2c3d4e5f6", speaker=voices[LOW], name=ADA, remember=True)
+    assert sample == {"meeting": "a1b2c3d4e5f6", "voice": voices[LOW], "name": ADA, "remembered": True,
+                      "keptAs": "sample", "recognized": False, "voiceSeconds": 18.0, "neededSeconds": 30}
+    whole = tool(env, "name_speaker", meeting="a1b2c3d4e5f6", speaker=voices[HIGH], name=GRACE, remember=True)
+    assert (whole["remembered"], whole["keptAs"], whole["recognized"], whole["voiceSeconds"]) == (True, "voiceprint", True, 40.0)
+    # Without remember, the answer is what it always was.
+    assert tool(env, "name_speaker", meeting="a1b2c3d4e5f6", speaker=voices[HIGH], name=GRACE) == {
+        "meeting": "a1b2c3d4e5f6", "voice": voices[HIGH], "name": GRACE, "remembered": False}
+    # The voice library's people say whether they are recognized, and their samples.
+    listed = {p["name"]: p for p in tool(env, "list_people")["voiceLibrary"]}
+    assert (listed[ADA]["prints"], listed[ADA]["samples"], listed[ADA]["recognized"]) == (0, 1, False)
+    assert (listed[GRACE]["prints"], listed[GRACE]["samples"], listed[GRACE]["recognized"]) == (1, 0, True)
+    env.wait_jobs()

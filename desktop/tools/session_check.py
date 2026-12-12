@@ -51,7 +51,14 @@ recording didn't hear), and goes through the session's page in headless Chrome a
     and the rest of its turn to a new speaker, a name typed in, a person of the voice library;
     given back, one line and the rest of a turn; a reload; the keyboard, a right click, the
     playback moving on; the warning before the voices are told apart again; a narrow window,
-    with the mouse and with a finger.
+    with the mouse and with a finger;
+19. samples of a voice: one too short to be recognized by remembered from where it is named, and
+    what the field says before and after a name is typed; one too short to keep at all; the person
+    in Settings, not recognized yet; a second sample from another meeting taking her over the
+    line, and the meeting of the first matched again, her other voice there named by her voice; a
+    later meeting naming her by her voice; a sample deleted in Settings, and the names her voice
+    gave going with it; Settings rounding down; a name typed in another case, compared as the
+    server compares names.
 
 ``--shots`` saves screenshots along the way. Needs Chrome or Chromium on the PATH; nothing else
 beyond the app's own environment. The browser is driven as in record_check.py.
@@ -1964,6 +1971,145 @@ def main() -> int:
             shot("line-narrow")
         finally:
             tab.call("Emulation.setTouchEmulationEnabled", enabled=False)
+
+        print("19. Samples of a voice: too little to be recognized by, kept, and added up")
+        # Meetings of their own, a voice at a pitch nobody else in the check has: 18 s of it in the
+        # first (with 35 s more heard as another voice, a voice of 40 s and one of 4 s), 14 s in the
+        # second, 40 s in the third.
+        kate = "Katherine Johnson"
+
+        def tones_meeting(meeting: str, title: str, parts: list[tuple[float, float]]) -> dict[float, str]:
+            """A phone's session of tones one after another, ``(seconds, pitch)`` (0 is silence),
+            with a transcript line and a voice for each tone, as test_people.py makes them: each
+            voice's number, by its pitch."""
+            sound = np.concatenate([tone(s, p or 1.0, 44_100) * (1.0 if p else 0.0) for s, p in parts])
+            audio.encode_aac(sound, work / f"{meeting}.m4a")
+            data = (work / f"{meeting}.m4a").read_bytes()
+            session = {"version": 1, "id": meeting, "title": title, "createdAt": 1790000000000, "updatedAt": 1790000000000, "notes": [],
+                       "recordings": [{"id": "r1", "file": "recording-1.m4a", "createdAt": 1790000000000, "durationMs": int(sum(s for s, _ in parts) * 1000)}]}
+            assert client.put(f"/api/v1/sessions/{meeting}", headers=auth, json={"session": session, "files": {"recording-1.m4a": len(data)}}).status_code == 200
+            assert client.put(f"/api/v1/sessions/{meeting}/files/recording-1.m4a", headers=auth, content=data).status_code == 204
+            lines, voices, at, known = [], [], 0, {}
+            for s, p in parts:
+                if p:
+                    lines.append({"s": at, "e": at + int(s * 1000), "t": f"{int(p)} hertz"})
+                    voices.append(known.setdefault(p, len(known)))
+                at += int(s * 1000)
+            app.library.set_transcript(meeting, "r1", lines, model="talkers", model_name=TALKERS, line_voices=voices)
+            app.name_voices(meeting, "r1")
+            assert app.jobs.wait_idle(60), f"the jobs of {title} didn't finish"
+            return {p: str(1000 + n) for p, n in known.items()}
+
+        def name_here(voice: str) -> None:
+            """Opens the name field under a voice's name in the transcript."""
+            tab.click(f"#transcript .turn .who[data-name-voice=\"{voice}\"]")
+            tab.wait("!!document.querySelector('#transcript .name-pop input[name=name]')", what="the name field")
+
+        hint = "#transcript .name-pop .remember-hint"
+        box_on = "!document.querySelector('#transcript .name-pop input[name=remember]').disabled"
+        first = tones_meeting("e1b2c3d4e5f6", "Sample one", [(18, 1500), (2, 0), (40, 1900), (2, 0), (4, 2300), (2, 0), (35, 1550)])
+        open_page("#/session/e1b2c3d4e5f6", "#transcript .line")
+        name_here(first[1500])
+        check(tab.js(box_on) and tab.text(hint).startswith("Kept as a sample: 18 s of the 30 s needed to be recognized in other recordings."),
+              f"a voice of 18 s alone can be remembered, as a sample, and the field says how much it has of how much is needed ({tab.text(hint)[:90]!r})")
+        tab.type(kate)
+        check(tab.text(hint).startswith(f"Kept as a sample: 18 s of the 30 s needed before {kate} is recognized in other recordings. Samples from other meetings add up."),
+              f"with a name typed, it says it for that person ({tab.text(hint)[:110]!r})")
+        tab.click("#transcript .name-pop input[name=remember]")
+        shot("19-sample-first")
+        tab.click("#transcript .name-pop button[type=submit]")
+        tab.wait(f"[...document.querySelectorAll('#transcript .turn .who')].some(e => e.textContent === {kate!r})", what="the name to show in the transcript")
+        check(eventually(f"[...document.querySelectorAll('.toast')].some(t => t.textContent.includes(\"A sample of {kate}'s voice is kept: 18 s of 30 s\"))"),
+              "saved, it says that a sample is kept, and how much there is now")
+        assert app.jobs.wait_idle(60)
+        her = next((p for p in ui("GET", "/people")["people"] if p["name"] == kate), None)
+        check(bool(her) and her["prints"] == [] and [round(x["seconds"]) for x in her["samples"]] == [18] and her["recognized"] is False,
+              f"the voice library has her, by a sample of 18 s, not recognized ({her and (her['recognized'], her['voiceSeconds'])})")
+        name_here(first[2300])
+        check(not tab.js(box_on) and tab.text(hint) == "Keeping a voice takes 5 s of it speaking alone; this one has 4 s.",
+              f"a voice of 4 s can't be remembered, and the field says what it takes ({tab.text(hint)!r})")
+        check(ui("GET", "/sessions/e1b2c3d4e5f6")["voiceNames"][first[1550]] == "Speaker 4", "her other voice there, heard apart, has no name yet")
+        key(tab, "Escape", "Escape", 27)
+        name_here(first[1900])
+        tab.type(kate)
+        check(tab.text(hint).startswith(f"{kate} will be recognized in other recordings from now on."), f"a voice of 40 s would have her recognized from now on ({tab.text(hint)[:70]!r})")
+        key(tab, "Escape", "Escape", 27)
+        # Settings: she is there, not recognized yet, with how much there is of how much is needed.
+        row = f"#who .person[data-person=\"{her['id']}\"]"
+        open_page("#/settings", row)
+        tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
+        check(tab.text(f"{row} .badge") == "not recognized yet"
+              and tab.text(f"{row} .person-standing") == "Not recognized in other recordings yet: 18 s of their speech counts, of the 30 s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up."
+              and tab.text(f"{row} .person-voice").startswith("1 sample, 18 s of speech: Sample one") and "a sample delete" in tab.text(f"{row} .person-voice"),
+              f"Settings says she isn't recognized yet, how much there is of how much is needed, and lists the sample with a way to delete it ({tab.text(row)[:160]!r})")
+        shot("19-settings-sample")
+        # A second sample, from another meeting, typed otherwise: the field adds it to hers and says she will be recognized.
+        second = tones_meeting("e2b2c3d4e5f6", "Sample two", [(14, 1500), (2, 0), (40, 1900)])
+        open_page("#/session/e2b2c3d4e5f6", "#transcript .line")
+        name_here(second[1500])
+        tab.type("katherine  johnson")
+        check(tab.text(hint).startswith(f"Kept as a sample of 14 s: with what the voice library has of {kate} already, that is 32 s of the 30 s needed, so {kate} will be recognized in other recordings from now on."),
+              f"a second sample, from another meeting, is added to hers, and the field says she will be recognized ({tab.text(hint)[:140]!r})")
+        tab.click("#transcript .name-pop input[name=remember]")
+        tab.click("#transcript .name-pop button[type=submit]")
+        tab.wait(f"[...document.querySelectorAll('#transcript .turn .who')].some(e => e.textContent === {kate!r})", what="her name, spelled as she is known")
+        check(eventually(f"[...document.querySelectorAll('.toast')].some(t => t.textContent.includes(\"{kate}'s voice will be recognized from now on\"))"),
+              "saved, it says she will be recognized from now on")
+        assert app.jobs.wait_idle(60)
+        her = next(p for p in ui("GET", "/people")["people"] if p["id"] == her["id"])
+        check(her["recognized"] is True and her["voiceSeconds"] == 32.0 and len(her["samples"]) == 2, f"the library has her recognized, by two samples of 32 s together ({her['voiceSeconds']})")
+        open_page("#/settings", row)
+        check(tab.js(f"!document.querySelector('{row} .person-standing') && !document.querySelector('{row} .badge')")
+              and tab.text(f"{row} .person-voice").startswith("2 samples, 32 s of speech: Sample one"),
+              f"in Settings she is recognized now: no word of what is needed ({tab.text(row + ' .person-voice')[:90]!r})")
+        # The meeting her first sample came from was matched again by itself: her other voice there is named by her voice.
+        open_page("#/session/e1b2c3d4e5f6", "#transcript .line")
+        found = ui("GET", "/sessions/e1b2c3d4e5f6")["who"]["voices"][first[1550]]
+        check((found["name"], found["source"]) == (kate, "voiceprint")
+              and tab.js(f"document.querySelector('#transcript .turn .who[data-name-voice=\"{first[1550]}\"]').textContent") == kate,
+              f"the meeting her first sample came from is matched again, and her other voice there is named by her voice ({found['name']}, {found['source']})")
+        # A third meeting, where she speaks 40 s: matched by itself, and named by her voice.
+        third = tones_meeting("e3b2c3d4e5f6", "Sample three", [(40, 1500), (2, 0), (30, 1900)])
+        open_page("#/session/e3b2c3d4e5f6", "#transcript .line")
+        found = ui("GET", "/sessions/e3b2c3d4e5f6")["who"]["voices"][third[1500]]
+        check((found["name"], found["source"], found["person"]) == (kate, "voiceprint", her["id"])
+              and tab.js(f"document.querySelector('#transcript .turn .who[data-name-voice=\"{third[1500]}\"]').textContent") == kate
+              and ui("GET", "/sessions/e3b2c3d4e5f6")["voiceNames"][third[1900]] == "Speaker 2",
+              f"a later meeting names her by her voice, and nobody else ({found['name']}, {found['source']})")
+        shot("19-recognized")
+        # A sample deleted in Settings: she isn't recognized any more, and Settings says so.
+        open_page("#/settings", row)
+        tab.js("window.confirm = () => true")
+        tab.click(f"{row} [data-delete-print]")
+        check(eventually(f"!!document.querySelector('{row} .person-standing') && document.querySelector('{row} .person-voice').textContent.trim().startsWith('1 sample, 14 s')"),
+              f"a sample deleted in Settings, she is not recognized again, with one sample left ({tab.text(row + ' .person-voice')[:60]!r})")
+        her = next(p for p in ui("GET", "/people")["people"] if p["id"] == her["id"])
+        check(her["recognized"] is False and [round(x["seconds"]) for x in her["samples"]] == [14], "and so the library has it")
+        names = {m: ui("GET", f"/sessions/{m}")["voiceNames"] for m in ("e1b2c3d4e5f6", "e3b2c3d4e5f6")}
+        check(names["e3b2c3d4e5f6"][third[1500]] == "Speaker 1" and names["e1b2c3d4e5f6"][first[1550]] == "Speaker 4" and names["e1b2c3d4e5f6"][first[1500]] == kate,
+              f"the names her voice gave go with it; the one given by hand stays ({names})")
+        open_page("#/session/e3b2c3d4e5f6", "#transcript .line")
+        check(tab.js(f"document.querySelector('#transcript .turn .who[data-name-voice=\"{third[1500]}\"]').textContent") == "Speaker 1",
+              "and the later meeting shows her voice unnamed again")
+        # Settings rounds down, as the line of what is needed does: two samples of 14.8 s, from two
+        # meetings, are 14 s each and 29 s together, and not recognized.
+        gauss = "Carl Friedrich Gauss"
+        for n in (1, 2):
+            app.people.remember(gauss, app.embedder.embed(tone(3, 2700, 16_000)), 14.8, app.embedder, session=f"gauss-{n}", recording="r1", voice=1000,
+                                title=f"Gauss {n}", date=1790000000000)
+        gid = next(p["id"] for p in ui("GET", "/people")["people"] if p["name"] == gauss)
+        grow = f"#who .person[data-person=\"{gid}\"]"
+        open_page("#/settings", grow)
+        check(tab.text(f"{grow} .person-voice").startswith("2 samples, 29 s of speech: Gauss 1") and tab.text(f"{grow} .person-voice").count(", 14 s, a sample") == 2
+              and tab.text(f"{grow} .person-standing").startswith("Not recognized in other recordings yet: 29 s of their speech counts, of the 30 s needed"),
+              f"Settings rounds down: 14 s each, 29 s together, of the 30 needed ({tab.text(grow)[:150]!r})")
+        # Names are compared as the server compares them: "GAUß" is Gauss, whom the field then names as the library spells him.
+        open_page("#/session/e2b2c3d4e5f6", "#transcript .line")
+        name_here(second[1900])
+        tab.type("CARL FRIEDRICH GAUß")
+        check(tab.text(hint).startswith(f"{gauss} will be recognized in other recordings from now on."),
+              f"a name typed with another case and ß for ss is the person of the library the server takes it for ({tab.text(hint)[:70]!r})")
+        key(tab, "Escape", "Escape", 27)
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
     finally:
         chrome.close()

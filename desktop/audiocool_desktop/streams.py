@@ -81,6 +81,24 @@ RECORDER, MEETING = "recorder", "meeting"
 #: A picture may be from this much later than the audio that has arrived, and no later: its
 #: sender stamps it with the recording's clock, which runs a moment ahead of the audio it has sent.
 PICTURE_AHEAD_MS = 2000
+#: A recording is missing part of its sound where its sender saw that much go missing and put
+#: silence in its place (each gap seen by itself, by the moments of the sound around it), where
+#: its sender measured that much missing within one minute of it (``worstMinuteMs``: what the
+#: Record page warns of while it records, and which a clock's drift can't reach in a minute), or
+#: where more than both of these is missing by the clock alone: the time recorded against the
+#: sound that arrived, which a microphone's clock parting from the computer's moves too, by far
+#: less than a hundredth (reasoned). Half a second, and a hundredth of the recording. The Record
+#: page promises that the session will say so where one of the first two holds, which only grow
+#: as a recording goes on (``sessionWillSay`` in static/record.js), and not on the third, which is
+#: judged on the whole recording: a change here is a change there.
+LOSS_MS, LOSS_SHARE = 500, 0.01
+#: For a recording from a browser made before the page measured what arrived, all there is to go
+#: on is the time its stream ran against the sound it holds; pauses, the setting up and the sending
+#: of what the page held at the end count in that too, so only more than both of these is called
+#: missing (reasoned: a minute, and a tenth of the time).
+RAN_LONGER_MS, RAN_LONGER_SHARE = 60_000, 0.10
+#: The places a sender may say sound went missing at, at most.
+LOSS_PLACES = 200
 
 
 class Conflict(Exception):
@@ -155,9 +173,12 @@ class Stream:
                 raise BadInput(f"a stream can be {MAX_STREAM_S // 3600} hours long at most; end this one and start another")
             self.writer.write(data)
             self.offset += len(data)
-            if self.session is not None:
+            # Taken once: the streams thread lets go of the live text (it failed, or fell behind)
+            # without this lock, and the piece, which is on the disk already, is taken all the same.
+            session = self.session
+            if session is not None:
                 for mono in self._to_16k.resample(adts.pcm_frame(data, self.sample_rate, self.channels)):
-                    self.session.feed(mono.to_ndarray().reshape(-1))
+                    session.feed(mono.to_ndarray().reshape(-1))
             if time.monotonic() - self.synced_at >= SYNC_EVERY_S:
                 self.sync()
 
@@ -312,6 +333,20 @@ class StreamManager:
             raise BadInput(str(e)) from e
         kept = stream.add_picture(at_ms, data)
         return {"kept": kept, "frames": stream.pictures.count if stream.pictures is not None else 0, "at": at_ms}
+
+    def note_capture(self, stream_id: str, report: dict) -> dict:
+        """Keeps what the sender measured of how much of the sound reached it (``check_capture``)
+        with the stream's record, as ``capture``, where the session page finds it (``delivery``).
+        Each report says all there is so far; one that covers less time than the one kept is an
+        older one that came late, and is let go. Returns the one kept."""
+        stream = self.get(stream_id)
+        with stream.lock:
+            stream.last_seen = time.monotonic()
+            kept = (self.library.require(stream.session_id).stream_info(stream.rec_id) or {}).get("capture")
+            if isinstance(kept, dict) and isinstance(kept.get("recordingMs"), int) and kept["recordingMs"] > report["recordingMs"]:
+                return kept
+            self.library.update_stream(stream.session_id, stream.rec_id, capture=report)
+        return report
 
     def add_note(self, stream_id: str, text: str, offset_ms: int | None = None) -> dict:
         """A note in the stream's session, linked to ``offset_ms`` of its recording (else to now)."""
@@ -664,3 +699,69 @@ def check_format(body: Any) -> tuple[int, int, str, str | None, str | None, list
         raise BadInput("title must be text")
     roles = check_roles(body.get("channelRoles"), channels)
     return rate, channels, " ".join(source.split()), session_id, (title.strip() or None) if title else None, roles
+
+
+def check_capture(body: Any) -> dict:
+    """What a sender (the Record page) says it measured of how much of the sound reached it,
+    all of it so far: how it read the sound (``how``: "track", straight from the microphone's
+    track, or "graph", through an audio graph), how long it has been recording, pauses left out
+    (``recordingMs``), how much of that is missing (``lostMs``), how much of that it put back as
+    silence (``filledMs``), the most it measured missing within any one minute of the recording
+    (``worstMinuteMs``; a page from before it measured that leaves it out, and it is taken as 0),
+    how many times it saw sound go missing (``gaps``), and where it put the silence in
+    (``places``: [[ms into the recording, ms long], ...])."""
+    if not isinstance(body, dict):
+        raise BadInput('expected {"recordingMs": 60000, "lostMs": 0, ...}')
+    how = body.get("how")
+    if how not in (None, "track", "graph"):
+        raise BadInput('how must be "track" or "graph"')
+    report: dict[str, Any] = {"how": how}
+    for key in ("recordingMs", "lostMs", "filledMs", "worstMinuteMs", "gaps"):
+        value = body.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= fmt.MAX_MS:
+            raise BadInput(f"{key} must be a whole number, 0 or more")
+        report[key] = value
+    places = body.get("places", [])
+    if not isinstance(places, list) or len(places) > LOSS_PLACES or not all(
+            isinstance(p, list) and len(p) == 2 and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= fmt.MAX_MS for v in p) for p in places):
+        raise BadInput(f"places must be at most {LOSS_PLACES} pairs [ms into the recording, ms long]")
+    report["places"] = [list(p) for p in places]
+    report["at"] = fmt.now_ms()
+    return report
+
+
+def delivery(about: dict | None, held_ms: int) -> dict | None:
+    """Whether a recording that arrived as a stream is missing part of its sound, from what its
+    stream's record keeps (``about``) and how long the recording is (``held_ms``); None where
+    nothing is known.
+
+    Where its sender measured it (``capture``, see check_capture), that is what counts, beside
+    the server's own check: the time the sender says it spent recording against the sound that
+    arrived, which tells of sound lost and not put back as silence. What it measured missing
+    within a minute counts whatever the recording's length (LOSS_MS); a report from before the
+    page measured that is judged without it. Where it didn't (a recording
+    from a browser made before the page measured it), the time the stream ran is set against the
+    sound it holds; that can't tell sound lost from a pause, and says so (``measuredBy``)."""
+    if not isinstance(about, dict):
+        return None
+    held = max(int(held_ms or 0), 0)
+    capture = about.get("capture")
+    if isinstance(capture, dict) and isinstance(capture.get("recordingMs"), int):
+        recording, filled = capture["recordingMs"], int(capture.get("filledMs") or 0)
+        ended = about.get("state") == "ended"
+        # (While it runs, the sound that has arrived is behind what the page has recorded.)
+        unaccounted = max(recording - held, 0) if ended else 0
+        unfilled = max(int(capture.get("lostMs") or 0) - filled, unaccounted)
+        worst = int(capture.get("worstMinuteMs") or 0)
+        return {"measuredBy": "page", "how": capture.get("how"), "recordingMs": recording, "heldMs": held, "missingMs": filled + unfilled,
+                "filledMs": filled, "worstMinuteMs": worst, "gaps": int(capture.get("gaps") or 0), "places": capture.get("places") or [],
+                # (The Record page promises the first and the last of these: sessionWillSay.)
+                "missing": filled >= LOSS_MS or unfilled >= max(LOSS_MS, LOSS_SHARE * recording) or worst >= LOSS_MS}
+    started, ended_at = about.get("startedAt"), about.get("endedAt")
+    if (about.get("state") != "ended" or about.get("closed") != "ended" or not str(about.get("source") or "").startswith("Browser")
+            or not isinstance(started, int) or not isinstance(ended_at, int) or ended_at <= started):
+        return None
+    ran = ended_at - started
+    missing = max(ran - held, 0)
+    return {"measuredBy": "server", "ranMs": ran, "heldMs": held, "missingMs": missing,
+            "missing": missing >= max(RAN_LONGER_MS, RAN_LONGER_SHARE * ran)}

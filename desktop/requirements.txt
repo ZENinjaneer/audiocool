@@ -6,7 +6,7 @@ transformers==5.18.0
 huggingface-hub==1.33.0
 silero-vad==6.2.3
 librosa==1.0.0          # Parakeet's feature extractor builds its mel filters with it
-av==19.0.0              # PyAV: decodes the phone's AAC (.aac/.m4a) with its bundled FFmpeg
+av==19.0.2              # PyAV: decodes the phone's AAC (.aac/.m4a) with its bundled FFmpeg (19.0.0 and 19.0.1 were withdrawn)
 numpy==2.5.3
 
 # Who is who

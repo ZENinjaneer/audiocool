@@ -113,6 +113,9 @@ def test_a_stream_becomes_an_ordinary_recording_in_an_ordinary_session(env):
     sound = stereo(1.0) + stereo(0.5, 0) + stereo(1.5)
     assert send(env, s, sound)["offset"] == len(sound)
     assert (folder / "recording-1.aac").stat().st_size > 10_000  # the audio is on disk as it arrives
+    # To look at what the stream leaves before the job takes it up: the job /end queues may start
+    # as soon as it has answered, and its transcript's writes go through temporary files in the folder.
+    env.app.jobs.stop()
     done = end(env, s)
     assert (done["id"], done["sessionId"], done["recordingId"], done["closed"], done["discarded"]) == (s["id"], sid, rid, "ended", False)
     assert 3000 <= done["durationMs"] <= 3070
@@ -126,8 +129,11 @@ def test_a_stream_becomes_an_ordinary_recording_in_an_ordinary_session(env):
     samples, rate = decoded(folder / "recording-1.m4a")
     assert loudest_hz(samples[0, RATE // 4:RATE * 3 // 4], rate) == pytest.approx(440, abs=4)
     assert loudest_hz(samples[1, RATE // 4:RATE * 3 // 4], rate) == pytest.approx(1000, abs=4)
-    # The job that was queued with the default model makes the transcript.
+    # The job that was queued with the default model makes the transcript, and leaves no other file.
+    assert [j["status"] for j in env.app.jobs.for_session(sid)] == ["queued"]
+    env.app.jobs.start()
     env.wait_jobs()
+    assert sorted(p.name for p in folder.iterdir()) == ["audiocool-desktop.json", "notes.md", "recording-1.m4a", "session.json"]
     body = phone_view(env, sid)
     rec = body["session"]["recordings"][0]
     assert (rec["file"], rec["durationMs"]) == ("recording-1.m4a", done["durationMs"])
@@ -338,6 +344,25 @@ def test_the_recording_goes_on_when_live_text_fails(env):
     assert 3000 <= done["durationMs"] <= 3070 and len(done["jobs"]) == 1
     env.wait_jobs()
     assert phone_view(env, done["sessionId"])["transcriptModels"] == {done["recordingId"]: "fake-best"}
+
+
+def test_a_piece_that_arrives_as_live_text_stops_is_taken(env):
+    # The streams thread lets go of a stream's live text when the engine fails or falls behind,
+    # without waiting for a piece that is being fed to it. Here it does so in the middle of one:
+    # after the piece has been written and the stream has looked whether it has live text.
+    s = start(env)
+    hearing(env, s)
+    stream = env.app.streams.get(s["id"])
+    real = stream._to_16k
+
+    class Dropping:
+        def resample(self, frame):
+            stream.session = None
+            return real.resample(frame)
+
+    stream._to_16k = Dropping()
+    assert send(env, s, stereo(0.5))["offset"] == len(stereo(0.5))
+    assert 500 <= end(env, s)["durationMs"] <= 570
 
 
 def test_a_live_engine_that_cannot_load_is_tried_again_for_the_next_recording(env):
@@ -622,3 +647,139 @@ def test_the_phone_api_only_gains(env):
     assert set(body["session"]["recordings"][0]) == {"id", "file", "createdAt", "durationMs", "transcript", "transcriptModel"}
     assert set(body["jobs"][0]) == {"id", "recordingId", "model", "status", "progress", "error"}
     assert phone_view(env, phone["id"])["transcriptModels"] == {"r1": "fake-best"}
+
+
+# --- how much of the sound reached the page that recorded it -----------------------------------
+
+def ui_start(env, source: str = "Browser microphone: Test") -> dict:
+    r = env.ui("POST", "/streams", json={"format": "pcm_s16le", "sampleRate": RATE, "channels": 2, "source": source})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def ui_send(env, s: dict, data: bytes) -> None:
+    offset = env.ui("GET", f"/streams/{s['id']}").json()["offset"]
+    for i in range(0, len(data), RATE):
+        assert env.ui("PATCH", f"/streams/{s['id']}?offset={offset + i}", content=data[i:i + RATE]).status_code == 200
+
+
+def delivery_of(env, s: dict) -> dict | None:
+    recs = env.ui("GET", f"/sessions/{s['sessionId']}").json()["summary"]["recordings"]
+    return next(r for r in recs if r["id"] == s["recordingId"])["delivery"]
+
+
+def test_what_the_record_page_measured_of_its_sound_is_kept_with_the_recording(env):
+    s = ui_start(env)
+    ui_send(env, s, stereo(2.0))
+    report = {"how": "track", "recordingMs": 2000, "lostMs": 0, "filledMs": 0, "gaps": 0, "places": []}
+    r = env.ui("POST", f"/streams/{s['id']}/capture", json=report)
+    assert r.status_code == 200 and r.json()["capture"]["recordingMs"] == 2000
+    kept = on_disk(env, s["sessionId"])[1]["streams"][s["recordingId"]]["capture"]
+    assert {k: kept[k] for k in report} == report and isinstance(kept["at"], int)
+    # A report that covers less time came late, after a newer one: the newer stays.
+    assert env.ui("POST", f"/streams/{s['id']}/capture", json={**report, "recordingMs": 1000, "lostMs": 900}).json()["capture"]["recordingMs"] == 2000
+    for bad in ({**report, "lostMs": -1}, {**report, "how": "radio"}, {**report, "recordingMs": "2000"}, {**report, "places": [[1, 2, 3]]},
+                {**report, "places": [[0, 10]] * (streams.LOSS_PLACES + 1)}, [1, 2]):
+        assert env.ui("POST", f"/streams/{s['id']}/capture", json=bad).status_code == 400, bad
+    # The web UI's alone: the phone API hasn't gained it.
+    assert env.client.post(f"/api/v1/streams/{s['id']}/capture", headers=env.auth, json=report).status_code in (404, 405)
+    # (What the page measured is the desktop's: session.json, which the phone reads, doesn't have it.)
+    assert "capture" not in json.dumps(on_disk(env, s["sessionId"])[0])
+    while_running = delivery_of(env, s)
+    assert while_running["measuredBy"] == "page" and while_running["missing"] is False
+    env.ui("POST", f"/streams/{s['id']}/end")
+    done = delivery_of(env, s)
+    assert done["measuredBy"] == "page" and done["how"] == "track" and done["missing"] is False and done["missingMs"] < 500
+    assert env.ui("POST", f"/streams/{s['id']}/capture", json=report).status_code == 404  # (it has ended)
+
+
+def test_sound_lost_on_the_way_shows_on_the_session_page(env):
+    # The page saw sound go missing and put silence in its place: it says where.
+    s = ui_start(env)
+    ui_send(env, s, stereo(3.0))
+    places = [[500, 700], [1800, 800]]
+    env.ui("POST", f"/streams/{s['id']}/capture", json={"how": "track", "recordingMs": 3000, "lostMs": 1500, "filledMs": 1500, "gaps": 2, "places": places})
+    env.ui("POST", f"/streams/{s['id']}/end")
+    lost = delivery_of(env, s)
+    assert lost["missing"] is True and lost["missingMs"] == 1500 and lost["places"] == places and lost["gaps"] == 2
+    # The page's own measure found nothing, but the sound that arrived is short of the time it
+    # spent recording: the server's check tells.
+    s = ui_start(env)
+    ui_send(env, s, stereo(2.0))
+    env.ui("POST", f"/streams/{s['id']}/capture", json={"how": "graph", "recordingMs": 3000, "lostMs": 0, "filledMs": 0, "gaps": 0, "places": []})
+    env.ui("POST", f"/streams/{s['id']}/end")
+    lost = delivery_of(env, s)
+    assert lost["missing"] is True and 900 <= lost["missingMs"] <= 1000 and lost["how"] == "graph"
+    # A stream from elsewhere, with nothing measured, has nothing said of it.
+    phone = start(env)
+    send(env, phone, stereo(1.0))
+    end(env, phone)
+    assert delivery_of(env, phone) is None
+
+
+def test_silence_put_in_for_lost_sound_is_said_whatever_the_recording_s_length():
+    # Two hours, read by track: thirty times the browser dropped 2 s, which the page saw by the
+    # moments of the sound around each gap and put back as silence. A minute of the meeting is
+    # silence that wasn't, though it is under a hundredth of the recording.
+    hour = 3_600_000
+    places = [[i * 200_000, 2000] for i in range(30)]
+    about = {"state": "ended", "closed": "ended", "source": "Browser microphone: Test",
+             "capture": {"how": "track", "recordingMs": 2 * hour, "lostMs": 60_000, "filledMs": 60_000, "gaps": 30, "places": places}}
+    lost = streams.delivery(about, 2 * hour)
+    assert lost["missing"] is True and lost["missingMs"] == 60_000 and lost["filledMs"] == 60_000
+    # Half a second of it is enough to say so; less isn't.
+    small = {"how": "track", "recordingMs": 2 * hour, "lostMs": 500, "filledMs": 500, "gaps": 1, "places": [[1000, 500]]}
+    assert streams.delivery({**about, "capture": small}, 2 * hour)["missing"] is True
+    assert streams.delivery({**about, "capture": {**small, "lostMs": 400, "filledMs": 400}}, 2 * hour)["missing"] is False
+    # What is short by the clock alone is said only past a hundredth of the recording (72 s here):
+    # a microphone's clock and the computer's part a little over two hours.
+    by_clock = {"how": "graph", "recordingMs": 2 * hour, "lostMs": 0, "filledMs": 0, "gaps": 0, "places": []}
+    assert streams.delivery({**about, "capture": by_clock}, 2 * hour - 30_000)["missing"] is False
+    assert streams.delivery({**about, "capture": by_clock}, 2 * hour - 80_000)["missing"] is True
+
+
+def test_a_recording_from_before_the_page_measured_is_judged_by_the_clock():
+    minute = 60_000
+    about = {"state": "ended", "closed": "ended", "source": "Browser microphone: Built-in", "startedAt": T0, "endedAt": T0 + 50 * minute}
+    lost = streams.delivery(about, 39 * minute)
+    assert lost == {"measuredBy": "server", "ranMs": 50 * minute, "heldMs": 39 * minute, "missingMs": 11 * minute, "missing": True}
+    assert streams.delivery(about, 49 * minute)["missing"] is False  # a minute: the setting up, a pause, the sending at the end
+    assert streams.delivery({**about, "source": "Test microphone"}, 39 * minute) is None  # not a browser's
+    assert streams.delivery({**about, "closed": "idle"}, 39 * minute) is None  # it ran on with nobody sending
+    assert streams.delivery({**about, "state": "live"}, 39 * minute) is None
+    assert streams.delivery(None, 39 * minute) is None
+
+
+def test_sound_lost_within_a_minute_is_said_whatever_the_recording_s_length():
+    # A meeting through an audio graph, 200 s: the page was held up and 1.7 s didn't reach it,
+    # under a hundredth of the recording, and none of it could be put back as silence (a graph
+    # can't). The page warned of it while it recorded, and said the session would say so: the
+    # most it measured missing within a minute is what tells.
+    about = {"state": "ended", "closed": "ended", "source": "Browser: a meeting on screen",
+             "capture": {"how": "graph", "recordingMs": 200_000, "lostMs": 1700, "filledMs": 0, "worstMinuteMs": 1700, "gaps": 0, "places": []}}
+    lost = streams.delivery(about, 198_300)
+    assert lost["missing"] is True and lost["missingMs"] == 1700 and lost["worstMinuteMs"] == 1700 and lost["places"] == []
+    # Read by track: 300 ms put back as silence and 300 ms not, in the same half minute.
+    track = {"how": "track", "recordingMs": 30_000, "lostMs": 600, "filledMs": 300, "worstMinuteMs": 600, "gaps": 1, "places": [[9000, 300]]}
+    assert streams.delivery({**about, "capture": track}, 29_700)["missing"] is True
+    # Spread out, less than half a second within any minute: drift, or nothing worth saying.
+    spread = {**about["capture"], "worstMinuteMs": 400}
+    assert streams.delivery({**about, "capture": spread}, 198_300)["missing"] is False
+    # A report from a page before it measured that is judged as it was: by the share alone.
+    old = {k: v for k, v in about["capture"].items() if k != "worstMinuteMs"}
+    assert streams.delivery({**about, "capture": old}, 198_300)["missing"] is False
+    assert streams.delivery({**about, "capture": {**old, "lostMs": 2100}}, 197_900)["missing"] is True
+
+
+def test_the_most_lost_within_a_minute_goes_with_the_report(env):
+    s = ui_start(env)
+    ui_send(env, s, stereo(2.0))
+    report = {"how": "graph", "recordingMs": 2000, "lostMs": 600, "filledMs": 0, "worstMinuteMs": 600, "gaps": 0, "places": []}
+    assert env.ui("POST", f"/streams/{s['id']}/capture", json=report).json()["capture"]["worstMinuteMs"] == 600
+    assert on_disk(env, s["sessionId"])[1]["streams"][s["recordingId"]]["capture"]["worstMinuteMs"] == 600
+    for bad in (-1, "600", 1.5, True, None):
+        assert env.ui("POST", f"/streams/{s['id']}/capture", json={**report, "worstMinuteMs": bad}).status_code == 400, bad
+    # Without it (a page from before), it is taken as none.
+    old = {k: v for k, v in report.items() if k != "worstMinuteMs"}
+    assert streams.check_capture(old)["worstMinuteMs"] == 0
+    assert env.ui("POST", f"/streams/{s['id']}/capture", json={**old, "recordingMs": 3000}).status_code == 200

@@ -960,7 +960,9 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
 .person-face { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; object-fit: cover; background: var(--bg-sunken); border: 1px solid var(--border); }
 .person-face.none { background: none; border-style: dashed; }
 .person-picture { margin-top: 3px; }
-.person-picture .link { font-size: 12.5px; }
+.person-picture .link, .person-voice .link { font-size: 12.5px; }
+/* Somebody kept by samples that don't come to enough to recognize them yet: said in the warning's colour. */
+.person-standing { margin-top: 2px; color: var(--warn); }
 
 /* ---- toasts ----------------------------------------------------------------------------- */
 

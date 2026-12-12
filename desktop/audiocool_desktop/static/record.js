@@ -41,6 +41,33 @@
   const HOLD_FRAME_BYTES = 48 * 1024 * 1024;
   /** How long stopping waits for the last frames to reach the server (the audio is waited for without limit). */
   const LAST_FRAMES_MS = 8000;
+  /** Buffers of the microphone the track's queue holds for a reader that is held up: about two
+   * seconds of the 10 ms buffers browsers deliver (beyond that it drops the oldest). */
+  const TRACK_QUEUE = 200;
+  /** How much of the sound arrives is the time that has passed against the audio received, taken
+   * at its least over this long (ms): a moment in which the page was held up and the audio waited
+   * for it isn't a loss. */
+  const LOSS_WINDOW_MS = 3000;
+  /** Sound missing beyond both of these is lost, and the microphone's test says so: half a second,
+   * and a hundredth of the time checked. Chosen by reasoning: a microphone's clock and the
+   * computer's part by far less than a hundredth, and the capture runs a quarter of a second
+   * behind at most. While a recording runs, the page warns where more than the half second went
+   * missing over the last minute (LOSS_RECENT_MS): the warning is about sound being lost now, and
+   * goes once it no longer is. The session page says what is missing by the same figures
+   * (delivery() in streams.py on the server; what of that the page can promise, sessionWillSay). */
+  const LOSS_MS = 500, LOSS_SHARE = 0.01, LOSS_RECENT_MS = 60000;
+  /** No sound at all from the capture for this long (ms) while it records, and the page says so. */
+  const QUIET_MS = 3000;
+  /** A recording's clock starts once the capture hands its sound over at the pace it is made:
+   * this many pieces in a row, over about as long as the sound in them (a graph that has just
+   * started can stand still for a couple of seconds although it says it is running). It starts
+   * after this long (ms) all the same, and the measure then says what is missing. */
+  const PACE_PIECES = 4, PACE_WAIT_MS = 6000;
+  /** An audio graph started when a meeting is chosen, so that its start is over before the
+   * recording's (it is used for the recording if that comes within this long, ms, and let go after). */
+  const WARM_MS = 20000;
+  /** What the server is told of it, at most this often while it changes (ms), and of how many places. */
+  const LOSS_REPORT_MS = 5000, LOSS_PLACES = 200;
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   /** A signal that gives a request up after `ms`. */
   function within(ms) {
@@ -69,10 +96,18 @@
     // isn't opened) or 'mic' (the microphone as it is, the room and the loudspeakers with it)
     sources: 'both',
     alone: false, // the meeting being recorded is its sound alone
-    // the microphone
-    ctx: null, media: null, node: null, format: null, granted: null, label: '', devices: [], deviceId: null,
+    // the microphone, and the capture that reads it (capture(): {how: 'track' or 'graph', port, ...})
+    cap: null, media: null, format: null, granted: null, label: '', devices: [], deviceId: null,
     levels: [0, 0],
     capturing: false,
+    delivery: null, // whether the capture gets all the sound there is (newDelivery()), while the microphone is open
+    arrivals: [], // when the capture's last pieces came: [[performance.now(), frames]], the last PACE_PIECES
+    paced: null, // waits for the pieces to come at their pace (soundAtPace)
+    waits: {}, // what waits for the capture's answer: {flushed: fn, begun: fn}
+    lastPieceAt: 0, // when the capture's last piece came
+    muted: [], // the sources whose track the browser says is muted ('the microphone', 'the meeting\'s sound')
+    gone: null, // a source of a meeting whose track ended while the recording goes on
+    warm: null, // an audio graph started ahead of a meeting's recording (warmAudio)
     // what is shared of the screen: {media, video, sound, surface, width, height}
     screen: null,
     roles: null, // what the two channels are, in a meeting recorded with its sound: ['recorder', 'meeting']
@@ -144,11 +179,11 @@
   /** Opens the microphone and starts the capture. Resolves once audio is arriving.
    *
    * By itself the microphone is taken raw (no echo cancellation, noise suppression or gain
-   * control), with two channels asked for. With `meeting`, the sound of what is shared of the
-   * screen is captured beside it: the microphone, as one channel, is the first channel and the
-   * meeting's sound the second. The microphone then has the browser's echo cancellation, which
-   * keeps what the loudspeakers play of the meeting out of it, unless the person said they wear
-   * headphones. */
+   * control), with two channels asked for, and read straight from its track where the browser
+   * can do that (capture()). With `meeting`, the sound of what is shared of the screen is
+   * captured beside it: the microphone, as one channel, is the first channel and the meeting's
+   * sound the second. The microphone then has the browser's echo cancellation, which keeps what
+   * the loudspeakers play of the meeting out of it, unless the person said they wear headphones. */
   async function openMic(meeting = null) {
     await closeMic();
     const wanted = meeting
@@ -164,90 +199,206 @@
       media = await navigator.mediaDevices.getUserMedia({ audio: wanted });
     }
     const track = media.getAudioTracks()[0];
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
     try {
-      await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
-      const source = ctx.createMediaStreamSource(media);
-      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
-        processorOptions: meeting ? { channels: 2 } : {} });
-      const silent = ctx.createGain();
-      silent.gain.value = 0; // the graph has to end somewhere for the browser to run it; nothing is played
-      if (meeting) {
-        // Each source as one channel, side by side: the microphone first, then the meeting.
-        const mono = () => new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
-        const both = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
-        source.connect(mono()).connect(both, 0, 0);
-        ctx.createMediaStreamSource(new MediaStream(meeting.getAudioTracks())).connect(mono()).connect(both, 0, 1);
-        both.connect(node).connect(silent).connect(ctx.destination);
-      } else {
-        source.connect(node).connect(silent).connect(ctx.destination);
-      }
-      const format = heardFrom(node, 'The microphone opened, but no audio came from it.');
-      if (ctx.state !== 'running') await ctx.resume();
-      Object.assign(rec, { ctx, media, node });
-      rec.format = await format;
+      await capture(media, meeting ? new MediaStream(meeting.getAudioTracks()) : null, meeting ? 2 : 0, 'The microphone opened, but no audio came from it.');
     } catch (e) {
       media.getTracks().forEach((t) => t.stop());
-      ctx.close().catch(() => {});
-      Object.assign(rec, { ctx: null, media: null, node: null, format: null });
       throw e;
     }
     rec.granted = track.getSettings ? track.getSettings() : {};
     rec.label = track.label || 'Microphone';
     if (rec.granted.deviceId && rec.devices.some((d) => d.deviceId === rec.granted.deviceId)) rec.deviceId = rec.granted.deviceId;
     track.addEventListener('ended', () => { if (rec.media === media) micLost(); });
+    watchTrack(track, 'the microphone');
+    if (meeting) meeting.getAudioTracks().forEach((t) => watchTrack(t, 'the meeting\'s sound'));
     listDevices(); // now that it is allowed, the list has names
   }
 
-  /** What the capture says from the browser's audio thread: the format once audio arrives (the
-   * promise this returns; it fails with `nothing` if none does within eight seconds), then the
-   * audio, its levels, and that all it had has been handed over. */
-  function heardFrom(node, nothing) {
+  /** Follows what the browser says of a source's track while its capture is open: that the
+   * microphone is muted (by the system, or because another program has the device), and that a
+   * meeting's sound has ended while the recording goes on (with silence for it). (A meeting's
+   * sound that is muted is silence through the graph, as it would be in the meeting: nothing to say.) */
+  function watchTrack(track, name) {
+    const cap = rec.cap;
+    if (name !== 'the microphone') {
+      track.addEventListener('ended', () => { if (rec.cap === cap) { rec.gone = name; changed('delivery'); } });
+      return;
+    }
+    const mute = (on) => {
+      if (rec.cap !== cap) return;
+      rec.muted = rec.muted.filter((n) => n !== name).concat(on ? [name] : []);
+      if (cap.mute) cap.mute(on);
+      // (A muted track read straight hands over nothing, and its silence is put back once it
+      // comes again: the measure stands still meanwhile, in a recording and in the microphone's
+      // test alike. Through a graph it is silence as it comes.)
+      if (cap.how === 'track' && (rec.capturing || rec.state === 'ready')) {
+        if (on) pauseDelivery(); else resumeDelivery();
+        if (on && rec.delivery) rec.delivery.wasMuted = true;
+      }
+      changed('delivery');
+    };
+    track.addEventListener('mute', () => mute(true));
+    track.addEventListener('unmute', () => mute(false));
+    if (track.muted) mute(true);
+  }
+
+  /** Starts capturing `media` (and `second` beside it, as the second channel) and waits for its
+   * format. `channels` is how many the recording has, where that is fixed (0: as the source
+   * delivers them).
+   *
+   * One source by itself is read straight from its track where the browser hands a page a
+   * track's audio (MediaStreamTrackProcessor, in Chrome and Edge): the worker in pcm-reader.js
+   * gets every buffer the capture delivers, with its moment, and no audio graph is involved.
+   * Anywhere else, for two sources, which must stay in step sample for sample, and with `graph`,
+   * the sources go through an audio graph into the capture node of pcm-worklet.js. That node has
+   * no outputs, so that the browser keeps the graph's real output running (pcm-worklet.js says
+   * why). The graph is the one warmAudio started, if there is one. */
+  async function capture(media, second, channels, nothing, graph = false) {
+    let cap = null;
+    Object.assign(rec, { arrivals: [], muted: [], gone: null, lastPieceAt: performance.now() });
+    if (!second && !graph && window.MediaStreamTrackProcessor && window.Worker) {
+      try { cap = trackCapture(media.getAudioTracks()[0]); } catch (e) { cap = null; } // (the graph, then)
+    }
+    let ctx = null;
+    try {
+      if (!cap) {
+        ctx = takeWarm() || new AudioContext({ latencyHint: 'interactive' });
+        cap = graphCapture(ctx);
+        await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
+        const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 0, processorOptions: channels ? { channels } : {} });
+        cap.port = node.port;
+        const mono = () => new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+        const source = ctx.createMediaStreamSource(media);
+        if (second) {
+          // Each source as one channel, side by side: the microphone first, then the meeting.
+          const both = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+          source.connect(mono()).connect(both, 0, 0);
+          ctx.createMediaStreamSource(second).connect(mono()).connect(both, 0, 1);
+          both.connect(node);
+        } else if (channels === 1) {
+          source.connect(mono()).connect(node);
+        } else {
+          source.connect(node);
+        }
+      }
+      const format = heardFrom(cap.port, nothing);
+      if (ctx && ctx.state !== 'running') await ctx.resume();
+      Object.assign(rec, { cap, media });
+      rec.format = await format;
+      closeWarm(); // (one that wasn't used: the microphone is read straight)
+    } catch (e) {
+      if (cap) cap.close();
+      Object.assign(rec, { cap: null, media: null, format: null });
+      // A browser that takes the track but hands nothing over from it: the graph, then.
+      if (cap && cap.how === 'track' && media.getAudioTracks().every((t) => t.readyState === 'live')) return capture(media, second, channels, nothing, true);
+      throw e;
+    }
+  }
+
+  /** The capture through an audio graph (its capture node's `port` is set once it is made). It
+   * runs on while a recording is paused, and the page lets what it hands over go meanwhile. */
+  function graphCapture(ctx) {
+    return {
+      how: 'graph', port: null,
+      running: () => ctx.state === 'running',
+      close: () => ctx.close().catch(() => {}),
+    };
+  }
+
+  /** The capture straight from a track: its processor's readable side is handed to the worker,
+   * which reads it there, apart from this page's own work. The processor's queue holds a couple
+   * of seconds of buffers for a worker that is held up, and drops the oldest beyond that. Throws
+   * where the browser can't hand the readable side over. While a recording is paused the worker
+   * reads on, so that the queue doesn't fill, and what it hands over is let go. */
+  function trackCapture(track) {
+    const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: TRACK_QUEUE });
+    const worker = new Worker('/static/pcm-reader.js');
+    try {
+      worker.postMessage({ type: 'start', readable: processor.readable }, [processor.readable]);
+    } catch (e) {
+      worker.terminate();
+      throw e;
+    }
+    return {
+      how: 'track', port: worker,
+      running: () => true,
+      mute: (on) => worker.postMessage({ type: 'muted', on }),
+      close: async () => { worker.postMessage({ type: 'stop' }); setTimeout(() => worker.terminate(), 1000); },
+    };
+  }
+
+  /** Starts an audio graph ahead of a meeting's recording, while the person chooses what to
+   * share: a graph that has just started can stand still for a moment, and this one's moment is
+   * then over before the recording starts (capture() takes it). Called where a click is being
+   * handled, as a browser wants for sound. */
+  function warmAudio() {
+    if (!window.AudioContext || micBarrier()) return;
+    const w = rec.warm;
+    if (w && w.ctx.state !== 'closed' && performance.now() - w.at < WARM_MS / 2) return;
+    closeWarm();
+    let ctx;
+    try { ctx = new AudioContext({ latencyHint: 'interactive' }); } catch (e) { return; }
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    const warm = { ctx, at: performance.now(), timer: 0 };
+    warm.timer = setTimeout(() => { if (rec.warm === warm) closeWarm(); }, WARM_MS);
+    rec.warm = warm;
+  }
+
+  /** The graph warmAudio started, for the capture to use; null if there is none (or it is old). */
+  function takeWarm() {
+    const w = rec.warm;
+    rec.warm = null;
+    if (!w) return null;
+    clearTimeout(w.timer);
+    if (w.ctx.state !== 'closed' && performance.now() - w.at < WARM_MS) return w.ctx;
+    w.ctx.close().catch(() => {});
+    return null;
+  }
+
+  function closeWarm() {
+    const w = rec.warm;
+    rec.warm = null;
+    if (w) { clearTimeout(w.timer); w.ctx.close().catch(() => {}); }
+  }
+
+  /** What the capture says (from the browser's audio thread, or from the worker that reads the
+   * track): the format once audio arrives (the promise this returns; it fails with `nothing` if
+   * none does within eight seconds), then the audio, its levels, its answers to 'flush' and
+   * 'begin', and from the worker that the track ended or couldn't be read. */
+  function heardFrom(port, nothing) {
     return new Promise((resolve, reject) => {
       const giveUp = setTimeout(() => reject(new Error(nothing)), 8000);
-      node.port.onmessage = (e) => {
+      port.onmessage = (e) => {
         const m = e.data;
         if (m.type === 'format') { clearTimeout(giveUp); resolve({ channels: m.channels, sampleRate: m.sampleRate }); }
-        else if (m.type === 'audio') onAudio(m.pcm);
-        else if (m.type === 'level') rec.levels = m.peaks;
-        else if (m.type === 'flushed' && rec.flushed) { rec.flushed(); rec.flushed = null; }
+        else if (m.type === 'audio') onAudio(m);
+        else if (m.type === 'level') { if (rec.state !== 'paused') rec.levels = m.peaks; }
+        else if (m.type === 'flushed' || m.type === 'begun') { const done = rec.waits[m.type]; rec.waits[m.type] = null; if (done) done(); }
+        else if ((m.type === 'ended' || m.type === 'error') && rec.cap && rec.cap.port === port) micLost(m.type === 'error' ? m.message || 'it couldn\'t be read' : null);
       };
     });
   }
 
   /** A meeting's sound alone, as what is shared of the screen brings it: one channel, and no
    * microphone. The person recording isn't in it, as a meeting app doesn't send anybody their own
-   * voice; nor is the room, nor any echo of the loudspeakers. */
+   * voice; nor is the room, nor any echo of the loudspeakers. It goes through an audio graph,
+   * which keeps the time by the sound card: a shared source that hands nothing over for a while
+   * (nothing playing) is silence there, as it is in the meeting. */
   async function openMeetingSound(shared) {
     await closeMic();
     const media = new MediaStream(shared.getAudioTracks());
     const track = media.getAudioTracks()[0];
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
-    try {
-      await ctx.audioWorklet.addModule('/static/pcm-worklet.js');
-      const node = new AudioWorkletNode(ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { channels: 1 } });
-      const silent = ctx.createGain();
-      silent.gain.value = 0; // as for the microphone: the graph ends somewhere, and nothing is played
-      ctx.createMediaStreamSource(media).connect(new GainNode(ctx, { channelCount: 1, channelCountMode: 'explicit', channelInterpretation: 'speakers' }))
-        .connect(node).connect(silent).connect(ctx.destination);
-      const format = heardFrom(node, 'The meeting\'s sound was shared, but none of it arrived.');
-      if (ctx.state !== 'running') await ctx.resume();
-      Object.assign(rec, { ctx, media, node });
-      rec.format = await format;
-    } catch (e) {
-      ctx.close().catch(() => {});
-      Object.assign(rec, { ctx: null, media: null, node: null, format: null });
-      throw e;
-    }
+    await capture(media, null, 1, 'The meeting\'s sound was shared, but none of it arrived.', true);
     rec.granted = track.getSettings ? track.getSettings() : {};
     rec.label = 'the meeting\'s sound';
+    watchTrack(track, 'the meeting\'s sound');
   }
 
   async function closeMic() {
-    const { ctx, media } = rec;
-    Object.assign(rec, { ctx: null, media: null, node: null, format: active() ? rec.format : null, capturing: false, levels: [0, 0] });
+    const { cap, media } = rec;
+    Object.assign(rec, { cap: null, media: null, format: active() ? rec.format : null, capturing: false, levels: [0, 0], delivery: active() ? rec.delivery : null, muted: [] });
     if (media) media.getTracks().forEach((t) => t.stop());
-    if (ctx) await ctx.close().catch(() => {});
+    if (cap) await cap.close();
   }
 
   // -- the screen -------------------------------------------------------------------------
@@ -458,20 +609,53 @@
     return Promise.race([pumpShots(), sleep(ms)]);
   }
 
-  /** Has the capture hand over what it holds (under a quarter of a second). */
-  function flush() {
-    if (!rec.node || !rec.ctx || rec.ctx.state !== 'running') return Promise.resolve();
+  /** Sends the capture `message` and waits for its answer `reply` (not for long). */
+  function tell(message, reply) {
+    if (!rec.cap || !rec.cap.port || !rec.cap.running()) return Promise.resolve();
     return new Promise((resolve) => {
-      const done = () => { clearTimeout(timer); resolve(); };
-      const timer = setTimeout(() => { rec.flushed = null; resolve(); }, 600);
-      rec.flushed = done;
-      rec.node.port.postMessage('flush');
+      const timer = setTimeout(() => { rec.waits[reply] = null; resolve(); }, 600);
+      rec.waits[reply] = () => { clearTimeout(timer); resolve(); };
+      rec.cap.port.postMessage(message);
     });
   }
 
-  function onAudio(pcm) {
+  /** Has the capture hand over what it holds (under half a second). */
+  const flush = () => tell('flush', 'flushed');
+  /** Has the capture let go of what it holds, so that the next piece holds only sound from now
+   * on: the recording starts, or goes on after a pause, with it. (The capture runs while nothing
+   * is recorded, and holds up to a third of a second.) The caller sets `capturing` as this
+   * resolves, before the next piece is taken in. */
+  const begin = () => tell('begin', 'begun');
+
+  /** Whether the capture hands its sound over at the pace it is made: its last pieces came over
+   * about as long as the sound in them, and the last of them lately. */
+  function atPace() {
+    const a = rec.arrivals, rate = rec.format ? rec.format.sampleRate : 0;
+    if (!rate || a.length < PACE_PIECES || performance.now() - a[a.length - 1][0] > 500) return false;
+    let sound = 0;
+    for (let i = 1; i < a.length; i++) sound += (a[i][1] / rate) * 1000;
+    const span = a[a.length - 1][0] - a[0][0];
+    return span >= 0.6 * sound && span <= 1.4 * sound;
+  }
+
+  /** Waits until the capture hands its sound over at its pace, or `ms` at most. */
+  function soundAtPace(ms) {
+    if (atPace()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { rec.paced = null; resolve(false); }, ms);
+      rec.paced = () => { clearTimeout(timer); rec.paced = null; resolve(true); };
+    });
+  }
+
+  function onAudio(m) {
+    const now = performance.now();
+    rec.lastPieceAt = now;
+    rec.arrivals.push([now, m.frames]);
+    if (rec.arrivals.length > PACE_PIECES) rec.arrivals.shift();
+    if (rec.paced && atPace()) rec.paced();
+    if (rec.delivery && (rec.capturing || rec.state === 'ready')) measure(m);
     if (!rec.capturing) return;
-    const bytes = new Uint8Array(pcm);
+    const bytes = new Uint8Array(m.pcm);
     rec.chunks.push({ offset: rec.captured, bytes });
     rec.captured += bytes.length;
     rec.lastAudioAt = performance.now();
@@ -483,6 +667,194 @@
     // The picture keeps the audio's time: a frame is taken as the audio passes each half second,
     // so a pause, during which no audio comes, has no frames and moves none.
     if (rec.screen && rec.picture) takeShot(positionMs());
+  }
+
+  // -- whether all of the sound arrives ------------------------------------------------------
+
+  /** A new measure of whether the capture gets all the sound there is, while the microphone is
+   * open for a test or a recording runs: the audio received against the time that has passed
+   * (pauses left out), and the places where the capture itself saw buffers go missing (the
+   * track's own moments, pcm-reader.js: there what is missing is put back as silence). */
+  function newDelivery(from = null) {
+    return { how: rec.cap ? rec.cap.how : null, spanAt: from, beforeMs: 0, passedMs: 0, received: 0, filled: 0, gaps: 0, places: [],
+      window: [], shortMs: 0, lostMs: 0, history: [], recentMs: 0, worstMinuteMs: 0, mutedFrames: 0, wasMuted: false,
+      shown: '', toldAt: 0, reported: null, reportedAt: 0, sending: null };
+  }
+
+  /** Takes in a piece of audio; without one (`m` null: each second, from the clock), the time
+   * that has passed, so that sound that stops coming shows as soon as a piece that comes. */
+  function measure(m) {
+    const d = rec.delivery, rate = rec.format ? rec.format.sampleRate : 0;
+    if (!rate) return;
+    const now = performance.now();
+    if (m) {
+      // (While the browser says a microphone read straight is muted, the measure stands still:
+      // nothing comes, and the silence is put back once it comes again. What does come is the
+      // recording's all the same, and counts in its time: mutedFrames.)
+      if (d.how === 'track' && rec.muted.length) { if (rec.capturing) d.mutedFrames += m.frames; return; }
+      if (d.spanAt === null) d.spanAt = now - (m.frames / rate) * 1000; // (the first piece took its own length to gather)
+      const at = rec.captured / frameBytes(); // where in the recording this piece begins, in samples
+      let silence = 0; // put in for a muted track: its own silence, neither lost nor received
+      for (const [offset, frames, filled, muted] of m.holes || []) {
+        if (muted) { if (filled) silence += frames; continue; }
+        d.gaps += 1;
+        if (!filled) continue; // (what wasn't filled shows as time without audio, below)
+        d.filled += frames;
+        if (rec.capturing && d.places.length < LOSS_PLACES) d.places.push([Math.round(((at + offset) / rate) * 1000), Math.round((frames / rate) * 1000)]);
+      }
+      d.received += m.frames - silence;
+      if (rec.capturing) d.mutedFrames += silence;
+    } else if (d.spanAt === null) {
+      return;
+    }
+    d.passedMs = d.beforeMs + (now - d.spanAt);
+    d.window.push([now, d.passedMs - (d.received / rate) * 1000]);
+    while (now - d.window[0][0] > LOSS_WINDOW_MS) d.window.shift();
+    // Pieces that arrive all at once, after the page was held up, say nothing until a second
+    // has passed over them: the last of them may still be on its way.
+    if (now - d.window[0][0] >= 1000) {
+      let short = Infinity;
+      for (const [, v] of d.window) short = Math.min(short, v);
+      d.shortMs = Math.max(short, 0);
+    }
+    // (The silence put in is counted as received, so it is added here.)
+    d.lostMs = Math.round((d.filled / rate) * 1000 + d.shortMs);
+    // What went missing over the last minute: what the page warns of while it records.
+    const h = d.history;
+    if (!h.length || d.passedMs - h[h.length - 1][0] >= 1000) h.push([d.passedMs, d.lostMs]);
+    while (h.length > 1 && d.passedMs - h[1][0] >= LOSS_RECENT_MS) h.shift();
+    d.recentMs = Math.max(d.lostMs - h[0][1], 0);
+    if (rec.capturing) d.worstMinuteMs = Math.max(d.worstMinuteMs, d.recentMs); // (told the server: the session says it)
+    const shown = lossState();
+    if (shown !== d.shown || now - d.toldAt >= 1000) { d.shown = shown; d.toldAt = now; changed('delivery'); }
+    if (rec.capturing && rec.stream) reportDelivery(false);
+  }
+
+  const lossNotable = (lostMs, passedMs) => lostMs >= Math.max(LOSS_MS, LOSS_SHARE * passedMs);
+
+  /** What the server is told of the recording's sound (check_capture in streams.py): how it is
+   * read, the recording's time (pauses left out; the time a track was muted is in it, as its
+   * silence is in the recording), what is missing of that, what was put back as silence, the
+   * most that went missing within any minute of it (what the page warned of, at its worst), how
+   * many times the capture saw sound go missing, and where it put the silence. */
+  function reportOf(d) {
+    const rate = rec.format.sampleRate;
+    return { how: d.how, recordingMs: Math.round(d.passedMs + (d.mutedFrames / rate) * 1000), lostMs: d.lostMs, filledMs: Math.round((d.filled / rate) * 1000),
+      worstMinuteMs: d.worstMinuteMs, gaps: d.gaps, places: d.places };
+  }
+
+  /** Whether the session page will say that the recording is missing part of its sound, however
+   * long it goes on, from what the server is told of it (reportOf): the parts of the rule of
+   * delivery() in streams.py that only grow as the recording goes on, half a second put back as
+   * silence or missing within one minute. The page promises it only where this holds; a change
+   * there is a change here. The rest of that rule, a hundredth of the recording missing, is
+   * judged on the whole recording once it ends, and a share of the recording so far can fall
+   * below it by then: on that alone the page says what was lost and promises nothing. (The
+   * session may say more than was promised: that is the safe side.) */
+  const sessionWillSay = (r) => r.filledMs >= LOSS_MS || r.worstMinuteMs >= LOSS_MS;
+
+  /** What there is to say of the sound arriving, in a word: '' (nothing), 'muted' (the browser
+   * says a source is), 'gone' (a meeting's sound ended), 'quiet' (no sound has come for a few
+   * seconds), 'losing' (sound is being lost: more than LOSS_MS of it over the last minute while
+   * recording, or of what the test has heard), 'lost' (some was lost earlier while recording:
+   * enough for the session to say so, sessionWillSay, or a hundredth of the recording so far). */
+  function lossState() {
+    const d = rec.delivery;
+    if (!d || !rec.cap || !rec.format) return '';
+    const testing = rec.state === 'ready';
+    if (!testing && rec.state !== 'recording') return '';
+    if (rec.muted.length) return 'muted';
+    if (rec.gone) return 'gone';
+    if (performance.now() - rec.lastPieceAt > QUIET_MS) return 'quiet';
+    if (testing) return lossNotable(d.lostMs, d.passedMs) ? 'losing' : '';
+    if (d.recentMs >= LOSS_MS) return 'losing';
+    const report = reportOf(d);
+    return sessionWillSay(report) || lossNotable(report.lostMs - report.filledMs, report.recordingMs) ? 'lost' : '';
+  }
+
+  function pauseDelivery() {
+    const d = rec.delivery;
+    if (!d || d.spanAt === null) return;
+    d.beforeMs += performance.now() - d.spanAt;
+    d.passedMs = d.beforeMs;
+    d.spanAt = null;
+    d.window = [];
+  }
+
+  function resumeDelivery() {
+    const d = rec.delivery;
+    if (!d || d.spanAt !== null || (d.how === 'track' && rec.muted.length)) return; // (it goes on once the microphone is no longer muted)
+    d.spanAt = performance.now();
+    d.window = [];
+  }
+
+  /** Tells the server what is known of the recording's sound (the stream's record keeps it):
+   * when it has changed, and not more often than every few seconds; at the end, in any case. */
+  async function reportDelivery(last) {
+    const d = rec.delivery, stream = rec.stream;
+    if (!d || !stream || !rec.format) return true; // (nothing to tell)
+    const body = reportOf(d);
+    const before = d.reported;
+    const moved = !before || Math.abs(body.lostMs - before.lostMs) >= 250 || body.worstMinuteMs - before.worstMinuteMs >= 250 || body.gaps !== before.gaps;
+    if (!last && (!moved || performance.now() - d.reportedAt < LOSS_REPORT_MS || d.sending)) return true;
+    if (!last && !before && !body.lostMs && !body.gaps) return true; // (nothing to say yet)
+    d.reportedAt = performance.now();
+    d.reported = body;
+    const send = fetch(`${stream.url}/capture`, {
+      method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: within(15000), keepalive: last,
+    }).then((res) => res.ok || res.status === 404).catch(() => false);
+    d.sending = send;
+    const ok = await send;
+    d.sending = null;
+    if (!ok) d.reported = before; // (sent again with the next change, or at the end)
+    return ok;
+  }
+
+  /** What is missing, as a person reads it: "4.2 s", or "1:12". */
+  const missing = (ms) => (ms < 60000 ? `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s` : fmtTime(ms));
+
+  /** What the page says of it (lossState): while a recording runs, only where something is
+   * wrong now, and quietly that some sound was lost earlier; while the microphone is open for a
+   * test, how the test stands. */
+  function deliveryWords() {
+    const d = rec.delivery;
+    if (!d || !rec.cap) return '';
+    const state = lossState();
+    const what = rec.screen ? 'the sound' : 'the microphone\'s sound';
+    const share = (of) => (of ? Math.round((d.lostMs / of) * 100) : 0);
+    // (Where the browser can't read a track straight, one that can may do better with the microphone alone.)
+    const advice = d.how === 'graph' && !window.MediaStreamTrackProcessor && !rec.screen
+      ? ' Chrome and Edge read the microphone without losing any: recording in one of them may help.' : '';
+    const alert = (words) => html`<span class="rec-net rec-loss">${icon('alert')}<span>${words}</span></span>`;
+    const testing = rec.state === 'ready';
+    if (state === 'muted') {
+      return alert(html`The browser says ${rec.muted.join(' and ')} ${rec.muted.length > 1 ? 'are' : 'is'} muted, by the system or because another program has taken it: nothing comes from it meanwhile.
+        ${testing ? '' : 'The recording goes on, with silence in its place. '}Check the microphone's switch and the system's sound settings.`);
+    }
+    if (state === 'gone') return alert(html`The browser stopped sharing ${rec.gone}. The recording goes on${rec.alone ? ', with silence' : ', with silence for it'}; to have it again, stop and save, and record again.`);
+    if (state === 'quiet') {
+      return alert(html`No sound has come from ${rec.alone ? 'the meeting' : rec.screen ? 'the capture' : 'the microphone'} for ${missing(performance.now() - rec.lastPieceAt)}.
+        ${testing ? '' : 'The recording goes on. '}If it doesn't come back, stop and save, and check the microphone.`);
+    }
+    if (!testing) {
+      if (!state) return '';
+      // What the session will say is promised only where it will say it however long the
+      // recording goes on (sessionWillSay, which 'losing' implies); and where, only where
+      // silence was put in, which a graph never does.
+      const report = reportOf(d), said = sessionWillSay(report), where = d.places.length ? ', and where' : '';
+      if (state === 'losing') {
+        return alert(html`This browser is losing part of ${what}: about ${missing(d.recentMs)} of the last minute is missing, ${missing(d.lostMs)} of the ${fmtTime(report.recordingMs)} recorded (${share(report.recordingMs)} %).
+          The recording goes on${said ? `, and its session will say how much is missing${where}` : ''}. If this goes on, stop and save, reload this page and record again.${advice}`);
+      }
+      if (state === 'lost') return html`<span class="rec-loss-past">About ${missing(d.lostMs)} of ${what} went missing earlier; none is being lost now.${said ? ` The session will say how much${where}.` : ''}</span>`;
+      return '';
+    }
+    if (d.passedMs < 3000) return html`<span class="rec-check">Checking that all of ${what} arrives…</span>`;
+    if (state === 'losing') {
+      return html`<span class="rec-check rec-kept">Not all of ${what} is arriving: ${missing(d.lostMs)} of the ${fmtTime(d.passedMs)} checked is missing (${share(d.passedMs)} %). A recording made now would have gaps in it.${advice}</span>`;
+    }
+    return html`<span class="rec-check rec-whole">All of ${what} has arrived, over the ${fmtTime(d.passedMs)} checked so far${d.wasMuted ? ' (the time it was muted left out)' : ''}.${d.passedMs < 60000
+      ? ' Leave it open a minute or more for a fair test: a browser can start losing sound only after half a minute of it.' : ''}</span>`;
   }
 
   // -- sending ---------------------------------------------------------------------------
@@ -604,6 +976,7 @@
     try {
       await openMic();
       rec.state = 'ready';
+      rec.delivery = newDelivery(); // (from the next piece of audio on)
     } catch (e) {
       rec.state = 'idle'; rec.problem = micProblem(e);
     }
@@ -629,6 +1002,15 @@
    * the two channels are, where they are the microphone and a meeting's sound. */
   async function beginStream(source, roles = null) {
     rec.state = 'starting'; changed();
+    // The recording's clock, and with it the picture's, starts once the sound comes at its pace:
+    // a graph that has just started can stand still for a couple of seconds although it says it
+    // is running, and a recording begun then would be short of them, and its picture ahead.
+    await soundAtPace(PACE_WAIT_MS);
+    if (!rec.cap || rec.state !== 'starting') { // the microphone, or the sharing, went meanwhile
+      await closeAll();
+      if (rec.state === 'starting') { rec.state = 'idle'; changed(); }
+      return;
+    }
     Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notes: [], net: null, roles: null, picture: null });
     try {
       const res = await fetch('/ui/api/streams', {
@@ -648,6 +1030,9 @@
       return;
     }
     startShots();
+    await begin(); // (the recording is what comes from now on: not what the capture held)
+    rec.delivery = newDelivery(performance.now());
+    if (rec.cap && rec.cap.how === 'track' && rec.muted.length) pauseDelivery(); // (until it is no longer muted)
     rec.capturing = true;
     rec.lastAudioAt = performance.now();
     rec.state = 'recording';
@@ -662,6 +1047,7 @@
   async function startMeeting(title) {
     const ask = askForScreen(); // (first of all: the click that asked is still being handled)
     ask.catch(() => {}); // (what went wrong is said where it is waited for, below)
+    if (rec.sources !== 'mic') warmAudio(); // (the meeting's sound goes through a graph: started while the person chooses)
     rec.title = title || defaultTitle();
     rec.state = 'choosing'; rec.problem = null; changed();
     await closeAll(); // a microphone that was being tested is opened again, as a meeting's
@@ -729,7 +1115,7 @@
     rec.state = 'paused'; changed();
     await flush();
     rec.capturing = false;
-    if (rec.ctx) await rec.ctx.suspend().catch(() => {});
+    pauseDelivery();
     rec.levels = [0, 0];
     await drained();
     // The phrase that was being said is settled now, not when the next silence comes.
@@ -737,10 +1123,12 @@
   }
 
   async function resume() {
-    if (rec.state !== 'paused' || !rec.ctx) return;
-    await rec.ctx.resume().catch(() => {});
+    if (rec.state !== 'paused' || !rec.cap) return;
+    // (The capture ran on during the pause: what it held from then is let go.)
+    await begin();
     rec.capturing = true;
     rec.lastAudioAt = performance.now();
+    resumeDelivery();
     rec.state = 'recording'; changed();
   }
 
@@ -749,15 +1137,20 @@
     if (rec.state !== 'recording' && rec.state !== 'paused') return;
     const stream = rec.stream;
     rec.state = 'stopping'; changed();
+    // The screen as the recording ends, first: the sound goes on arriving while it is drawn, and
+    // the flush then hands over all of it.
+    if (rec.screen && rec.picture) await takeShot(positionMs(), true);
     await flush();
-    if (rec.screen && rec.picture) await takeShot(positionMs(), true); // the screen as the recording ends
     rec.capturing = false;
+    pauseDelivery();
     await closeAll();
     await drained();
     if (rec.stream === stream) await shotsSent(LAST_FRAMES_MS);
     dropShots();
     if (rec.stream !== stream) return; // it failed meanwhile, and said so
     if (lastNote && lastNote.text) await addNote(lastNote.text, lastNote.at, true);
+    // What is known of how much of the sound arrived goes with the recording, whatever it is.
+    for (let i = 0; i < 3 && !(await reportDelivery(true)); i++) await sleep(1000);
     let done = null;
     for (;;) {
       try { done = await call('/end'); break; } catch (e) {
@@ -789,9 +1182,11 @@
     changed();
   }
 
-  function micLost() {
+  /** The microphone's track ended (unplugged, or taken away), or with `why`, the page could no
+   * longer read it: a recording is saved as far as it got. */
+  function micLost(why = null) {
     if (rec.state === 'recording' || rec.state === 'paused') {
-      toast('The microphone was unplugged or taken away. Saving what was recorded.', 'err');
+      toast(why ? `The microphone's sound could no longer be read (${why}). Saving what was recorded.` : 'The microphone was unplugged or taken away. Saving what was recorded.', 'err');
       stop();
     } else if (rec.state === 'ready') {
       closeMic().then(() => { rec.state = 'idle'; changed(); });
@@ -813,6 +1208,8 @@
     if (rec.state !== 'idle' && rec.state !== 'ready') return;
     rec.mode = mode === 'meeting' ? 'meeting' : 'mic';
     try { localStorage.setItem('ac-record', rec.mode); } catch (e) { /* private mode */ }
+    // A meeting's sound goes through an audio graph: one is started now, ahead of the recording.
+    if (meetingMode() && rec.sources !== 'mic') warmAudio(); else closeWarm();
     changed();
   }
 
@@ -820,6 +1217,7 @@
     if (rec.state !== 'idle' && rec.state !== 'ready') return;
     rec.sources = ['meeting', 'mic'].includes(sources) ? sources : 'both';
     try { localStorage.setItem('ac-sources', rec.sources); } catch (e) { /* private mode */ }
+    if (meetingMode() && rec.sources !== 'mic') warmAudio(); else closeWarm();
     changed();
   }
 
@@ -871,14 +1269,22 @@
     badge.classList.toggle('paused', rec.state === 'paused');
     badge.textContent = active() ? fmtTime(positionMs()) : '';
   }
-  setInterval(() => { if (active()) navBadge(); }, 1000);
+  setInterval(() => {
+    if (active()) navBadge();
+    // (Sound that stops coming shows by the clock, not only when a piece comes.)
+    if (rec.delivery && ((rec.capturing && rec.state === 'recording') || rec.state === 'ready')) measure(null);
+  }, 1000);
 
   window.addEventListener('beforeunload', (e) => {
     if (rec.state === 'recording' || rec.state === 'paused') { e.preventDefault(); e.returnValue = ''; }
   });
   window.addEventListener('pagehide', () => {
     // The tab is going: end the stream so the recording is saved now, not when the server gives up on it.
-    if (rec.stream) fetch(`${rec.stream.url}/end`, { method: 'POST', headers: { 'X-AudioCool': '1' }, keepalive: true }).catch(() => {});
+    if (rec.stream) {
+      pauseDelivery();
+      reportDelivery(true); // (sent as it goes, beside the end: the one that arrives second may find the stream ended)
+      fetch(`${rec.stream.url}/end`, { method: 'POST', headers: { 'X-AudioCool': '1' }, keepalive: true }).catch(() => {});
+    }
   });
   if (!micBarrier()) navigator.mediaDevices.addEventListener('devicechange', listDevices);
 
@@ -1014,7 +1420,7 @@
         paused: html`<span class="badge warn">Paused</span><span class="muted">nothing is being recorded</span>`,
         stopping: html`<span class="badge accent run"><span class="dot"></span>Saving…</span>`,
       }[rec.state];
-      status.innerHTML = out(html`${badge}${rec.net ? html`<span class="rec-net">${icon('alert')}${rec.net}</span>` : ''}`);
+      status.innerHTML = out(html`${badge}${rec.net ? html`<span class="rec-net">${icon('alert')}${rec.net}</span>` : ''}<span class="rec-loss-box" id="rec-loss">${active() ? deliveryWords() : ''}</span>`);
       actions.innerHTML = out(
         rec.state === 'recording' ? html`<button class="btn" id="rec-pause" type="button">${icon('pause')}Pause</button>`
           : rec.state === 'paused' ? html`<button class="btn primary" id="rec-resume" type="button">${svg('mic')}Resume</button>`
@@ -1093,8 +1499,8 @@
     function renderMeters() {
       const channels = rec.format ? rec.format.channels : 2;
       // A meeting's channels are who they are; a microphone's are left and right.
-      const names = rec.ctx && rec.roles ? rec.roles.map((role) => (role === 'recorder' ? 'You' : 'Meeting'))
-        : rec.ctx ? (rec.alone ? ['Meeting'] : channels === 2 ? ['L', 'R'] : [''])
+      const names = rec.cap && rec.roles ? rec.roles.map((role) => (role === 'recorder' ? 'You' : 'Meeting'))
+        : rec.cap ? (rec.alone ? ['Meeting'] : channels === 2 ? ['L', 'R'] : [''])
           : meetingMode() ? ({ meeting: ['Meeting'], mic: ['L', 'R'] }[rec.sources] || ['You', 'Meeting']) : channels === 2 ? ['L', 'R'] : [''];
       if (meters.dataset.channels !== names.join()) {
         meters.dataset.channels = names.join();
@@ -1102,7 +1508,7 @@
         meters.innerHTML = out(names.map((name) => html`<div class="meter-row">${name ? html`<span class="meter-name">${name}</span>` : ''}
           <div class="meter"><div class="meter-fill"></div><div class="meter-hold"></div></div></div>`));
       }
-      meters.classList.toggle('off', !rec.ctx || rec.state === 'paused');
+      meters.classList.toggle('off', !rec.cap || rec.state === 'paused');
     }
 
     /** A meeting: what the browser gave of the screen and of the microphone, and what the two channels are. */
@@ -1137,7 +1543,16 @@
       const micRate = g.sampleRate && g.sampleRate !== rec.format.sampleRate ? ` (the microphone runs at ${number(g.sampleRate)} Hz)` : '';
       granted.innerHTML = out(html`<span class="rec-got"><strong>The browser gave:</strong> ${channels === 2 ? 'two channels' : 'one channel'} at ${number(rec.format.sampleRate)} Hz${micRate}, from ${rec.label}.</span>
         ${channels === 1 ? html`<span class="muted"> Two were asked for; this microphone, or this browser, gives one.</span>` : ''}
-        ${on.length ? html`<span class="rec-kept"> It kept ${on.join(' and ')} switched on, which changes the sound.</span>` : html`<span class="muted"> Echo cancellation, noise suppression and automatic gain are off${unknown.length ? ` (it doesn't say about ${unknown.join(' or ')})` : ''}.</span>`}`);
+        ${on.length ? html`<span class="rec-kept"> It kept ${on.join(' and ')} switched on, which changes the sound.</span>` : html`<span class="muted"> Echo cancellation, noise suppression and automatic gain are off${unknown.length ? ` (it doesn't say about ${unknown.join(' or ')})` : ''}.</span>`}
+        ${rec.cap ? html`<span class="muted"> ${rec.cap.how === 'track' ? 'It is read straight from the microphone.' : 'It is read through the browser\'s audio graph.'}</span>` : ''}
+        <span class="rec-check-box" id="rec-check">${rec.state === 'ready' ? deliveryWords() : ''}</span>`);
+    }
+
+    /** Brings what is said of how much of the sound arrives up to date (each second or so). */
+    function renderDelivery() {
+      const check = $('#rec-check', el), loss = $('#rec-loss', el);
+      if (check) check.innerHTML = rec.state === 'ready' ? out(deliveryWords()) : '';
+      if (loss) loss.innerHTML = active() ? out(deliveryWords()) : '';
     }
 
     function renderDevices() {
@@ -1272,6 +1687,7 @@
       else if (what === 'text') renderText();
       else if (what === 'notes') renderNotes();
       else if (what === 'devices' && !barrier) renderDevices();
+      else if (what === 'delivery' && !barrier) renderDelivery();
     };
     listeners.add(onChange);
     renderState(); renderText(); renderNotes();

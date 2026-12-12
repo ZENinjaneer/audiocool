@@ -82,6 +82,14 @@
 .rec-setup .input, .rec-setup .select { width: 100%; font-size: 15px; font-weight: 400; color: var(--text); }
 .rec-granted { grid-column: 1 / -1; line-height: 1.5; color: var(--text-2); }
 .rec-kept { color: var(--warn); font-weight: 560; }
+/* Whether all of the sound arrives: the test's result under what the browser gave, and while a
+   recording runs a warning in the status line where sound is being lost. */
+.rec-loss-box { display: contents; }
+.rec-loss { align-items: flex-start; font-weight: 560; line-height: 1.45; }
+.rec-loss svg { flex: none; margin-top: 2px; }
+.rec-loss-past { color: var(--text-2); font-size: 13px; }
+.rec-check { display: block; margin-top: 4px; }
+.rec-whole { color: var(--ok); }
 
 /* What to record: the microphone, or a meeting on screen. Two buttons that are one choice. */
 .rec-what, .rec-how { grid-column: 1 / -1; }

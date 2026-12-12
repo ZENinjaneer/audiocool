@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import logging
 import secrets
@@ -382,11 +383,17 @@ class App:
 
     def queue_voices(self, session_id: str, rec_id: str) -> list[dict]:
         """Queues matching a recording's voices against the voice library, if the recording has
-        speaker turns and its audio, and the library is on and has anybody in it."""
+        speaker turns and its audio, and the library is on and has anybody recognized in it, or
+        what matching found before names somebody (who may be recognized no longer: matched
+        again, that goes)."""
         entry = self.library.get(session_id)
         rec = entry.recording(rec_id) if entry else None
-        if (rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not self.config.voice_library
-                or not self.people.has_prints(self.embedder)):
+        if rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not self.config.voice_library:
+            return []
+        found = naming.section(entry.sidecar)["evidence"].get(rec_id, {}).get(naming.VOICEPRINT)
+        named = isinstance(found, dict) and isinstance(found.get("voices"), dict) and any(
+            isinstance(v, dict) and v.get("matches") for v in found["voices"].values())
+        if not named and not self.people.has_prints(self.embedder):
             return []
         return [self.jobs.submit(session_id, rec_id, VOICES, kind=VOICES)]
 
@@ -849,26 +856,98 @@ class App:
         self.queue_pictures(session_id)  # whose tile a voice speaks at may have changed with the line
         return jobs
 
-    def remember_voice(self, session_id: str, voice: int, name: str) -> dict:
-        """Adds a voice of a session to the voice library under ``name``: its print from the
-        recording it speaks most in. An explicit act, on a name a person gave. Returns the person."""
-        if not self.config.voice_library:
-            raise BadInput("the voice library is switched off (Settings)")
-        entry = self.library.require(session_id)
+    @staticmethod
+    def remembered_from(entry, voice: int) -> tuple[dict, list] | None:
+        """The recording a voice of a session is remembered from, with its speaker turns: the
+        one it speaks most in by itself, of those whose audio is here. None if there is none.
+        Only one, since a session's recordings may be one meeting heard twice (two channels of
+        it), whose speech would then count twice."""
         best = None
         for rec in entry.session.get("recordings", []):
             turns = fmt.speaker_turns(rec)
             mine = sum(e - s for s, e in people.own_speech(turns, voice))
             if mine and entry.audio_file(rec) is not None and (best is None or mine > best[0]):
                 best = (mine, rec, turns)
-        if best is None:
+        return (best[1], best[2]) if best else None
+
+    def remember_voice(self, session_id: str, voice: int, name: str) -> dict:
+        """Adds a voice of a session to the voice library under ``name``: its print from the
+        recording it speaks most in (``remembered_from``), kept as a print or, with less than
+        ``people.MIN_SECONDS`` of its own speech there, as a sample (people.People.remember). An
+        explicit act, on a name a person gave. Returns the person."""
+        if not self.config.voice_library:
+            raise BadInput("the voice library is switched off (Settings)")
+        entry = self.library.require(session_id)
+        found = self.remembered_from(entry, voice)
+        if found is None:
             raise BadInput("this voice has no speech with its audio here")
-        _, rec, turns = best
-        vector, seconds = people.voice_print(self.samples_of(entry, rec), turns, voice, self.embedder)
+        rec, turns = found
+        vector, seconds = people.voice_print(self.samples_of(entry, rec), turns, voice, self.embedder, least=people.SAMPLE_MIN_SECONDS)
         if vector is None:
-            raise BadInput(f"this voice has {seconds:.0f} s of speech to itself; remembering a voice takes at least {people.MIN_SECONDS:.0f} s")
+            raise BadInput(f"this voice has {people.whole(seconds)} s of speech to itself; keeping even a sample of a voice takes {people.SAMPLE_MIN_SECONDS:.0f} s")
         return self.people.remember(name, vector, seconds, self.embedder, session=entry.id, recording=rec["id"], voice=voice,
                                     title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0))
+
+    def recognized(self, person_id: str) -> bool:
+        """Whether a person of the voice library is recognized in other recordings now
+        (people.People.standing). NotKnown if there is no such person."""
+        self.people.get(person_id)
+        return self.people.standing(self.embedder)[person_id]["recognized"]
+
+    def recognition_changed(self, person_id: str, before: bool, but: str | None = None) -> None:
+        """A person's prints or samples have changed, and ``before`` says whether they were
+        recognized until then. Now recognized, the sessions their samples came from are matched
+        again (``match_where_sampled``; ``but``, the caller's own, it sees to); no longer
+        recognized, the names their voice gave in the sessions go (``forget_matches_of``)."""
+        now = self.recognized(person_id)
+        if now and not before:
+            self.match_where_sampled(person_id, but=but)
+        elif before and not now:
+            self.forget_matches_of(person_id)
+
+    def forget_matches_of(self, person_id: str) -> int:
+        """Drops what matching found of a person from every session's evidence, as deleting them
+        does (Library.forget_person), while they stay in the voice library: the names their voice
+        gave go, a name a person gave stays, and their voice names nobody until they are
+        recognized again. Their pictures are seen to again where that changed a name. Returns
+        how many sessions changed."""
+        count = 0
+        for entry in self.library.entries():
+            changed = False
+            for rec_id, sources in naming.section(entry.sidecar)["evidence"].items():
+                found = sources.get(naming.VOICEPRINT)
+                voices = found.get("voices") if isinstance(found, dict) else None
+                if not isinstance(voices, dict) or not any(isinstance(v, dict) and isinstance(v.get("matches"), list)
+                                                           and any(isinstance(m, dict) and m.get("person") == person_id for m in v["matches"])
+                                                           for v in voices.values()):
+                    continue
+                found = copy.deepcopy(found)
+                looked = found.pop("turns", None)
+                for v in found["voices"].values():
+                    if isinstance(v, dict) and isinstance(v.get("matches"), list):
+                        v["matches"] = [m for m in v["matches"] if not (isinstance(m, dict) and m.get("person") == person_id)]
+                self.library.set_evidence(entry.id, rec_id, naming.VOICEPRINT, found, turns=looked)
+                changed = True
+            if changed:
+                count += 1
+                self.queue_pictures(entry.id)
+        return count
+
+    def match_where_sampled(self, person_id: str, but: str | None = None) -> list[dict]:
+        """Queues matching again in the sessions a person's samples of this model came from (but
+        ``but``, which the caller sees to): done when their samples have just come to enough for
+        them to be recognized. They were named there by hand already; their other voices there
+        can now be recognized. No other session is matched again. Returns the jobs."""
+        try:
+            sessions = self.people.sampled_in(person_id, self.embedder) - {but}
+        except people.NotKnown:
+            return []
+        jobs = []
+        for session_id in sorted(sessions):
+            entry = self.library.get(session_id)
+            for rec in entry.session.get("recordings", []) if entry is not None else []:
+                jobs += self.queue_voices(session_id, rec["id"])
+        return jobs
 
     # -- the slides (slides.py, slidetext.py) ------------------------------------------------
 

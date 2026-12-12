@@ -50,7 +50,7 @@ from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES
 from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Changed, Entry, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
-from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_format
+from .streams import MAX_APPEND_S, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_capture, check_format, delivery
 from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME
 from .sessionfmt import AUDIO_NAME, SESSION_ID, BadInput
 
@@ -337,6 +337,9 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
         # a person has said somebody else said.
         "cannotCorrectSpeakers": entry.cannot_correct_speakers(rec["id"]),
         "speakersCorrected": len(entry.corrected_lines(rec["id"])),
+        # For one that arrived as a stream: whether it is missing part of its sound, as the page
+        # that recorded it measured, or as the time its stream ran shows (streams.delivery).
+        "delivery": delivery(entry.stream_info(rec["id"]), entry.audio_duration_ms(rec)),
     }
 
 
@@ -882,16 +885,28 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         (naming.resolve), how much it speaks, and what is known of each recording's screen."""
         recs = entry.session.get("recordings", [])
         voices = {}
-        remembered = {p["id"] for p in app.people.all()}
+        library = app.people.all()
+        remembered = {p["id"] for p in library}
+        standing = app.people.standing(app.embedder)
         resolved = entry.who()
         pictures = voice_pictures(entry, resolved)
         for voice, found in resolved.items():
             alone = max((sum(e - s for s, e in people.own_speech(fmt.speaker_turns(r), voice)) for r in recs), default=0)
             speech = sum(e - s for r in recs for s, e, v in fmt.speaker_turns(r) if v == voice)
+            # What "Remember this voice" would keep of it (App.remembered_from): the seconds of
+            # its own speech that would go into its print or sample, and where each person of the
+            # library would stand if it were remembered for them (People.after: the seconds that
+            # would count, and whether they would be recognized); null if its audio isn't here.
+            source = app.remembered_from(entry, voice)
+            keep = None
+            if source:
+                keep = {"seconds": people.tenths(min(people.own_seconds(source[1], voice), people.MAX_SECONDS)), "after": {}}
+                if app.config.voice_library and keep["seconds"] >= people.SAMPLE_MIN_SECONDS:
+                    keep["after"] = {p["id"]: app.people.after(p["id"], entry.id, source[0]["id"], voice, keep["seconds"], app.embedder) for p in library}
             # ``remembered``: the name stands for a person of the voice library, who is still there.
             # ``picture``: the voice's picture, its own tile's here or its person's (voice_pictures).
             voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered,
-                                  "picture": pictures.get(voice)}
+                                  "picture": pictures.get(voice), "keep": keep}
         screens = {}
         evidence = naming.section(entry.sidecar)["evidence"]
         for r in recs:
@@ -918,9 +933,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # Whether that model can be run on this session for its speaker turns, picture or
                 # not, and whether it has been: {"possible", "done", "automatic", "recordings"}.
                 "tellVoices": app.tell_voices(entry),
+                # How much of a person's speech has them recognized, and the least kept as a sample.
                 "people": known_names(), "voiceLibrary": app.config.voice_library, "rememberSeconds": people.MIN_SECONDS,
-                # The people of the voice library, for giving a line to one of them.
-                "library": [{"id": p["id"], "name": p["name"]} for p in app.people.all()]}
+                "sampleSeconds": people.SAMPLE_MIN_SECONDS,
+                # The people of the voice library, for giving a line to one of them, with the
+                # seconds of their speech it has and whether they are recognized (People.standing).
+                "library": [{"id": p["id"], "name": p["name"], **standing.get(p["id"], {"seconds": 0, "recognized": False})} for p in library]}
 
     def ui_detail(entry: Entry) -> dict:
         jobs = app.jobs.for_session(entry.id)
@@ -1084,7 +1102,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     @api.put("/ui/api/sessions/{sid}/voices/{voice}")
     async def ui_name_voice(sid: str, voice: str, request: Request):
         """Names a voice: {"name": "Ada Lovelace"}, with "remember": true to add its voice to the
-        voice library as that person's (an explicit act; it needs 30 s of the voice's own speech)."""
+        voice library as that person's (an explicit act; with 30 s of the voice's own speech it is
+        a print, with 5 s to 30 s a sample, which adds up with the person's others)."""
         number = voice_of(entry_or_404(sid), voice)
         body = await read_json(request)
         name = naming.clean_name(body.get("name")) if isinstance(body, dict) else ""
@@ -1099,13 +1118,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False) -> str:
         """Names a voice of a session (the page, and the agents' name_speaker, ``by_agent``),
         linking it to the person of the voice library of that name, or, ``remember``, adding its
-        voice to the library as that person's; the name as it is spelled then. The people's
+        voice to the library as that person's (and seeing to what follows if that has them
+        recognized, or no longer: App.recognition_changed); the name as it is spelled then. The people's
         pictures are seen to afterwards, on the worker (App.queue_pictures): a moment later."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("a name is needed")
         if remember:
+            known = app.people.named(name)
+            before = app.recognized(known["id"]) if known else False
             person = app.remember_voice(sid, number, name)
+            app.recognition_changed(person["id"], before, but=sid)
         else:
             person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
         if person:
@@ -1434,17 +1457,23 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/people")
     def ui_people():
-        """The voice library: everybody in it, each print with where it came from (never its
-        numbers), their picture (``{"url", "session", "date", "at"}``, or None) and whether one
-        may be kept (``keepPicture``)."""
+        """The voice library: everybody in it, each print and sample with where it came from
+        (never its numbers), their picture (``{"url", "session", "date", "at"}``, or None),
+        whether one may be kept (``keepPicture``), and whether they are recognized in other
+        recordings, with the seconds of their speech that counts for it (``recognized``,
+        ``voiceSeconds``: People.standing; ``minSeconds`` are needed)."""
         found = []
+        standing = app.people.standing(app.embedder)
         for p in app.people.all():
             kept, url = p.pop("picture", None), person_picture(p)
             p["picture"] = {"url": url, **{k: kept.get(k) for k in ("session", "date", "at")}} if url and isinstance(kept, dict) else None
             p["keepPicture"] = not p.pop("noPicture", False)
             p.pop("pictureSources", None)
+            now = standing.get(p["id"], {"seconds": 0, "recognized": False})
+            p["recognized"], p["voiceSeconds"] = now["recognized"], now["seconds"]
             found.append(p)
-        return {"people": found, "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS}
+        return {"people": found, "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS,
+                "sampleSeconds": people.SAMPLE_MIN_SECONDS}
 
     @api.patch("/ui/api/people/{pid}")
     async def ui_person_rename(pid: str, request: Request):
@@ -1503,7 +1532,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.delete("/ui/api/people/{pid}/prints/{print_id}")
     def ui_print_delete(pid: str, print_id: str):
+        """Deletes one print of a person's, or one sample (their ids are of one kind); if that
+        leaves them no longer recognized, the names their voice gave go (App.recognition_changed)."""
+        before = app.recognized(pid)
         app.people.delete_print(pid, print_id)
+        app.recognition_changed(pid, before)
         return ui_people()
 
     def live_models() -> list[str]:
@@ -1575,6 +1608,15 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return ui_settings()
 
     stream_routes("/ui/api")
+
+    @api.post("/ui/api/streams/{stream_id}/capture")
+    async def ui_stream_capture(stream_id: str, request: Request):
+        """What the Record page measured of how much of the sound reached it, all of it so far
+        (streams.check_capture). It is kept with the stream's record, and the session page says
+        from it whether the recording is missing part of its sound. The web UI's alone: the
+        phone records its own microphone, without a browser in between."""
+        report = check_capture(await read_json(request))
+        return {"capture": await run_in_threadpool(app.streams.note_capture, stream_id, report)}
 
     @api.api_route("/ui/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def ui_unknown(rest: str):

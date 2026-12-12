@@ -992,28 +992,71 @@ not one of these.
 
 "Remember this voice", ticked when you name a voice, keeps its voiceprint under that name: a
 list of 192 numbers the model makes of the voice, by which it is known again in other
-recordings. It is only ever added by that tick, never by a machine's guess, and it takes 30 s of
-the voice speaking alone.
+recordings. It is only ever added by that tick, never by a machine's guess. With 30 s or more
+of the voice speaking alone it is a print, and the person is recognized from then on; with less,
+down to 5 s, it is kept as a sample, and samples add up.
 
 - **Where.** In `people.json` in the settings folder, readable by its owner only: a voiceprint
   identifies a person, and the library of sessions is often a synced or shared folder that goes
-  back to the phone. Each person has one print for each recording they were remembered from,
-  with the model that made it, the seconds of speech in it, the session and its date. What a
-  session keeps of matching is names and scores, never a print.
+  back to the phone. Each person has one print or sample for each recording they were remembered
+  from, with the model that made it, the seconds of speech in it, the session and its date. What
+  a session keeps of matching is names and scores, never a print.
+- **Samples.** A voice with less than 30 s to itself is kept as a sample: a print of the same
+  kind, made of what speech it has in ten-second pieces (one piece of its own length when it has
+  less), in the person's `samples` beside their `prints`. The least kept is 5 s, a figure chosen
+  by reasoning and not measured on open data: a sample names nobody by itself and counts only
+  towards the 30 s, by its length, so a short one can do little harm, while somebody who says
+  little in a meeting would otherwise never be kept. A sample whose seconds are not a sample's
+  (a damaged file: not a number, under 5 s, 30 s or more) counts for nothing and isn't shown.
+- **What counts towards the 30 s.** A person's stored voice, the one voices are compared with,
+  is all their prints and samples together, each weighted by its seconds. Whether they are
+  recognized, matched in other recordings at all, is counted otherwise: each session once, by
+  the most any one recording of it gave them, since a session's recordings may be one meeting
+  heard twice (two channels of it, where the same person is a voice of another number in each).
+  Two recordings of one session that really are apart count for less than they hold, which is
+  the safe side. A person with a print is recognized by it, whatever seconds it says (a print of
+  an older file without its seconds weighs as one second, as it always did, and still has its
+  person recognized); a person with samples alone, once what counts of them comes to 30 s. The
+  rule for when a voice of a recording is judged at all, and how, stays as below. The same
+  meeting imported as two sessions would still count twice, which nothing here can tell.
+- **Until then** they are a person of the library for everything that goes by name (offered
+  where names are, kept a picture of), and Settings says they are not recognized yet, with how
+  much counts of how much is needed. Where a voice is named, "Remember this voice" is offered
+  from 5 s up and says what it will do for the name typed (the server works out where each
+  person would stand): recognized from now on, or kept as a sample, with what that comes to.
+- **Crossing the line.** When a sample takes a person over it, the sessions their samples came
+  from are matched again, so that their other voices there can be recognized; no other session
+  is, until it is read again. When they fall below it again (a print or sample deleted, or
+  remembered again from less speech), the names their voice gave go from every session, as
+  when a person is deleted; the names given by hand stay. "Read again" on a session where
+  matching named somebody who isn't recognized any more matches it anew.
+- **One recording, several voices.** A voice is remembered from the recording of its session it
+  speaks most in. The same voice of that recording remembered again replaces what it gave, so
+  it counts once; another voice of the recording is averaged into the same print or sample, and
+  the two are a print once they come to 30 s. Each voice's part is kept in it (`parts`), so that
+  one remembered again leaves the other's speech there; a print two voices gave before parts
+  were kept can't be taken apart, and one of its voices remembered again replaces it whole.
+- **Deleting, and older versions.** A sample is deleted as a print is
+  (`DELETE /ui/api/people/{id}/prints/{print id}`, or Settings). A version of the app from before
+  samples reads `prints` only: it matches nobody by samples, and keeps them as they are when it
+  writes the file (its page is sent their numbers, which nothing here can change). A print it
+  makes of a recording a sample is from stands for that recording: the sample beside it no
+  longer counts, as it may hold the same speech. How well a person is recognized from samples
+  pooled this way, against a print of one recording, has not been measured on open data.
 - **The model** is the phone's: 3D-Speaker's ERes2Net (English, 26 MB, Apache 2.0), the same
   file at the same revision and SHA-256 as the app pins (`speakers/VoiceModel.kt`; a test keeps
   the two the same), run by sherpa-onnx as on the phone. A print is the average over ten-second
   pieces of up to two minutes of the voice's longest stretches alone.
 - **The rule.** A voice is judged only on 30 s or more of its own speech, never a single turn,
-  against the person its print is most like (all that person's prints together, weighted by
-  their seconds). It is given that person's name when its speech taken together is 0.70 or
+  against the person its print is most like (all that person's prints and samples together,
+  weighted by their seconds, of those recognized). It is given that person's name when its speech taken together is 0.70 or
   more alike (cosine similarity), leads the next person by 0.10, and is that person's piece
   by piece as well: more than half of its ten-second pieces are each 0.60 or more alike. From
   0.50 up to that the name is suggested; below, nothing. Prints of another model are not
   compared. A match made before the pieces were compared can only suggest, until the voices
   are matched again.
 - **People** are renamed (the voices given that person in your sessions follow) and deleted
-  with their prints (names you gave stay as plain names; names only matching gave go) in
+  with their prints and samples (names you gave stay as plain names; names only matching gave go) in
   Settings, where a switch turns the whole voice library off: nothing is remembered or matched
   then, and what is in it stays until deleted.
 - **A person's picture.** In a meeting with its screen video, a voice whose name agrees with the
@@ -1358,10 +1401,13 @@ takes it from `NODE_EXTRA_CA_CERTS`.
 - `list_action_items`: the action items of many meetings at once; by owner (or `nobody`), by dates,
   those marked as done or those still to do, with or without the ones the transcript doesn't
   bear out.
-- `list_people`, `list_jobs`: the voice library and the names in the meetings; what the server
-  is doing.
+- `list_people`, `list_jobs`: the voice library and the names in the meetings (each person
+  with their prints, their samples and whether they are recognized, `samples` and `recognized`);
+  what the server is doing.
 
-Doing, as the session page would: `name_speaker` (and `remember` the voice), `rename_meeting`,
+Doing, as the session page would: `name_speaker` (and `remember` the voice: the answer then
+also says what was kept, `keptAs` `voiceprint` or `sample`, and where the person stands,
+`recognized`, `voiceSeconds` of the `neededSeconds`; see [The voice library](#the-voice-library)), `rename_meeting`,
 `mark_action_item` (done, or not done after all), `summarize`, `transcribe`, `tell_voices_apart`. Nothing deletes, and the tools say so to the
 agent (`readOnlyHint`, `destructiveHint` false).
 
@@ -1590,6 +1636,21 @@ with the same result. A server that stops while a stream runs leaves a recording
 to its last whole frame; at its next start it picks the stream up under the same id, at the
 offset the disk bears out, and waits out what is left of the ten minutes for the sender.
 
+The web UI has one route of its own beside these, not in the phone API:
+**`POST /ui/api/streams/{id}/capture`** — body
+`{"how": "track", "recordingMs": 61200, "lostMs": 0, "filledMs": 0, "worstMinuteMs": 0, "gaps": 0, "places": []}`,
+what the Record page measured of how much of the sound reached it, all of it so far: how it read
+the sound (`track` or `graph`), how long it has been recording (pauses left out; the time the
+microphone was muted is in it, as its silence is in the recording), how much of that is missing,
+how much of that it put back as silence, the most that went missing within any one minute of the
+recording (what the page warns of while it records; a page from before it measured that leaves
+it out, and it is taken as 0), how many times it saw sound go missing, and where it put the
+silence (`[[ms into the recording, ms long], …]`, 200 at most) → `{"capture": …}`, the report
+kept. It is kept in the sidecar with the stream's record (`capture`); a report covering
+less time than the one kept came late and is let go. The session page's recordings carry
+`delivery`, what that and the server's own check (the time recorded against the sound that
+arrived) make of it.
+
 ### Differences from the original contract
 
 None in request/response shapes or status codes. Choices the contract left open:
@@ -1660,6 +1721,41 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   *A meeting on screen* ([Recording a meeting](#recording-a-meeting)); for a meeting it says what
   to choose in the browser's dialog for the sound to come along, asks about headphones, and while
   recording shows a small view of what is shared beside a level for *You* and one for *Meeting*.
+
+  *Every sample.* In Chrome and Edge the microphone by itself is read straight from its track
+  (`MediaStreamTrackProcessor`, in a worker: `pcm-reader.js`), with no audio graph in between;
+  elsewhere (Firefox, Safari), and wherever a meeting's sound is recorded (beside the
+  microphone, with which it has to stay in step, or alone, where a source that hands nothing
+  over has to be silence while the time goes on), it goes through an audio graph into a capture
+  node (`pcm-worklet.js`) that has no outputs. That matters: the page used to end its graph in
+  the loudspeakers at a gain of zero, and Chrome runs a graph whose output has been silent for
+  30 s from a timer instead of the sound card; on a computer whose timers wake late (a Windows
+  laptop) that timer misses beats, and each beat missed throws away a 10 ms buffer of the
+  microphone, heard as clicks and crackle, and the recording comes out short. A node without
+  outputs keeps the sound card running the graph. A graph that has just started can stand still
+  for a couple of seconds although it says it is running, so one is started as soon as a meeting
+  is chosen, and a recording's clock (and its picture's) starts only once the sound comes at its
+  pace. The page measures what arrives against the time that has passed (and, reading the track,
+  against each buffer's own moment of capture), all through the recording: where sound is being
+  lost now it says so there and then (and once that stops, quietly, that some was lost earlier),
+  as it does where no sound comes at all or the browser says the microphone is muted; it puts
+  back what the track says is missing as silence, so that the recording keeps the meeting's time,
+  and tells the server, which keeps it with the stream's record. The session page then says that
+  the recording is missing part of its sound, how much, and where it is silence in its place: it
+  says so where half a second or more was put back as silence, or went missing within any one
+  minute (what the page warns of, whatever the recording's length), or where the sound that
+  arrived is short of the time recorded by more than half a second and a hundredth of it, and
+  then gives the figure ("less than a second" where what is missing at the end is under half of
+  one). While it records, the page promises that the session will say so only where one of the
+  first two holds, since they can't be undone by the recording going on; a hundredth of the
+  recording so far can be less than a hundredth of the whole, so where that is all, the page says
+  that some sound went missing earlier and promises nothing. It says "where" only where it put
+  silence in (never through an audio graph). A microphone muted from the moment it was opened
+  is silence in the recording from the start until its sound comes. The test
+  (*Test the microphone*) says whether all of the microphone's sound has arrived over the time it
+  has been open (the time it was muted left out); a minute or more makes a fair test. A recording
+  made before the page measured this is judged by the time its stream ran against the sound it
+  holds, which can't tell sound lost from a pause, and says so.
 - **Library**: sessions grouped by date with duration, note count and transcription status
   (live progress while transcribing, and "Recording" while one is streaming in).
 - **Search** (top bar, or press `/`): every word must match, case- and accent-insensitive, in
@@ -1774,8 +1870,40 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 - `tools/record_check.py`: records through the Record page in headless Chrome with a fake
   microphone (a generated stereo WAV), against a server with the fake engines, then checks the
   session that came out: the recording's channels, rate and length, the note and the mark and
-  their moments, the live text and the job's transcript. `--shots DIR` saves screenshots along
-  the way. Needs Chrome or Chromium; nothing to install.
+  their moments, the live text and the job's transcript. Then, with a microphone that plays a
+  tone without a break (and a meeting whose sound is another), the microphone alone and a meeting
+  on screen are recorded for 50 s each in a Chrome whose page processes have timers that wake up
+  to 15.6 ms late, as Windows' do (`tools/timer_slack.py`; `--hold-up stop` stops the processes
+  25 ms of every 40 instead): each recording has to be as long as the time it ran (within
+  0.4 s), every channel's tone whole (each tone dips every two seconds by its own clock, and the
+  dips have to keep the recording's time, so that sound lost from both channels at once shows
+  between the first dip and the last; the tones are chosen so that no piece of 10 to 250 ms
+  holds a whole number of their cycles, and a lost piece leaves a splice, though a loss of a
+  whole number of 0.26 s, which holds one of each, leaves none before the first dip or after
+  the last), and a meeting's two channels in step. A meeting's channels
+  go through an audio graph, which now and then puts in a 10 ms buffer of silence of one source
+  by itself (or drops one): two such places in a channel are let pass, each only in one channel
+  with the other whole there, and only where the tone moves by one buffer or the place is a
+  buffer of silence; the channels may move 25 ms apart. The Record page used to lose a
+  fifth of the microphone's sound under those timers, which is what this checks for. Then the
+  page is stopped at once, for three seconds recording the microphone and for eight recording a
+  meeting, and has to say that sound was lost, keep the microphone's time with silence, and have
+  the session page say so; and a meeting is stopped for five seconds and recorded on until what
+  that lost is under 0.8 % of it, where the session page has to say so all the same. Last the
+  browser says the microphone's track is muted for a few seconds, in its test and in a
+  recording: the test mustn't call that sound missing, nor the session, and the recording's time
+  must count it. `--shots DIR` saves screenshots along the way. Needs Chrome or Chromium; nothing
+  to install. Holding the page up needs Linux.
+- `tools/find_splices.py`: finds where a recording's sound was spliced, where pieces are missing
+  and what came after was joined on: jumps of the low-passed waveform, and the grid they fall on
+  when whole buffers went missing (480 samples is 10 ms at 48 kHz). Any file PyAV decodes.
+- `tools/capture_ways.py`: reads one fake microphone three ways side by side in headless Chrome
+  (the old graph whose output is silent, the capture node without outputs, and the track read
+  straight), or the two graphs in Firefox (`--browser firefox`), and prints how much sound each
+  got against the time that passed; `--late-timers` gives Chrome's page processes Windows-like
+  timers. The figures in `docs/EVALUATION.md` on the Record page's capture come from it.
+- `tools/timer_slack.py`: runs a command with Linux timer slack (15.6 ms by default), for Chrome's
+  `--renderer-cmd-prefix`.
 - `tools/session_check.py`: goes through a session's page in headless Chrome as a person would,
   against a server with stand-in models and drawn meetings: the transcript and its speakers,
   playing, the panel's tabs against the server's figures, naming speakers and answering a room's
@@ -1823,7 +1951,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/engines/live.py` | live text: the interface, the phrase finder, and the engine that recognizes the open phrase again as it grows |
 | `audiocool_desktop/tls.py` | the self-signed certificate for `--https-self-signed` |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
-| `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css` and `pcm-worklet.js` (the capture, on the browser's audio thread) |
+| `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css`, `pcm-reader.js` (the capture straight from a track, in a worker) and `pcm-worklet.js` (the capture in an audio graph, on the browser's audio thread) |
 
 ## Limitations
 

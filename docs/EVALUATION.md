@@ -17,14 +17,16 @@ has no measurement on open data behind it, the page says so
 - [Slides from a screen video](#slides-from-a-screen-video)
 - [Words on slides](#words-on-slides)
 - [Microsoft Teams' layout on a meeting's screen](#microsoft-teams-layout-on-a-meetings-screen)
+- [Every sample from the Record page](#every-sample-from-the-record-page)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
 ## Who did the testing, and who checked it
 
 Nearly all of the code, the tests and the experiments in this repository were written and run
-by AI coding agents (Anthropic's Claude, in Claude Code) at the maintainer's direction: 67 of
-the 68 commits up to December 2026 name one as co-author. A person decided what to build and
+by AI coding agents (Anthropic's Claude, in Claude Code) at the maintainer's direction: 69 of
+the 70 commits up to `3755514` (10 December 2026) name one as co-author, and the commits after
+it no longer carry that line. A person decided what to build and
 what to measure, chose among the options the agents laid out, used the apps on a phone and in
 a browser, and said what was wrong. So that a reader knows what stands behind a figure, each
 result below carries one or more of these marks:
@@ -526,6 +528,238 @@ dropped as text that passed by, as on Google Meet, so somebody there only briefl
 **Marks.** Automated (the fourteen tests). The timings are agent-run, 9 December 2026, on frames the
 tests draw. Not agent-checked, not person-checked.
 
+## Every sample from the Record page
+
+**Question.** Whether the Record page's capture gets every sample a microphone delivers, on a
+computer whose timers wake late, and whether the tool that finds splices in a recording
+(`desktop/tools/find_splices.py`) finds them. The page used to read the microphone through an
+audio graph ending in the loudspeakers at a gain of zero. Chromium's source
+(`media/base/silent_sink_suspender.cc`, with the 30 s set in `content/renderer/media/renderer_webaudiodevice_impl.cc` and the rule in
+`third_party/blink/renderer/modules/webaudio/realtime_audio_destination_handler.cc`) swaps the
+sound card for a timer once such a graph's output has been silent for 30 s and the graph has no
+node that is pulled for its own sake; the timer (`media/base/fake_audio_worker.cc`) skips the
+beats it is late for rather than catching up, and the microphone's queue
+(`third_party/blink/renderer/modules/mediastream/webaudio_media_stream_audio_sink.cc`) then throws
+whole capture buffers away. The page now reads the microphone alone straight from its track
+where the browser can (`pcm-reader.js`), and ends a graph (a meeting's sound, and everything in
+browsers without `MediaStreamTrackProcessor`) in a capture node without outputs, which Chromium
+counts as pulled for its own sake (`audio_worklet_handler.cc`).
+
+**Data.** Tones the checks and tests make: two tones on the two channels of Chrome's fake
+microphone and a third for a shared meeting's sound, each without a break and dipping in loudness
+every two seconds by its own clock (the checks: 440, 660 and 330 Hz in the runs of 11 December,
+226.9, 334.6 and 165.4 Hz in those of 12 December, (4) below); Firefox's own fake microphone;
+440 Hz and 1000 Hz and made-up buffers (the tests), and the checks' new tones, 20 s of them, with
+faults cut in and put through the server's own AAC encoder (`test_tone_faults.py`). JFK's
+inaugural clip (`desktop/tests/data/jfk.m4a`, public domain), taken at 48 kHz.
+
+**Method.** All on one Linux machine (56 cores, shared with other work and busy), in headless
+Chrome 159 and Firefox 161, muted. As a stand-in for a computer whose timers wake late, Chrome's
+page processes were started through `desktop/tools/timer_slack.py`, which sets Linux timer slack
+to 15.6 ms (a timer wakes up to that much late, as Windows' do on their default tick); the fake
+microphone runs in another process and keeps time. (1) `desktop/tools/capture_ways.py
+--late-timers --seconds 75`: the old graph, the capture node without outputs, and the track read
+straight, side by side on copies of one fake microphone, with the page's own `pcm-worklet.js` and
+`pcm-reader.js`; the same for 40 s without `--late-timers`; and `--browser firefox --seconds 40`
+(the two graphs: Firefox has no `MediaStreamTrackProcessor`). (2) `desktop/tools/record_check.py
+--tone-only`, under the same late timers: the microphone alone and then a meeting on screen
+recorded through the page for 50 s each; each recording's length against the time it ran,
+`find_splices` on each channel, and the dips of a meeting's two channels against each other;
+then the page stopped (SIGSTOP) for 3 s while recording the microphone, and for 8 s while
+recording a meeting. Run on the code before the change (commit 3755514 with the new check and
+tools put in) and on the change, and once on the change without late timers (`--hold-up none`).
+(3) The automated tests: `desktop/tests/test_find_splices.py` (on tones, and on the JFK clip
+whole and with a quarter of its 10 ms buffers thrown away at random), `test_pcm_reader.py` (the
+track reader on made-up buffers, in Node: steady, jittered, lost, held up, moments that step,
+muted, flushed, paused, begun while muted), `test_tone_faults.py` (the check's own judgement, on
+made-up meetings and microphones with faults cut in) and `test_streams.py` (what the session page
+is told).
+(4) On 12 December, on the same machine, after a second AI session's review of the change had
+found three things wrong with it: a meeting that lost under a hundredth of its sound was told
+live that its session would say how much was missing, and the session said nothing; the test of
+the microphone called the time its track was muted missing sound; and the check let a loss
+common to both of a meeting's channels pass, and its tones hid a lost piece of a quarter of a
+second (440 and 660 Hz hold a whole number of cycles in every 50 ms, 330 Hz in every 100 ms). The
+page now tells the server the most it measured missing within any one minute of a recording, and
+the session says sound is missing wherever that reaches half a second; a mute pauses the test's
+measure too. The check now judges each channel's dips against the recording's own samples (two
+seconds apart within 1 ms, the small moves adding up to 100 ppm at most), lets a place where the
+graph put in or dropped a buffer pass only in one channel, with the other whole within 40 ms of
+it, and only where the dips move by one buffer (10 ms within 2) or the place is a buffer of
+silence, two at most a channel; it wants the length within 0.4 s of the time it ran (the capture
+holds 350 ms at most: a piece of a quarter of a second, and on a track ten buffers of 10 ms); and
+its tones are 100/26 Hz times 59, 87 and 43, so that no piece of 10 to 250 ms holds a whole number
+of their cycles, nor comes within a 26th of a cycle of one. To try the judgement, faults were cut
+into the decoded sound of two passing recordings of the check (one with the old tones, one with
+the new), and the old rules and the new were applied to each. `record_check.py` got three more
+recordings: a meeting stopped for 5 s at 60 s and recorded on until what the page said it lost
+was under 0.8 % of the recording, and at least 65 s past the stop; and the microphone's track
+said to be muted for 5 s (its `mute` and `unmute` events, dispatched by the check while the fake
+microphone plays on), in the test and in a recording. The whole check (all five sections, late
+timers) was run on the change, and section 5 on the code before it (3755514 with the new check
+put in) and on a copy of the change without its wait for the sound's pace, with a script in the
+page that throws away what a capture node sends for its first two seconds (a stand-in for the
+stall of a fresh graph seen in (1)).
+(5) On 12 December, after an independent check of the fixes (a fourth AI session) found that the
+page still promised what the session wouldn't say where sound went missing in two pieces about
+a minute apart: the page judged a hundredth of the recording on the recording so far, and the
+server on the whole of it. The page now promises that the session will say how much only where
+half a second was put back as silence or went missing within one minute, which only grow; on a
+hundredth of the recording so far alone it says that some sound went missing earlier, and
+promises nothing. The session page says less than half a second missing as "less than a second"
+(the worst minute can carry a recording over the rule while the total stays under half a
+second, and whole seconds said "0 s"). And the track reader, given a track muted since it was
+opened, which has given nothing yet, puts the time up to its first buffer in as silence (in the
+page such a track gives no buffer at all, so the page goes over to the graph after 8 s, where a
+muted microphone is silence as it comes). The check's own script, which takes frames out of a capture node's messages in the page at set
+moments (a loss through a graph), was run on the change for two meetings: 450 ms taken at 8 s and
+again at 72 s of 130 s, and 560 ms at 10 s of 75 s; then the whole `record_check.py` twice.
+
+**Result.** (1) Chrome under late timers, 75 s: both graphs began about 2 s behind (the first
+audio graph of a fresh page process here stands still for about two seconds although it says it
+is running; the page now starts one as soon as a meeting is chosen, and a recording's clock once
+the sound comes at its pace). Then the old graph kept pace until the 30th second and got 23.8 s
+of sound in the 45 s after it (51.8 s in all for 74.9 s); the node without outputs kept pace to
+the end (73.0 s for 74.9 s, the same 1.9 s behind); the track got 74.8 s for 74.9 s (the rest on
+its way), and saw one 10 ms buffer missing by its moment, which it put back as silence. Without
+late timers, 40 s: all three kept pace past the 30th second (37.8, 38.0 and 39.8 s for 39.9 s).
+Firefox, 40 s: both graphs kept pace (37.8 s for 38.0 s and 35.8 s for 35.8 s, the rest on its
+way in pieces of a quarter of a second).
+(2) On the code before the change, the check fails: the microphone alone came out 40.3 s long for
+50.1 s of recording, with 648 splices on its first channel and 348 on its second, from 30.3 s on,
+gathered on a grid of 441 samples (10 ms at the 44.1 kHz this Chrome runs at); a meeting on
+screen 40.5 s for 50.1 s, on the same grid on both channels; neither the page nor the session
+page said anything was missing. On the change, in four runs: the microphone alone 50.2 s for
+50.1 s each time, without a splice on either channel, the page's own measure at 0 to 11 ms lost;
+a meeting on screen 50.2 s for 50.1 s each time. A meeting's two channels go through one graph,
+and in three of the four runs it put a 10 ms buffer of silence into the microphone's channel by
+itself, once or twice in the 50 s (a source whose sound came late to it), which moved that
+channel 10 to 20 ms against the meeting's; in the fourth both channels were whole and in step to
+0.3 ms. The page can't see that (the graph hands it whole, even blocks), and the check lets two
+such places in a channel pass (since 12 December only as (4) says). A graph asking for the
+browser's larger buffers (`latencyHint` `'playback'`) was tried twice, had such places too, and
+isn't used. Without late timers, once:
+both recordings whole, a meeting's channels in step to 0.2 ms. Stopped for 3 s at once, the page
+recording the microphone lost 1.9 s (the browser held the rest), said so while recording, put
+1.9 s of silence in its place where it was lost, and the session page said so; stopped for 8 s,
+the page recording a meeting lost about 4.75 s each time (the browser held about three seconds
+for the stopped graph), said so without telling somebody in Chrome to use Chrome, the recording
+was short by as much, and the session page said so.
+(3) On the JFK clip: 20 places found in the 11 s of the whole clip, on no grid; with a quarter of
+its buffers thrown away (205 joins), 51 found, 33 of them joins (most joins fall in quiet or join
+in step, and leave no mark), gathered 0.69 on the 480-sample grid and called that grid. The
+other tests pass: a whole tone has no splices; of buffers thrown away at random, at least 85 % of
+the joins are found within 12 samples, nothing else is reported, and they gather above 0.95 on
+480 samples (and on 128 for render quanta); pieces missing at random lengths gather on no grid; a
+tone through the server's own AAC encoder stays whole. The track reader puts silence only where
+whole buffers are missing, not where their moments step or jitter or a flush comes, keeps a muted
+track's time with silence (also where the recording began while it was muted), and after a pause
+hands on only what came after it; the session page says a recording is missing sound wherever half
+a second or more of it was put back as silence, or the page measured half a second or more missing
+within one minute of it, however long the recording; and the check's judgement fails each of 16
+made-up faults in a meeting (among them a quarter of a second, two quarters and 0.6 s lost from
+both channels, one buffer or one render quantum lost from or put into both, the first 0.8 s or
+the last 0.6 s lost, and the old fault at a fifth, 2 % and 0.5 % of the buffers) and the
+microphone alone with a buffer put in or lost, and passes a whole meeting and microphone, a
+buffer of silence the graph puts into one channel (once, twice, or inside a dip) and a buffer it
+drops from one.
+(4) The faults cut into two passing recordings (a meeting and the microphone alone each, one run
+with the old tones and one with the new): under the old rules a quarter of a second, two quarters
+and 0.6 s lost from both of a meeting's channels passed, and so did 20 ms lost from one channel,
+one buffer or one render quantum lost from or put into both, the first 0.8 s and the last 0.6 s
+lost, and a quarter of a second lost from both channels of the microphone alone (old tones); under
+the new rules every one of them fails, and so do the old fault at a fifth, 2 % and 0.5 % of the
+buffers, as they did before. Both recordings as they came pass, and so do a buffer of silence put
+into one channel and one dropped from one. (Put into one channel at two more places, beside the
+one the graph had already put there, the meeting fails, as three are more than the two let pass.)
+The faults the review had found reproduced through the page on the code before the fixes: a
+meeting stopped 5 s at 60 s lost 1.70 s of 213.5 s (0.80 %), the page warned that the session
+would say how much was missing and later that it would say where, and the session said nothing;
+after a mute of 5 s the test said "4.9 s of the 00:10 checked is missing (45 %)"; and a recording
+muted for 5 s was reported 15.1 s long for 20.1 s. On the fixes: the long meeting lost 1.72 s of
+213.4 s (0.80 %; 1.75 s within its worst minute), the page said the session would say how much and
+not where, and the session page said so, in one notice; the test said all of the sound had
+arrived, the time it was muted left out; the muted recording was reported 20.10 s long for 20.11 s,
+16 ms lost, nothing missing. Under the new rules, in each of three meetings recorded through the
+change the graph put a 10 ms buffer of silence into a channel by itself (in one of them into each
+channel once), each let pass with the other channel whole there; the meetings came out 50.2 to
+50.4 s for 50.1 to 50.3 s, in step to about 10 ms; the microphone alone 50.2 s for 50.1 s, 25 dips a channel, each
+within a tenth of a millisecond of two seconds after the one before (a quarter of one on a
+meeting's first channel, which holds both of the microphone's tones), no place, 1 to 18 ms lost by
+the page's measure. On the code before the change, section 5 fails as before (the microphone alone
+40.3 s for 50.1 s, its dips out of time from the 30th second on, 672 and 664 splices; the
+meeting 40.3 s for 50.1 s; page and session silent). Without the wait for the sound's pace, the
+stand-in's stall threw away 1.75 s of a meeting's start: 28.37 s for 30.05 s, which fails on the
+length (the tones after the start are whole), and the page measured 1.75 s lost and said so. On
+the three fixes together, in two runs of the whole check: the microphone alone 50.2 and 50.1 s for
+50.1 s, without a place, 7 and 12 ms lost by the page's measure; a meeting on screen 50.2 s for
+50.1 s, with the graph's buffer of silence in its first channel once each time, let pass, and in
+step to 10.2 ms; the microphone stopped for 3 s, 1.9 s put back as silence; a meeting stopped for
+8 s, 4.77 and 4.75 s missing; the long meeting 211.8 s for 213.5 s each time, 1.70 s lost (0.80 %),
+1.74 s within its worst minute, the page and the session page saying so as above; the test after a
+mute, all of the sound arrived; the muted recording reported 20.10 s long for 20.13 s, 6 and 11 ms
+lost, nothing missing.
+(5) The two pieces of 450 ms: the page measured 0.86 s lost, 0.45 s at most within a minute; from
+the 76th second to the 87th it said "About 0.9 s of the sound went missing earlier; none is being
+lost now." and no more, and the session said nothing, as 0.86 s is under a hundredth of 130 s.
+The 560 ms: 0.54 s lost, 0.55 s within its worst minute; the page warned that the session would
+say how much was missing, and later that some had gone missing earlier, which it would say; the
+session said so, in one notice ("About 1 s of the 1 min recorded"). The tests run the pages' own
+functions in Node: whatever the page promises on a report it can make, the server says on the
+same report at the end of a recording up to a hundred times as long (`test_loss_promise.py`),
+and the session's sentence for 460 ms missing begins "Less than a second"; the track reader puts
+3.005 s of silence before the first buffer of a track muted from its opening, where the recording
+began 3 s before the track came and its buffer arrived 15 ms after (5 ms of the time the buffer
+took to arrive counts as silence: nothing says when it was captured), and nothing where the
+track wasn't muted. The whole check passed twice on the change: the microphone alone 50.2 s for
+50.1 s; a meeting on screen 50.2 s for 50.1 s, in step to 0.2 ms; the microphone stopped for 3 s,
+1.9 s put back as silence; a meeting stopped for 8 s, 4.76 and 4.77 s missing; the long meeting
+211.8 and 211.7 s for 213.5 and 213.4 s, 1.72 and 1.71 s lost (0.80 %), 1.75 and 1.74 s within its
+worst minute, the page and the session page saying so as above; the muted recording reported
+20.09 s long for 20.11 and 20.13 s, 7 and 0 ms lost, nothing missing.
+
+**Caveats.** Timer slack is a stand-in for a Windows laptop's timers, not one: it shows the
+mechanism and that the new capture doesn't depend on it, not how much the old one lost on any
+particular computer. The fault as heard was on a private recording, and **how much a Windows
+laptop loses through the old graph, and whether the new capture is whole on one, has not been
+measured on open data**. Safari was not tried (WebKit's source counts a node without outputs as
+pulled for its own sake). What a muted microphone's track hands over in Chrome was not tried: the
+check dispatches the track's `mute` and `unmute` while the fake microphone plays on, which tries
+what the page does on them, not what the browser sends meanwhile; the reader's handling of a muted
+track's buffers is tested on made-up buffers only. Sound lost before the first dip or after
+the last (up to about two seconds from either end) can't always be seen in the sound: the dips
+can't see those stretches, the length is let be 0.4 s out, and a loss of a whole number of
+0.26 s leaves no join on any tone there (each of the three tones has a whole number of cycles in
+0.26 s); 260 ms taken from both channels there passed the check in 11 of 12 tries by the
+independent check of (5). Only the page's own measure tells of such a loss. How long a
+graph's sources hold the sound for a stopped page differs between machines (about three seconds
+here, one to two seconds on the machine where the review of (4) ran), so the long meeting runs
+until its loss is under 0.8 %, not for a set time. The splice finder finds joins in
+sound, not in silence, and speech has sharp edges of its own (the 20 places in the whole JFK
+clip, an old broadcast recording): what tells missing buffers is the grid, not the count.
+
+**Marks.** (1) and (2) agent-run, 11 December 2026. The old fault under late timers was
+agent-checked: a second AI session, reviewing the change, reproduced it through the page on the
+code before the change, on the same machine, with its own script (the microphone alone 40.4 s for
+50.1 s, on the same grid). (2) is also a browser check (`record_check.py`, section 5), and (3)
+automated (thirteen tests, and the delivery tests in `test_streams.py`). (4) agent-run,
+12 December 2026, by the agents that made the fixes, with their own scripts for the faults cut in.
+The passing runs of the whole check were repeated on the three fixes together by a third AI
+session, the one that merged them, with the results above, which makes those agent-checked; the
+judgement's cases are automated (`test_tone_faults.py`, 26 of them, and the
+new cases in `test_pcm_reader.py` and `test_streams.py`). (5) agent-run, 12 December 2026, by
+the agent that made its fixes, with the independent check's script for the losses taken out in
+the page (a fourth AI session's, which found the fault through the page on the code before them);
+the pages' rules and the reader's case are automated (`test_loss_promise.py`, two tests, and a new
+case in `test_pcm_reader.py`). (5) was agent-checked by a fifth AI session, which repeated it on
+the same code with cases of its own on either side of the minute rule (480 and 540 ms taken at
+10 s of 75 s, 450 ms at 8 s and at 72 s of 82 s, three pieces of 400 ms spread over 200 s, and
+490 ms taken from the microphone alone on the track path) and ran the whole `record_check.py`
+twice: wherever the page promised that the session would say how much was missing, the session
+said so, and it never said less than the page. It found the page's live figure on a track about
+0.1 s over what went missing (the reader holds a tenth of a second back before it hands any on),
+which errs on the safe side. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -564,6 +798,11 @@ Stated plainly, so that nothing above is taken for more than it is.
   their times and boxes are. The thresholds of `desktop/audiocool_desktop/slides.py` have only
   been scored on drawn meetings ([Slides from a screen video](#slides-from-a-screen-video)).
 - **Live text with the default model on a GPU.**
+- **The Record page's capture on a real computer**: how much a Windows laptop's Chrome or Edge
+  loses through the old graph, whether the new capture is whole there, what a muted
+  microphone's track hands over in Chrome, and Safari at all. The runs above are on Linux, with
+  timer slack standing in for Windows' timers
+  ([Every sample from the Record page](#every-sample-from-the-record-page)).
 - **The two channels of a meeting recorded in a browser, put in step**: how often the lag
   between them is found, and how much of the echo the one track the models hear leaves, or of
   the person recording it takes away. The thresholds are reasoned and tested on generated sound

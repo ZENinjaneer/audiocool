@@ -136,7 +136,7 @@ def test_a_person_of_the_voice_library(two):
     assert d["speakers"][two.rid] == [1000, 1000, 1000, None, 1002, 1001] and d["voiceNames"]["1002"] == ADA
     who = d["who"]["voices"]["1002"]
     assert (who["source"], who["person"], who["remembered"]) == ("you", person["id"], True)
-    assert {"id": person["id"], "name": ADA} in d["who"]["library"]
+    assert {"id": person["id"], "name": ADA, "seconds": 40.0, "recognized": True} in d["who"]["library"]
     # So renaming the person renames the voice, as with a voice named after them.
     assert two.ui("PATCH", f"/people/{person['id']}", json={"name": "Ada King"}).status_code == 200
     assert two.ui("GET", f"/sessions/{two.sid}").json()["voiceNames"]["1002"] == "Ada King"

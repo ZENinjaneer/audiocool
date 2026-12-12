@@ -329,6 +329,23 @@ def test_remembering_a_voice_with_its_own_tile_keeps_its_picture(env, video):
     assert shown == {"url": grace["picture"]["url"], "from": "library"}
 
 
+def test_a_person_kept_by_a_sample_alone_has_their_picture_kept_as_anybody_does(env, tmp_path):
+    # Grace speaks for twenty seconds: too little to be recognized by, enough for a sample.
+    sound = np.concatenate([tone(32, 300, 16_000), np.zeros(32_000, np.float32), tone(20, 600, 16_000), np.zeros(64_000, np.float32)])
+    short = write_meeting(tmp_path / "Short sync.mp4", frames_of([(32, ADA), (2, None), (20, GRACE), (4, None)], step_ms=250), 4, sound)
+    sid, d = import_video(env, short)
+    env.ui("PUT", f"/sessions/{sid}/voices/1001", json={"name": GRACE, "remember": True})
+    env.wait_jobs()
+    (grace,) = env.ui("GET", "/people").json()["people"]
+    assert grace["prints"] == [] and len(grace["samples"]) == 1 and grace["recognized"] is False
+    assert grace["picture"]["session"] == sid and grace["picture"]["url"].startswith(f"/ui/api/people/{grace['id']}/picture")
+    # Offered where names are offered, and shown in a meeting without video where she is named.
+    d = env.ui("GET", f"/sessions/{sid}").json()
+    assert GRACE in d["who"]["people"] and [p["name"] for p in d["who"]["library"]] == [GRACE]
+    env.put_session({**phone_session(sid="b1b2c3d4e5f6", title="Call"), "voices": [{"id": 0, "name": GRACE}]})
+    assert env.ui("GET", "/sessions/b1b2c3d4e5f6").json()["who"]["voices"]["0"]["picture"] == {"url": grace["picture"]["url"], "from": "library"}
+
+
 def test_another_meeting_without_video_shows_the_librarys_picture_of_that_person_only(env, video):
     ada, = remembered(env, ADA, )
     remembered(env, ALAN)  # in the library, with no picture

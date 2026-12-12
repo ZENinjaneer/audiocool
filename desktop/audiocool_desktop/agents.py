@@ -30,7 +30,7 @@ from typing import Any, Callable
 from . import __version__, recap
 from . import sessionfmt as fmt
 from .library import NotFound
-from .people import NotKnown
+from .people import MIN_SECONDS, NotKnown
 
 #: The protocol's versions this speaks, newest first; a client asking for another gets the newest.
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -241,8 +241,10 @@ class Agents:
                  {"limit": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}}, self.list_jobs),
             Tool("name_speaker", "Name a speaker",
                  "Give a meeting's speaker a name, as naming them on the meeting's page does: every line of theirs, and the "
-                 "action items they own, follow. With remember true their voice goes into the voice library, to be "
-                 "recognized in other meetings (that takes 30 s of them speaking alone).",
+                 "action items they own, follow. With remember true their voice goes into the voice library: with 30 s of "
+                 "them speaking alone it is a voiceprint, and they are recognized in other meetings from then on; with 5 s "
+                 "or more it is kept as a sample, and they are recognized once their samples add up to 30 s. The answer "
+                 "says which (keptAs) and whether they are recognized now.",
                  {**meeting, "speaker": {"type": ["string", "integer"], "description": "The speaker as get_meeting gives them: the voice number, "
                                                                                        "or the name they go by now (\"Speaker 2\")."},
                   "name": {"type": "string"}, "remember": {"type": "boolean", "default": False}},
@@ -500,7 +502,11 @@ class Agents:
         return {"actionItems": items, "more": more}
 
     def list_people(self, args: dict, base_url: str) -> dict:
-        library = [{"name": p["name"], "prints": len(p.get("prints", [])), "speech": length(sum(x.get("seconds", 0) for x in p.get("prints", [])) * 1000)}
+        # (Beside what there was, a person's samples, and whether they are recognized: one kept by
+        # samples alone isn't until they come to enough.)
+        standing = self.app.people.standing(self.app.embedder)
+        library = [{"name": p["name"], "prints": len(p.get("prints", [])), "speech": length(sum(x.get("seconds", 0) for x in p.get("prints", [])) * 1000),
+                    "samples": len(p.get("samples", [])), "recognized": standing.get(p["id"], {}).get("recognized", False)}
                    for p in self.app.people.all()]
         seen: dict[str, list] = {}
         for entry in self.lib.entries():
@@ -545,7 +551,16 @@ class Agents:
         if voice is None:
             raise BadCall(f"no speaker {said!r} in this meeting; its speakers: " + ", ".join(f"{v} ({n})" for v, n in sorted(names.items())))
         given = self.hooks.name_voice(entry.id, voice, name, remember)
-        return {"meeting": entry.id, "voice": voice, "name": given, "remembered": remember}
+        answer = {"meeting": entry.id, "voice": voice, "name": given, "remembered": remember}
+        if remember:
+            # What remembering it did: a voiceprint or a sample, and whether the person is
+            # recognized now, with how much of their speech the library has of how much is needed.
+            person = self.app.people.named(given)
+            if person is not None:
+                now = self.app.people.standing(self.app.embedder)[person["id"]]
+                answer.update(keptAs={"print": "voiceprint", "sample": "sample"}.get(self.app.people.kept_from(person["id"], entry.id, voice, self.app.embedder)),
+                              recognized=now["recognized"], voiceSeconds=now["seconds"], neededSeconds=MIN_SECONDS)
+        return answer
 
     def rename_meeting(self, args: dict, base_url: str) -> dict:
         entry = self.entry(args)

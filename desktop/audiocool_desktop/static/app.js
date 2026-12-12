@@ -92,6 +92,8 @@
   const fmtClock = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const fmtDateTime = (ms) => `${fmtDate(ms)} · ${fmtClock(ms)}`;
   const plural = (n, word) => `${n} ${n === 1 ? word : /(s|x|ch|sh)$/.test(word) ? `${word}es` : `${word}s`}`;
+  /** Seconds of speech as a whole number, rounded down: a voice just short of what is needed is never said to have it. */
+  const wholeSeconds = (s) => Math.floor((s || 0) + 1e-6);
   function ago(ms) {
     const s = Math.round((Date.now() - ms) / 1000);
     if (s < 45) return 'just now';
@@ -644,7 +646,10 @@
   const pct = (x) => `${Math.round((x || 0) * 100)}%`;
   const num = (n) => Number(n || 0).toLocaleString('en-US');
   const nWords = (n) => `${num(n)} ${n === 1 ? 'word' : 'words'}`;
-  const oneName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase();
+  /** A name as the server compares names (naming.same_name: spacing aside, case folded). Upper
+   * case then lower stands in for Python's casefold, which JavaScript lacks: "ß" and "SS" meet
+   * as "ss", "ς" and "Σ" as "σ", as they do there. */
+  const oneName = (name) => String(name).replace(/\s+/g, ' ').trim().toUpperCase().toLowerCase();
 
   routes.session = async (el, r) => {
     const sid = r.args[0];
@@ -1812,11 +1817,44 @@
       return [...rooms, ...names];
     }
 
+    /** What "Remember this voice" would do for voice ``v`` named ``name``: whether it can be
+     * done at all (``can``), what the hint beside it says, and what is said once it is done. The
+     * voice's own speech (``keep``, as the server counts it) is kept as a print from
+     * ``rememberSeconds`` up, which has it recognized from now on, and as a sample from
+     * ``sampleSeconds``: a sample is added to what the voice library has of the person of that
+     * name already, and the server has worked out where each person of the library would stand
+     * then (``keep.after``: the seconds that would count, each meeting once, and whether they
+     * would be recognized), so that the page says what the server will do. */
+    function rememberPlan(v, name) {
+      const w = whoOf(v), need = data.who.rememberSeconds, least = data.who.sampleSeconds || need;
+      const has = w.keep ? w.keep.seconds : 0;
+      const kept = 'Its voiceprint is kept with the settings on this computer, never with the recordings.';
+      if (!w.keep) return { can: false, hint: 'This voice has no speech to itself here with its audio, so it can’t be remembered.' };
+      if (has < least) return { can: false, hint: `Keeping a voice takes ${least} s of it speaking alone; this one has ${wholeSeconds(has)} s.` };
+      const person = name ? (data.who.library || []).find((p) => oneName(p.name) === oneName(name)) : null;
+      const called = person ? person.name : name;
+      if (has >= need) {
+        return { can: true, hint: `${called ? `${called} will be` : 'It will be'} recognized in other recordings from now on. ${kept}`, done: `${called}'s voice will be recognized from now on` };
+      }
+      const after = person && w.keep.after ? w.keep.after[person.id] : null;
+      const total = after ? after.seconds : has;
+      if (person && person.recognized && after && after.recognized) {
+        return { can: true, hint: `Kept as a sample of ${wholeSeconds(has)} s, added to what the voice library has of ${called}, who is recognized already. ${kept}`, done: `A sample of ${called}'s voice is kept` };
+      }
+      if (after ? after.recognized : total >= need) {
+        return { can: true, hint: `Kept as a sample of ${wholeSeconds(has)} s: with what the voice library has of ${called} already, that is ${wholeSeconds(total)} s of the ${need} s needed, so ${called} will be recognized in other recordings from now on. ${kept}`,
+          done: `${called}'s voice will be recognized from now on` };
+      }
+      return { can: true, hint: `Kept as a sample: ${wholeSeconds(total)} s of the ${need} s ${called ? `needed before ${called} is` : 'needed to be'} recognized in other recordings. Samples from other meetings add up. ${kept}`,
+        done: `A sample of ${called}'s voice is kept: ${wholeSeconds(total)} s of ${need} s` };
+    }
+
     /** The field a voice's name is typed in, with what goes with it. Under a name in the
      * transcript it also offers the names suggested for the voice. */
     function nameForm(v, inTranscript) {
       const w = whoOf(v);
-      const can = data.who.voiceLibrary && w.aloneMs >= data.who.rememberSeconds * 1000;
+      const plan = rememberPlan(v, w.name || '');
+      const can = data.who.voiceLibrary && plan.can;
       const hear = sampleButton(v);
       return html`<form class="voice-form" data-voice="${v}">
         <input class="input" name="name" list="known-people" value="${w.name || ''}" placeholder="Who is this?" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Name of ${plainName(v)}">
@@ -1824,7 +1862,7 @@
         ${inTranscript ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
           <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
         ${data.who.voiceLibrary ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
-          <span class="hint">${w.remembered ? 'This person is in the voice library. ' : ''}${can ? 'Its voiceprint is kept with the settings on this computer, never with the recordings.' : `That takes ${data.who.rememberSeconds} s of the voice speaking alone; this one has ${Math.round(w.aloneMs / 1000)} s.`}</span>` : ''}
+          <span class="hint remember-hint">${w.remembered ? 'This person is in the voice library. ' : ''}${plan.hint}</span>` : ''}
         <div class="row wrap">
           <button class="btn sm primary" type="submit">Save</button>
           ${w.source === 'you' ? html`<button class="btn sm" type="button" data-clear="${v}">Clear</button>` : ''}
@@ -1988,6 +2026,17 @@
           <p><strong>${m.name || "A participant whose name couldn't be read"}</strong> appears to have spoken for about ${fmtDuration(m.silentMs)} (the tile was marked as speaking), but the recording has no sound from them.
             If this is your own tile, your microphone was probably not captured by the recorder.</p>
           ${momentsHtml({ recording: info.id, moments: m.moments })}</div>`));
+        const lost = info.delivery;
+        if (lost && lost.missing) {
+          const places = Array.isArray(lost.places) ? lost.places.filter((p) => Array.isArray(p) && p.length === 2) : [];
+          parts.push(html`<div class="detail" id="d-delivery"><h3>Missing sound</h3>
+            <p>${lostWords(lost)}</p>
+            <p>${lost.measuredBy === 'server' ? 'This recording was made before the Record page measured what reached it, so how much is missing comes from the clock alone.'
+              : 'The browser didn\'t hand all of the sound to the page while it was recorded. Where pieces are missing the sound jumps, or falls silent for a moment, and is heard as clicks or crackle.'}
+              The missing sound can't be got back; what was recorded is transcribed as it is.</p>
+            ${places.length ? html`<p>Where it is silence in its place:</p><ul class="plain">${places.slice(0, 50).map(([at, ms]) => html`<li><button class="quality-jump" type="button" data-review-ms="${at}">${fmtTime(at)}</button> ${ms < 1000 ? `${ms} ms` : fmtDuration(ms)}</li>`)}</ul>
+              ${places.length > 50 ? html`<p class="muted">And ${places.length - 50} more.</p>` : ''}` : ''}</div>`);
+        }
         const quality = info.quality, warnings = quality && Array.isArray(quality.warnings) ? quality.warnings.filter((w) => w && typeof w.message === 'string') : [];
         if (warnings.length) {
           const marked = flagged();
@@ -2101,9 +2150,17 @@
       const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
       if (!name) { f.elements.name.focus(); return; }
       const remember = !!(f.elements.remember && f.elements.remember.checked);
+      const plan = rememberPlan(f.dataset.voice, name);
       $$('button', f).forEach((b) => { b.disabled = true; });
-      if (await changeWho('PUT', `/voices/${f.dataset.voice}`, { name, remember })) toast(remember ? `${name}'s voice will be remembered` : 'Named');
+      if (await changeWho('PUT', `/voices/${f.dataset.voice}`, { name, remember })) toast(remember ? plan.done || `${name}'s voice will be remembered` : 'Named');
       else $$('button', f).forEach((b) => { b.disabled = false; });
+    };
+    /** As a name is typed, the hint beside "Remember this voice" says what it would do for that name. */
+    const onNameTyped = (e) => {
+      const f = e.target.closest('.voice-form');
+      if (!f || e.target.name !== 'name') return;
+      const hint = $('.remember-hint', f);
+      if (hint) hint.textContent = rememberPlan(f.dataset.voice, e.target.value.replace(/\s+/g, ' ').trim()).hint;
     };
     /** Queues work on who is who (reading the screen, telling voices apart) and says so. */
     async function queue(b, path, said) {
@@ -2220,11 +2277,24 @@
     };
     // (On the view and the document, which outlive this page: taken off again when the page is left.)
     el.addEventListener('submit', onNamed);
+    el.addEventListener('input', onNameTyped);
     el.addEventListener('click', onClick);
     document.addEventListener('click', onOutside);
     document.addEventListener('keydown', onEscape);
 
     // -- notices -----------------------------------------------------------------------
+    /** How much of a recording's sound is missing, in a sentence (info.delivery, streams.delivery on the server).
+     * Less than half a second, which whole seconds would round to "0 s", is said as less than a
+     * second: the most the page measured missing within a minute (worstMinuteMs) can carry a
+     * recording over the rule while what it measured missing at the end is under half a second. */
+    function lostWords(lost) {
+      if (lost.measuredBy === 'server') {
+        return `Its stream ran for ${fmtDuration(lost.ranMs)} and it holds ${fmtDuration(lost.heldMs)} of sound: the rest is missing, unless the recording was paused.`;
+      }
+      const much = lost.missingMs < 500 ? 'Less than a second' : `About ${fmtDuration(lost.missingMs)}`;
+      return `${much} of the ${fmtDuration(lost.recordingMs)} recorded didn't reach the page that recorded it${lost.filledMs ? '; where the browser said so, it is silence here, so that the rest keeps its time' : ''}.`;
+    }
+
     /** What to know about the transcript shown, a line each: the most pressing first, each with
      * the way to its detail, and without those somebody has put away. */
     function renderNotices() {
@@ -2236,6 +2306,13 @@
         const scr = data.who.screens[info.id];
         ((scr && scr.missed) || []).forEach((m, k) => found.push({ kind: 'warn', key: `missed:${sid}:${info.id}:${m.name || k}`, head: `${m.name || 'A participant'} is not in this recording.`,
           more: `Marked as speaking for ${fmtDuration(m.silentMs)}, without sound.`, link: 'Details', detail: `d-missed-${k}` }));
+        const lost = info.delivery;
+        if (lost && lost.missing) {
+          // (One notice for the recording, put away once: not again each time the figure moves.)
+          found.push({ kind: 'warn', key: `lost:${sid}:${info.id}`,
+            head: lost.measuredBy === 'server' ? 'Part of this recording\'s sound may be missing.' : 'Part of this recording\'s sound is missing.',
+            more: lostWords(lost), link: 'Details', detail: 'd-delivery' });
+        }
         const quality = info.quality;
         if (quality && Array.isArray(quality.warnings) && quality.warnings.some((w) => w && typeof w.message === 'string')) {
           const marked = flagged(), gaps = marked.filter((g) => g.what === 'Untranscribed audio').length, estimates = marked.length - gaps;
@@ -2895,6 +2972,7 @@
         window.removeEventListener('scroll', onScroll);
         el.removeEventListener('scroll', onScroll, { capture: true });
         el.removeEventListener('submit', onNamed);
+        el.removeEventListener('input', onNameTyped);
         el.removeEventListener('click', onClick);
         el.removeEventListener('submit', onLineName);
         el.removeEventListener('keydown', onLineMenuKey, true);
@@ -3255,9 +3333,14 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       // allowed again. A person without one has the picture's place, empty, so that the names line up.
       const personFace = (p) => (p.picture ? html`<img class="person-face" src="${p.picture.url}" alt="" loading="lazy" decoding="async" width="36" height="36">`
         : html`<span class="person-face none" aria-hidden="true"></span>`);
+      // What is kept of a person's voice: their prints (each of 30 s or more of one recording) and
+      // the samples of less, which add up; a print or sample that is wrong can be deleted by itself.
+      const samplesOf = (p) => p.samples || [];
+      const kept = (p) => [p.prints.length ? plural(p.prints.length, 'print') : '', samplesOf(p).length ? plural(samplesOf(p).length, 'sample') : '']
+        .filter(Boolean).join(' and ') + `, ${fmtDuration(wholeSeconds(p.seconds) * 1000)} of speech`;
       const pictureLine = (p) => {
         if (p.picture) {
-          const from = p.prints.find((x) => x.session === p.picture.session);
+          const from = [...p.prints, ...samplesOf(p)].find((x) => x.session === p.picture.session);
           return html`<div>Picture from ${from ? where(from) : where({ date: p.picture.date })}, shown wherever they are named.</div>
             <div><button class="link small" type="button" data-forget-picture="${p.id}" data-name="${p.name}">Forget the picture</button> · none is kept again until you allow it</div>`;
         }
@@ -3273,12 +3356,14 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         <label class="toggle"><input type="checkbox" id="keep-screen" ${now.keepScreen ? 'checked' : ''}>Keep a reduced copy of an imported video's picture, to read who is speaking from a meeting's screen</label>
         <span class="muted small">Two frames a second at the size recorded, far smaller than a video. It shows the participants; it can be deleted from a session's page once read.</span>
         <label class="toggle"><input type="checkbox" id="voice-library" ${now.voiceLibrary ? 'checked' : ''}>Voice library: remember voices when asked, and recognize them in other recordings</label>
-        <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
+        <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. A voice with less than ${lib.minSeconds} s of its own speech (but ${lib.sampleSeconds} s or more) is kept as a sample, and a person is recognized once what is kept of them comes to ${lib.minSeconds} s. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
         ${teller && typeof now.autoTellVoices === 'boolean' ? html`<label class="toggle"><input type="checkbox" id="auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>
         <span class="muted small">A recording transcribed by a model that doesn't say who speaks is then listened to by ${teller} for its speaker turns, with a picture or without. Switched off, the Speakers tab of a session's page has a button for it.</span>` : ''}
         <div class="people">${lib.people.length ? lib.people.map((p) => html`<div class="model-row person" data-person="${p.id}">
-          <div class="person-main">${personFace(p)}<div><strong>${p.name}</strong><div class="muted small">${plural(p.prints.length, 'print')}, ${fmtDuration(p.seconds * 1000)} of speech:
-            ${p.prints.map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${Math.round(x.seconds)} s`)}</div>
+          <div class="person-main">${personFace(p)}<div><strong>${p.name}</strong>${p.recognized ? '' : html` <span class="badge warn">not recognized yet</span>`}
+            ${p.recognized ? '' : html`<div class="small person-standing">Not recognized in other recordings yet: ${wholeSeconds(p.voiceSeconds)} s of their speech counts, of the ${lib.minSeconds} s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up.</div>`}
+            <div class="muted small person-voice">${kept(p)}:
+            ${[...p.prints, ...samplesOf(p)].map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${wholeSeconds(x.seconds)} s${p.prints.includes(x) ? '' : ', a sample'} <button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${p.prints.includes(x) ? 'voiceprint' : 'sample'}">delete</button>`)}</div>
             <div class="muted small person-picture">${pictureLine(p)}</div></div></div>
           <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
         </div>`) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>`);
@@ -3306,6 +3391,11 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       }));
       // (A person's picture that can't be had leaves its place empty.)
       $$('img.person-face', box).forEach((img) => img.addEventListener('error', () => { img.replaceWith(Object.assign(document.createElement('span'), { className: 'person-face none' })); }));
+      $$('[data-delete-print]', box).forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm(`Delete this ${b.dataset.what} of ${b.dataset.name}'s voice? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
+        try { await api(`/people/${b.dataset.person}/prints/${b.dataset.deletePrint}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
       $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {
         if (!confirm(`Delete ${b.dataset.name} from the voice library, with their voiceprints? The names you gave in sessions stay; names that only matching gave go.`)) return;
         try { await api(`/people/${b.dataset.forget}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
