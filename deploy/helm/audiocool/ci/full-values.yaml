@@ -26,6 +26,7 @@ gpu:
   enabled: true
   count: 2
   runtimeClassName: nvidia
+  waitForRoom: true
 nodeSelector:
   nvidia.com/gpu.present: "true"
 tolerations:

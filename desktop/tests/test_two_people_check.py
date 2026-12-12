@@ -113,6 +113,30 @@ def test_a_jobs_phases_beside_a_recording_are_judged_against_those_alone():
     assert check.phases_verdict({}, [], exact=True)[0] is False
 
 
+def test_what_looking_cant_tell_of_the_phases_is_named_and_not_held_against_the_jobs():
+    # (On a GPU, a job with nobody recording is over in about 2 s: its loading phase, its model
+    # loaded already, lasts a few milliseconds, where beside a recording it loads a model of its
+    # own on the processor under the same words for seconds. The first runs on a GPU cluster
+    # failed on that, and on "Timing the words", unseen in looks every half second.)
+    alone = ["Finding speech", "Transcribing", "Timing the words"]
+    beside = {"a": {"phases": ["Loading M", "Reading the audio", "Finding speech", "Transcribing", "Timing the words"],
+                    "looks": {"Loading M": 30, "Reading the audio": 1, "Finding speech": 2, "Transcribing": 40, "Timing the words": 9}},
+              "b": {"phases": ["Loading M", "Transcribing", "Waiting for a GPU"],
+                    "looks": {"Loading M": 25, "Transcribing": 30, "Waiting for a GPU": 6}}}
+    untold = check.untold_phases(beside, alone, {"M"})
+    assert set(untold) == {"Loading M", "Reading the audio"}
+    assert "loading phase" in untold["Loading M"] and "one look" in untold["Reading the audio"]
+    # A phase seen in several looks beside the recording and never with nobody recording is still held against them.
+    ok, words = check.phases_verdict({j: s["phases"] for j, s in beside.items()}, alone, exact=False, untold=untold)
+    assert not ok and "['Waiting for a GPU']" in words
+    del beside["b"]
+    ok, words = check.phases_verdict({j: s["phases"] for j, s in beside.items()}, alone, exact=False, untold=untold)
+    assert ok and "but for ['Loading M', 'Reading the audio'], which looking can't tell" in words
+    # Another model's loading phase is not theirs; and the server's own record (the stand-in) leaves nothing untold.
+    assert "Loading M" not in check.untold_phases(beside, alone, {"Other"})
+    assert check.phases_verdict({"a": ["Loading M", "Transcribing"]}, ["Transcribing"], exact=True, untold={"Loading M"})[0] is False
+
+
 def test_live_text_that_left_part_of_the_recording_without_lines_is_seen():
     # (The second review: the live text was only checked to be there; a stall or lost lines passed.)
     lines = [{"s": s, "e": s + 9000} for s in range(0, 60000, 12000)]

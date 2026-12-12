@@ -6,7 +6,9 @@ much smaller model, and gets the replies back. And for the desktop's own recap o
 (recap.py), whose replies are held to a JSON schema. llama.cpp's server runs them as a child process
 on a local port: started by the first request and stopped after a while without one, to give the GPU
 memory back. Each time it starts, it goes on the GPU with the most free memory that has room for
-all of it (gpus.py), and it is all on that GPU or it doesn't start.
+all of it (gpus.py), and it is all on that GPU or it doesn't start. Where the server is set to wait
+for room (gpus.WAIT_FOR_ROOM), it is never started on a GPU without: a recap is put off until one
+has room, and a reply for the phone is refused after a little while (NoRoom).
 
 Turned on from Settings, which downloads llama.cpp (its CUDA 12.8 build, 171 MB) and the model
 (Google's quantization-aware 4-bit build, 14.4 GB) into desktop/.cache/summaries. The CUDA libraries
@@ -36,11 +38,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeVar
 
 from . import gpus
 
 log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -109,7 +113,9 @@ class TooSlow(RuntimeError):
 
 class NoRoom(RuntimeError):
     """The model can't be started away from the GPU it is to keep off (``Summaries.start``'s
-    ``beside``) just now: no other GPU has room for it, or which GPU is which can't be told."""
+    ``beside``) just now: no other GPU has room for it, or which GPU is which can't be told. Or,
+    where the server waits for room, no GPU has room for it, and what asked couldn't wait for one
+    (a reply for the phone)."""
 
 
 def gpu_free_mib() -> int | None:
@@ -259,14 +265,18 @@ class Summaries:
     """The model's files, its server, and the replies; thread-safe."""
 
     def __init__(self, root: Path, launcher: Launcher | None = None, idle_s: float = IDLE_S,
-                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None):
+                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None, wait_for_room: bool | None = None):
         """``launcher`` and ``nvidia_smi`` (what each GPU has free: ``gpus.query``) stand in for
         llama-server and the hardware in tests. Given ``launcher`` and not ``nvidia_smi``, no GPU
-        is chosen: the server sees the GPUs this process does."""
+        is chosen: the server sees the GPUs this process does. ``wait_for_room`` is the server's
+        setting (gpus.WAIT_FOR_ROOM, which is read where it isn't given)."""
         self.root = Path(root)
         self.idle_s = idle_s
         self._launcher = launcher or self._launch_llama
         self._nvidia_smi = nvidia_smi or (gpus.query if launcher is None else lambda: None)
+        #: Whether the model is never started on a GPU that hasn't room for it: a start looks for a
+        #: GPU with room instead, once a try (``_choose``), with nothing held between the tries.
+        self.wait_for_room = gpus.waits_for_room() if wait_for_room is None else wait_for_room
         #: The GPU the server was last started on: the one with the most free memory that had room
         #: for the model then; None where none was chosen.
         self.gpu: gpus.Gpu | None = None
@@ -488,10 +498,33 @@ class Summaries:
             raise NoRoom(f"No other GPU has the {NEEDS_MIB / 1024:.1f} GB {MODEL_NAME} needs just now")
         return chosen
 
-    def _ensure_running(self, cancelled: Callable[[], bool] = _never, gpu: gpus.Gpu | None = None) -> None:
+    def _choose(self, cancelled: Callable[[], bool], room: gpus.RoomWait | None) -> gpus.Gpu | None:
+        """The GPU to start on: the one with the most free memory that has room for the model.
+        Where none has, it waits a little for one to have it (the memory of a model that has just
+        been stopped, say), and then takes the GPU with the most, where it won't start if there's
+        no room after all. Where the server waits for room (``wait_for_room``), it never takes one
+        without: one look (``room``'s, gpus.RoomWait), and gpus.NoRoomYet where none has room now."""
+        if self.wait_for_room:
+            return (room or gpus.RoomWait(MODEL_NAME, NEEDS_MIB)).look(self._nvidia_smi)
+        return gpus.choose(self._nvidia_smi, NEEDS_MIB, cancelled=cancelled)
+
+    def _until_room(self, attempt: Callable[[gpus.RoomWait], T], cancelled: Callable[[], bool]) -> T:
+        """Where the server waits for room: ``attempt`` with a gpus.RoomWait of its own, tried
+        again while no GPU has room (gpus.until_room), for WAIT_S, with the lock let go of between
+        the tries; then NoRoom (for the phone: try again shortly)."""
+        wait = gpus.RoomWait(MODEL_NAME, NEEDS_MIB)
+        try:
+            return gpus.until_room(lambda: attempt(wait), wait, cancelled)
+        except gpus.Cancelled:
+            raise Cancelled() from None
+        except gpus.NoRoom as e:
+            raise NoRoom(str(e)) from None
+
+    def _ensure_running(self, cancelled: Callable[[], bool] = _never, gpu: gpus.Gpu | None = None,
+                        room: gpus.RoomWait | None = None) -> None:
         """Starts the server if it isn't running, on the GPU chosen for it (``gpu``, where that
-        has been chosen already), and waits until it answers. A cancel meanwhile stops it again
-        and raises Cancelled."""
+        has been chosen already, else ``_choose``'s), and waits until it answers. A cancel
+        meanwhile stops it again and raises Cancelled."""
         if self._proc is not None and self._proc.poll() is None:
             return
         self._stop()
@@ -500,10 +533,7 @@ class Summaries:
         logfile = self.root / "llama-server.log"
         if logfile.exists() and logfile.stat().st_size > 5_000_000:
             logfile.unlink()
-        # The GPU with the most free memory that has room for the model. Where none has, it waits a
-        # little for one to have it (the memory of a model that has just been stopped, say), and
-        # then takes the GPU with the most, where it won't start if there's no room after all.
-        self.gpu = gpu or gpus.choose(self._nvidia_smi, NEEDS_MIB, cancelled=cancelled)
+        self.gpu = gpu or self._choose(cancelled, room)
         if cancelled():
             raise Cancelled()
         self._port = free_port()
@@ -596,19 +626,25 @@ class Summaries:
                 if free is not None and free < NEEDS_MIB else " It doesn't seem to be running on the GPU.")
         raise TooSlow(f"{MODEL_NAME} is writing {speed:.1f} tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred.{room}")
 
-    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None) -> None:
+    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None,
+              room: gpus.RoomWait | None = None) -> None:
         """Starts the model's server if it isn't running, which takes a while. With [fast], a
         model that then writes too slowly to be of use (it isn't all on the GPU) is stopped
         again, and TooSlow says so. Once [cancelled] says so the server is stopped and
         Cancelled raised, without waiting for it to be up. [beside] is an engine in use that
         the model is to keep off, as (device, GPU): a recording's live text, on a server people
-        sign in to. It then starts on another GPU with room, or NoRoom says it can't now."""
+        sign in to. It then starts on another GPU with room, or NoRoom says it can't now. Where
+        the server waits for room, with [room] (gpus.RoomWait) this looks once for a GPU with room
+        for it, and gpus.NoRoomYet says when to look again (a recap is put off meanwhile, App);
+        without, it looks again for WAIT_S, and NoRoom then."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
+        if self.wait_for_room and room is None:
+            return self._until_room(lambda wait: self.start(fast, cancelled, beside, wait), cancelled)
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None)
+                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None, room)
                 if fast:
                     self._refuse_if_slow()
             finally:
@@ -641,16 +677,20 @@ class Summaries:
     def reply(self, prompt: str, max_tokens: int, beside: tuple[str, int | None] | None = None) -> str:
         """What the model says to [prompt] (as the phone's model would be asked it), in at most
         [max_tokens] tokens. Starts the server if it isn't running: away from [beside] where
-        that is given, as ``start`` has it (NoRoom where it can't be now)."""
+        that is given, as ``start`` has it (NoRoom where it can't be now). Where the server
+        waits for room, NoRoom also where no GPU has room for it within WAIT_S: a reply can't be
+        cancelled, so it doesn't wait longer than that."""
         return self._complete(prompt, max_tokens, beside=beside)[0]
 
-    def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3, cancelled: Callable[[], bool] = _never):
+    def reply_json(self, prompt: str, max_tokens: int, schema: dict, temperature: float = 0.3, cancelled: Callable[[], bool] = _never,
+                   room: gpus.RoomWait | None = None):
         """The model's reply to [prompt] as JSON of the shape [schema] (a JSON schema) describes.
         llama.cpp holds the model to that shape token by token, so what comes back always parses,
         unless [max_tokens] ended it first, or the prompt left it no room: that raises CutShort.
         A model too slow to be of use is not waited for: TooSlow (see start). Once [cancelled]
-        says so, the reply isn't waited for either: Cancelled."""
-        text, why = self._complete(prompt, max_tokens, schema, temperature, fast=True, cancelled=cancelled)
+        says so, the reply isn't waited for either: Cancelled. A server that has to be started
+        again for it looks for a GPU with room as ``start`` does, with [room]."""
+        text, why = self._complete(prompt, max_tokens, schema, temperature, fast=True, cancelled=cancelled, room=room)
         if why == "length":
             raise CutShort(f"{MODEL_NAME}'s reply was longer than {max_tokens} tokens")
         try:
@@ -659,14 +699,18 @@ class Summaries:
             raise CutShort(f"{MODEL_NAME}'s reply wasn't the JSON asked for") from None
 
     def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False,
-                  cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None) -> tuple[str, str | None]:
+                  cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None,
+                  room: gpus.RoomWait | None = None) -> tuple[str, str | None]:
         """The model's reply and why it ended ("stop", or "length" when it ran out of tokens)."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
+        if self.wait_for_room and room is None:
+            return self._until_room(lambda wait: self._complete(prompt, max_tokens, schema, temperature, fast, cancelled, beside, wait),
+                                    cancelled)
         with self._lock:
             self._busy = True
             try:
-                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None)
+                self._ensure_running(cancelled, self._away_from(beside) if beside is not None else None, room)
                 if fast:
                     self._refuse_if_slow()
                 started = time.monotonic()

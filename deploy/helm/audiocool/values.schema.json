@@ -94,7 +94,7 @@
         "allowNoSpeech": {"type": "boolean", "description": "Fill the volume without a speech model, which nothing can then transcribe with (a test of the filling)."},
         "parts": {
           "type": "array", "uniqueItems": true,
-          "items": {"enum": ["text-reader", "voiceprint", "summaries"]}
+          "items": {"enum": ["text-reader", "voiceprint", "summaries", "pandemonium"]}
         },
         "speech": {
           "type": "array",
@@ -150,7 +150,8 @@
         "enabled": {"type": "boolean"},
         "resourceName": {"type": "string"},
         "count": {"type": "integer", "minimum": 1},
-        "runtimeClassName": {"$ref": "#/$defs/objectName"}
+        "runtimeClassName": {"$ref": "#/$defs/objectName"},
+        "waitForRoom": {"type": "boolean", "description": "Never load a model on a GPU that hasn't room for it: wait for one that has."}
       }
     },
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},

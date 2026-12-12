@@ -1574,8 +1574,9 @@
     /** What the job writing the summary is doing: while it waits for the session's other jobs, and as it reads. */
     function recapJobHtml(job) {
       const run = job.status === 'running', done = Math.round((job.progress || 0) * 100);
-      return html`<div class="recap-doing"><strong>${run ? job.phase || JOB_KINDS.recap : 'Waiting to be written'}</strong>
-        <span class="muted">${run ? ` · ${done}%` : ' · after the other jobs of this session'}</span></div>
+      // (A queued job with a phase was put off, and says what it waits for: a GPU with room.)
+      return html`<div class="recap-doing"><strong>${run ? job.phase || JOB_KINDS.recap : job.phase || 'Waiting to be written'}</strong>
+        <span class="muted">${run ? ` · ${done}%` : job.phase ? '' : ' · after the other jobs of this session'}</span></div>
         <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div>`;
     }
     /** Brings the job's line up to date where the tab is drawn, without drawing the page again. */
@@ -2973,10 +2974,11 @@
         const what = nRecs > 1 ? `recording ${recNum(j.recordingId)} of ${nRecs}` : 'the recording';
         // (A summary is the session's: it has no recording.)
         const doing = JOB_KINDS[j.kind] ? `${JOB_KINDS[j.kind]}${nRecs > 1 && j.recordingId ? ` of recording ${recNum(j.recordingId)}` : ''}` : `Transcribing ${what}`;
-        const said = [JOB_KINDS[j.kind] ? (run ? JOB_AIMS[j.kind] : JOB_KINDS[j.kind]) : modelName(j.model), run && j.phase !== JOB_KINDS[j.kind] && j.phase, run && `${done}%`,
+        // (One that is queued with a phase was put off, and says what it waits for: a GPU with room.)
+        const said = [JOB_KINDS[j.kind] ? (run ? JOB_AIMS[j.kind] : JOB_KINDS[j.kind]) : modelName(j.model), (run || j.phase) && j.phase !== JOB_KINDS[j.kind] && j.phase, run && `${done}%`,
           active.length > 1 && `${active.length - 1} more queued`].filter(Boolean);
         box.innerHTML = out(html`<div class="card job-banner">
-          <div class="grow"><strong>${run ? doing : 'Waiting in the queue'}</strong>
+          <div class="grow"><strong>${run || j.phase ? doing : 'Waiting in the queue'}</strong>
             <span class="muted">${said.length ? ` · ${said.join(' · ')}` : ''}</span>
             <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div></div>
           <button class="btn sm" type="button" id="cancel-job">Cancel</button></div>`);
@@ -3241,6 +3243,7 @@
       <div style="min-width:0">
         <div class="step-name">${stepName(j)}${where(j)}</div>
         ${j.status === 'running' ? html`<div class="progress" style="margin-top:6px"><div style="width:${Math.max(2, Math.round(j.progress * 100))}%"></div></div>${j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}` : ''}
+        ${j.status === 'queued' && j.phase ? html`<div class="muted small" style="margin-top:3px">${j.phase}…</div>` : ''}
         ${failed(j) ? html`<div class="err-text">${j.error}</div>` : ''}
         ${j.info ? html`<div class="muted small">${j.info}</div>` : ''}
       </div>

@@ -17,7 +17,9 @@ app:
 tmp:
   sizeLimit: 20Gi
 persistence:
-  # The speech models (8.4 GB) and, with --summaries, the summary model and llama.cpp (14.8 GB).
+  # The speech models (8.4 GB) and, with --summaries, the summary model and llama.cpp (14.8 GB);
+  # with --pandemonium, Pandemonium's models and environment (9.9 GB, and 4.5 GB more while the
+  # Job makes it).
   models: {size: 40Gi, accessModes: [ReadWriteOnce]}
   library: {size: 20Gi, accessModes: [ReadWriteOnce]}
 models:
@@ -28,7 +30,7 @@ models:
     - {repo: Qwen/Qwen3-ASR-1.7B-hf, revision: bcd2b5b7f32b480ab5790554cfa8347f246a14f3}
     - {repo: Qwen/Qwen3-ForcedAligner-0.6B-hf, revision: c07281df297b9905d24a508279258cccf987a064}
   fill:
-    # Downloading 8 to 23 GB takes a while.
+    # Downloading 8 to 33 GB takes a while.
     activeDeadlineSeconds: 14400
     resources:
       requests: {cpu: 500m, memory: 1Gi}

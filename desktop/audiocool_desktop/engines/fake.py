@@ -87,7 +87,7 @@ class FakeLive(RerunLive):
         self.loads = 0
         super().__init__(live_id, name, make=lambda device: self.engine, detector=EnergyDetector, **options)
 
-    def load(self) -> None:
+    def load(self, cancelled=lambda: False, waiting=None) -> None:
         if self.loaded:
             return
         if self.load_gate is not None:
@@ -95,4 +95,4 @@ class FakeLive(RerunLive):
         if self.fail_load:
             raise RuntimeError(self.fail_load)
         self.loads += 1
-        super().load()
+        super().load(cancelled, waiting)

@@ -1575,6 +1575,9 @@
         label.innerHTML = out(html`<span class="badge">No live text on this server</span>`);
       } else if (live.state === 'failed' || live.error) {
         label.innerHTML = out(html`<span class="badge warn" title="${live.error || ''}">${icon('alert')}Live text stopped</span><span>the recording goes on</span>`);
+      } else if (live.state !== 'ready' && live.waiting) {
+        // A server set to wait for a GPU with room: the live text starts once one has it.
+        label.innerHTML = out(html`<span class="badge" title="${live.waiting}"><span class="dot"></span>Live text waits for room on a GPU</span><span>the recording goes on</span>`);
       } else if (live.state !== 'ready') {
         label.innerHTML = out(html`<span class="badge"><span class="dot"></span>Live text is starting…</span>`);
       } else {

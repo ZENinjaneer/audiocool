@@ -9,6 +9,9 @@
 #   deploy/kind/up.sh --gpu            the same with the machine's GPUs, the cuda image and the
 #                                      speech models (values-gpu.yaml)
 #   deploy/kind/up.sh --gpu --summaries   and the summary model on the second GPU
+#   deploy/kind/up.sh --gpu --pandemonium   and the Pandemonium engine (meetings speaker by
+#                                      speaker), its environment made on the volume by the models
+#                                      Job (with --summaries too, both)
 #   AUDIOCOOL_KIND_GPUS=0 deploy/kind/up.sh --gpu   only GPU 0 (indices or UUIDs, comma-separated),
 #                                      on a machine whose other GPUs are in use; a cluster keeps
 #                                      the GPUs it was made with (later runs need not name them)
@@ -30,15 +33,17 @@
 # arguments go to helm (--set ...).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-gpu=0 summaries=0 helm_args=()
+gpu=0 summaries=0 pandemonium=0 helm_args=()
 for arg in "$@"; do
   case "$arg" in
     --gpu) gpu=1 ;;
     --summaries) summaries=1 ;;
+    --pandemonium) pandemonium=1 ;;
     *) helm_args+=("$arg") ;;
   esac
 done
 [ $summaries = 0 ] || [ $gpu = 1 ] || { echo "--summaries needs --gpu: the summary model runs on a GPU" >&2; exit 1; }
+[ $pandemonium = 0 ] || [ $gpu = 1 ] || { echo "--pandemonium needs --gpu: the Pandemonium engine runs on a GPU" >&2; exit 1; }
 if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE=audiocool-desktop:1.1.0-cuda; fi
 
 [ "$KUBECONFIG" != "$HOME/.kube/config" ] || { echo "KUBECONFIG must be this cluster's own file" >&2; exit 1; }
@@ -212,7 +217,10 @@ if [ $gpu = 1 ]; then
   wait_models=7200s
 fi
 if [ $summaries = 1 ]; then
-  values+=(--set summaries.enabled=true --set "models.parts={text-reader,voiceprint,summaries}")
+  values+=(--set summaries.enabled=true)
+fi
+if [ $summaries = 1 ] || [ $pandemonium = 1 ]; then
+  values+=(--set "models.parts={$(model_parts $summaries $pandemonium)}")
 fi
 
 say "AudioCool (chart $CHART_DIR)"

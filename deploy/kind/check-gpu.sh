@@ -2,8 +2,18 @@
 # Checks the GPUs of a cluster made by up.sh --gpu, from inside the server's pod: the node offers
 # them, the pod has them, PyTorch sees CUDA, a speech model transcribes the public-domain clip on
 # a GPU, and the summary model answers on the other GPU if the models volume has it
-# (up.sh --gpu --summaries). gpu/check_in_pod.py is what runs in the pod.
+# (up.sh --gpu --summaries). gpu/check_in_pod.py is what runs in the pod. Where the volume has
+# the Pandemonium engine (up.sh --gpu --pandemonium), its environment's PyTorch sees CUDA in the
+# pod, and, given a meeting, the engine tells its voices apart (check.py --meeting):
+#
+#   deploy/kind/check-gpu.sh [MEETING.wav [N]]
+#
+# MEETING.wav is a recording of several people that may be used (an excerpt of the AMI corpus,
+# CC BY 4.0, say), and N how many speak in it. It is not in the repository: without one, that
+# check is skipped.
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+meeting="${1:-}" people="${2:-}"
+[ -z "$meeting" ] || [ -f "$meeting" ] || { echo "$meeting: there is no such file" >&2; exit 2; }
 require_cluster
 failed=0
 ok() { echo "ok   $*"; }
@@ -40,6 +50,22 @@ k -n "$NAMESPACE" cp "$REPO_DIR/desktop/tests/data/jfk.m4a" "$pod:/tmp/jfk.m4a" 
 out="$(k -n "$NAMESPACE" exec "$pod" -c server -- python /tmp/check_in_pod.py /tmp/jfk.m4a 2>&1 || true)"
 grep -E '^(ok|FAIL|     |\{)' <<<"$out" || true
 case "$(tail -1 <<<"$out")" in *'"failed": 0'*) ;; *) failed=1; tail -5 <<<"$out" ;; esac
+
+say "Speaker by speaker (Pandemonium)"
+python="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="AUDIOCOOL_PANDEMONIUM_PYTHON")].value}')"
+if [ -z "$python" ]; then
+  echo "skip the volume has no Pandemonium (up.sh --gpu --pandemonium)"
+else
+  out="$(k -n "$NAMESPACE" exec "$pod" -c server -- "$python" -I -c \
+    'import torch; print("PyTorch", torch.__version__, "CUDA", torch.version.cuda, torch.cuda.is_available(), torch.cuda.device_count())' 2>&1 || true)"
+  case "$out" in *" True "[1-9]*) ok "Pandemonium's environment in the pod ($python): $out" ;; *) bad "Pandemonium's environment in the pod ($python): $out" ;; esac
+  if [ -z "$meeting" ]; then
+    echo "skip Pandemonium on a meeting: none given (check-gpu.sh MEETING.wav, a recording of several people that may be used)"
+  else
+    python3 -I "$KIND_DIR/check.py" --state "$STATE" --app "http://$APP_HOST:$APP_PORT" --issuer "$ISSUER" \
+      --meeting "$meeting" ${people:+--speakers "$people"} || failed=1
+  fi
+fi
 
 say "$( [ $failed = 0 ] && echo "All GPU checks passed" || echo "Some GPU checks FAILED")"
 exit $failed

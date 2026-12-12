@@ -124,8 +124,17 @@ spec:
             - {name: AUDIOCOOL_TRUSTED_PROXIES, value: {{ join "," . | quote }}}
             {{- end }}
             {{- include "audiocool.caEnv" . | nindent 12 }}
+            {{- if has "pandemonium" $v.models.parts }}
+            # The Pandemonium engine runs in its own environment, which the models Job made on the
+            # volume; the server offers it once this Python is there.
+            - {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
+            {{- end }}
             {{- if $v.app.threads }}
             - {name: OMP_NUM_THREADS, value: {{ $v.app.threads | quote }}}
+            {{- end }}
+            {{- if $v.gpu.waitForRoom }}
+            # No model is loaded on a GPU that hasn't room for it: what wants one waits for room.
+            - {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM, value: "yes"}
             {{- end }}
             {{- with $v.app.extraEnv }}
             {{- toYaml . | nindent 12 }}

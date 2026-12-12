@@ -17,10 +17,12 @@ sys.path.insert(0, str(DEPLOY.parent / "desktop"))
 
 pytest.importorskip("fastapi")
 
+from audiocool_desktop.gpus import WAIT_FOR_ROOM, waits_for_room  # noqa: E402
 from audiocool_desktop.server import fixed_address, signout_address, trusted_networks  # noqa: E402
 from audiocool_desktop.spaces import lapse_days  # noqa: E402
 
-SCHEMA = json.loads((DEPLOY / "helm" / "audiocool" / "values.schema.json").read_text())
+CHART = DEPLOY / "helm" / "audiocool"
+SCHEMA = json.loads((CHART / "values.schema.json").read_text())
 APP = SCHEMA["properties"]["app"]["properties"]
 PROXY = SCHEMA["properties"]["oauth2Proxy"]["properties"]
 
@@ -92,3 +94,12 @@ def test_the_days_the_chart_takes_the_server_takes():
     for n in (days["minimum"], 30, days["maximum"]):
         assert takes(lapse_days, str(n))
     assert not takes(lapse_days, str(days["maximum"] + 1))  # (the schema's maximum is the server's)
+
+
+def test_waiting_for_room_as_the_chart_sets_it_is_on_for_the_server():
+    """gpu.waitForRoom renders the setting with a value the server reads as on."""
+    assert SCHEMA["properties"]["gpu"]["properties"]["waitForRoom"]["type"] == "boolean"
+    rendered = re.search(rf'name: {re.escape(WAIT_FOR_ROOM)}, value: "([^"]*)"',
+                         (CHART / "templates" / "deployment.yaml").read_text())
+    assert rendered is not None
+    assert waits_for_room({WAIT_FOR_ROOM: rendered[1]})

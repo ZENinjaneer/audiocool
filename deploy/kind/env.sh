@@ -235,5 +235,14 @@ wait_entrance() {
   done
 }
 
+# The models volume's parts for up.sh: the chart's two small ones, then the summary model's
+# (--summaries) and Pandemonium's (--pandemonium) when asked for.
+model_parts() {  # summaries pandemonium (each 0 or 1)
+  local parts=text-reader,voiceprint
+  [ "$1" = 0 ] || parts+=,summaries
+  [ "$2" = 0 ] || parts+=,pandemonium
+  printf '%s\n' "$parts"
+}
+
 k() { require_cluster; kubectl --context "$CONTEXT" "$@"; }
 h() { require_cluster; helm --kube-context "$CONTEXT" "$@"; }

@@ -12,6 +12,12 @@ library; the names *.audiocool.test are sent to 127.0.0.1 here.
     python3 -I check.py --state DIR --app http://audiocool.audiocool.test:28480 \\
         --issuer http://keycloak...:28481/realms/demo --clip desktop/tests/data/jfk.m4a
     python3 -I check.py ... --copied ID [--copied ID ...]     (after check-copy-in.sh)
+    python3 -I check.py ... --meeting MEETING.wav [--speakers N]   (check-gpu.sh MEETING.wav)
+
+--meeting checks only the Pandemonium engine (up.sh --gpu --pandemonium): that the server offers
+it as the model that tells voices apart, and that it tells apart more than one voice in a
+recording of several people, sent as ada's command-line token would send it (an open recording,
+such as an excerpt of the AMI corpus: never kept in the repository).
 
 Without a cluster, --local DESKTOP starts that folder's server on this machine with sign-in on,
 keys of its own and tokens made here as the proxy and the realm would hand them on, and runs
@@ -134,11 +140,17 @@ def main() -> int:
                         "and check what needs neither Keycloak nor the proxy (local.py)")
     p.add_argument("--make-library", type=Path, metavar="DIR",
                    help="only make up a single-user library in DIR (home/ and library/) and print its meetings' ids")
+    p.add_argument("--meeting", type=Path, metavar="WAV",
+                   help="(the cluster, up.sh --gpu --pandemonium) only check that Pandemonium tells apart the voices of this "
+                        "recording of several people (an open one, e.g. an excerpt of the AMI corpus)")
+    p.add_argument("--speakers", type=int, metavar="N", help="with --meeting: how many people speak in it, to say beside what was found")
     args = p.parse_args()
     if args.make_library:
         print(" ".join(made_up_library(args.make_library)))
         return 0
-    if not args.copied and not args.clip:
+    if args.meeting and not args.meeting.is_file():
+        p.error(f"--meeting {args.meeting}: there is no such file")
+    if not args.copied and not args.clip and not args.meeting:
         p.error("--clip is needed")
     if args.local:
         # local.py, by its path (python -I puts no folder on the path): it needs PyJWT and
@@ -155,6 +167,9 @@ def main() -> int:
     password = {u: (args.state / f"{u}-password").read_text().strip() for u in ("ada", "grace", "mallory")}
     if args.copied:
         copied(app, lambda user: cli_token(issuer, user, password[user]), args.copied)
+        return summary()
+    if args.meeting:
+        told_apart(app, lambda: cli_token(issuer, "ada", password["ada"]), args.meeting, args.speakers)
         return summary()
 
     # Nobody signed in.
@@ -290,6 +305,97 @@ def made_up_library(folder: Path) -> list[str]:
                                                               {"id": "n1", "text": "an invented note", "createdAt": now}]}))
         ids.append(sid)
     return ids
+
+
+def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: int | None, minutes: int = 30) -> None:
+    """The Pandemonium engine on the cluster (up.sh --gpu --pandemonium): on offer as the model
+    that tells voices apart, on the GPU, and run as the app runs it on a meeting sent to it,
+    after the transcription (or asked for, where that is switched off): more than one voice
+    found in a recording of several people. ada's command-line token sends the meeting and
+    reads what came of it; the meeting is deleted again when all went well."""
+    token = [cli()]
+    check(token[0] is not None, "ada gets a command-line token from the test realm's command-line client")
+    if token[0] is None:
+        return
+
+    def call(path: str, method: str = "GET", body: bytes | None = None) -> tuple[int, dict]:
+        for again in (False, True):
+            if again:
+                token[0] = cli() or token[0]  # it lapsed while the jobs ran
+            headers = {"Authorization": f"Bearer {token[0]}", "X-AudioCool": "1"}
+            if body is not None:
+                headers["Content-Type"] = "application/octet-stream"
+            status, _, answer = Browser().one(app + path, headers=headers, body=body, method=method)
+            if status != 401:
+                break
+        try:
+            return status, json.loads(answer)
+        except ValueError:
+            return status, {"text": answer[:200]}
+
+    status, info = call("/ui/api/info")
+    offered = {m.get("id"): m for m in info.get("models", [])}
+    pandemonium = offered.get("pandemonium") or {}
+    check(info.get("speakerModel") == "pandemonium" and pandemonium.get("device") == "cuda",
+          f"the server offers Pandemonium as the model that tells voices apart, on the GPU ({status}: models {sorted(offered)}, "
+          f"speakerModel {info.get('speakerModel')!r}, device {pandemonium.get('device')!r})")
+    if not pandemonium:
+        return
+
+    path = f"/ui/api/import/media?name={urllib.parse.quote(meeting.name)}&transcribe=1"
+    status, made = call(path, "POST", meeting.read_bytes())
+    if status == 200 and made.get("created") is False:  # left by a run that failed: sent again from nothing
+        call(f"/ui/api/sessions/{made.get('id')}", "DELETE")
+        status, made = call(path, "POST", meeting.read_bytes())
+    sid = made.get("id")
+    check(status == 201 and bool(sid), f"ada's token sends {meeting.name} ({meeting.stat().st_size / 1e6:.1f} MB), "
+                                       f"and it is transcribed ({status}: {made.get('jobs') and made['jobs'][0].get('model')})")
+    if not sid:
+        return
+
+    # Each job's time is seen from here (a person isn't shown when their jobs ran): to a second.
+    seen: dict[str, dict] = {}
+    asked = False
+    deadline = time.monotonic() + minutes * 60
+    while time.monotonic() < deadline:
+        status, detail = call(f"/ui/api/sessions/{sid}")
+        jobs = detail.get("jobs", []) if status == 200 else []
+        now = time.monotonic()
+        for job in jobs:
+            one = seen.setdefault(job["id"], {"kind": job["kind"], "model": job["model"], "seen": now})
+            if job["status"] == "running":
+                one.setdefault("running", now)
+            elif job["status"] != "queued" and "ended" not in one:
+                one.update(ended=now, status=job["status"], info=job.get("info"), error=job.get("error"))
+        speakers = [j for j in jobs if j["kind"] == "speakers"]
+        if speakers and all(j["status"] not in ("queued", "running") for j in speakers):
+            break
+        if jobs and not speakers and not asked and all(j["status"] not in ("queued", "running") for j in jobs):
+            # Transcribed, and not told apart by itself (switched off in Settings): asked for, as the page's button does.
+            call(f"/ui/api/sessions/{sid}/speakers", "POST", b"")
+            asked = True
+        time.sleep(1)
+    for one in seen.values():
+        took = one["ended"] - one.get("running", one["seen"]) if "ended" in one else None
+        print(f"     ({one['kind']} job, {one['model']}: {one.get('status', 'not finished')}"
+              + (f" in about {took:.0f} s" if took is not None else "")
+              + (f"; {one['info']}" if one.get("info") else "") + (f"; {one['error']}" if one.get("error") else "") + ")", flush=True)
+
+    status, detail = call(f"/ui/api/sessions/{sid}")
+    who = detail.get("who") or {}
+    heard = next(iter((who.get("turns") or {}).values()), {}) or {}
+    voices = heard.get("voices") or 0
+    lines = next(iter((detail.get("speakers") or {}).values()), []) or []
+    check(heard.get("model") == "pandemonium" and voices > 1 and len({v for v in lines if v is not None}) > 1,
+          f"Pandemonium tells {voices} voices apart in {meeting.name}"
+          + (f", of the {people} people who speak in it" if people else "")
+          + f", and the transcript's lines go to {len({v for v in lines if v is not None})} of them")
+    speech = sorted(((v.get("speechMs") or 0) / 1000 for v in (who.get("voices") or {}).values()), reverse=True)
+    print("     (each voice's speech: " + ", ".join(f"{s:.1f} s" for s in speech) + ")", flush=True)
+    if all(ok for ok, _ in RESULTS):
+        call(f"/ui/api/sessions/{sid}", "DELETE")
+    else:
+        print(f"     (ada's meeting {sid} is left for a look)", flush=True)
 
 
 def cli_token(issuer: str, user: str, password: str) -> str | None:

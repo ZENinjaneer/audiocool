@@ -191,9 +191,12 @@ rooms were simulated, were not kept.
 ### Live text
 
 How far the live text runs behind was measured on a CPU only, with the JFK clip sent at the
-speed it was recorded: a median of 1.0 s and 1.8 s at worst. It has not been measured with
-Qwen3-ASR on a GPU. The figures are in
-[desktop/README.md](../desktop/README.md#models).
+speed it was recorded: a median of 1.0 s and 1.8 s at worst. The figures are in
+[desktop/README.md](../desktop/README.md#models). With Qwen3-ASR 1.7B on a GPU it has been
+measured only in a cluster, by `desktop/tools/two_people_check.py`'s own measure, with the clip
+again and again from a browser's fake microphone and another person's jobs on the processor
+beside it: a median of 1.0 to 1.3 s after each line's end, 5.6 s at worst
+([The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)).
 
 **Marks.** Agent-run. Repeatable: `desktop/tools/live_lag.py`. Not person-checked.
 
@@ -1331,9 +1334,116 @@ none got a 5xx, none failed. The browser check's first three rounds had each sto
 step, on a fault of its own: it asked the API from the refusal page, whose policy
 (`default-src 'none'`) lets it make no request, and Chrome kept to that; it now opens the API's
 address as a page instead. `cluster_check.py` and `two_people_check.py` did not run on this
-cluster, so two people at once with real speech on a GPU is still not measured.
+cluster; they ran on the next one (below).
 Marks: agent-run. The logins' rules are automated (`deploy/tests/test_kind_logins.py`). Not
 agent-checked, not person-checked.
+
+**Two people at once and a person's whole way, on the GPU, with Qwen3-ASR alone** (12 December
+2026). The same image and values on the same machine, the cluster made again by `up.sh --gpu` on
+another of its GPUs (by UUID), `check.sh` and `check-gpu.sh` passing. A headless Chrome (muted) on
+that machine drove `desktop/tools/cluster_check.py` three times, 34 checks each, none failed:
+ada signed in 0.5 to 0.8 s after the click, recorded 26 s from the fake microphone (the JFK clip
+again and again), and had a recording of 26.2 s, whose transcript by Qwen3-ASR 1.7B on the pod's
+GPU (2.3 to 2.8 s, by the server's own record of the job) was on her page 4.6 s after Stop (the
+check looks every 2 s); the model loaded in 8.6 s as the first recording began. It drove
+`desktop/tools/two_people_check.py` three times. While ada recorded, grace's three jobs ran on the
+processor, each with a copy of the model of its own, as the server's rule for a server with one
+GPU has it (its record of each: `cpu`): 105 to 115 s for 72 s of sound, the first of them started
+again from the beginning when the recording began, and 23 to 26 s for 11 s, where with nobody
+recording the GPU took 1.2 to 1.7 s for 11 s; all three were done while ada still recorded, 141 to
+154 s after grace's upload. ada's own upload waited, and once she stopped ran on the GPU with her
+recording's job (1.2 to 1.3 s, and 6.6 to 7.2 s for 153 to 165 s of recording). Her live text, by
+Qwen3-ASR on the GPU, was on her page a median 1.0 to 1.3 s after each line's end (at most 4.2 to
+5.6 s), with at most 4.2 s of the recording without a line. Every transcript and the live text had
+the clip's "country", and neither person was told anything of the other's. The first of those
+runs failed one check, by a fault of the check's own: it compares the phases grace's jobs show
+beside the recording with those it sees of her jobs with nobody recording, and looking every half
+second it missed the shorter phases of a job that is over in 1.2 s (the loading phase, a few
+milliseconds with the model loaded, and the aligner's, 0.1 to 0.2 s). It now looks every 20 ms,
+and names what looking can't tell, the jobs' loading phase, as skipped; the second and third runs
+passed, 79 checks each, with that one skipped. On that machine a fresh Chrome also waited 18 to
+25 s for a desktop keyring over D-Bus before its first request; the checks' Chrome now keeps the
+key in its own profile (`--password-store=basic`), and its first page came in 0.3 s. Beside a
+recording on a server with one GPU, a person's job shows "Loading Qwen3-ASR 1.7B" for as long as
+its own copy takes to load on the processor, where with nobody recording the same words last
+milliseconds. Marks: agent-run. The checks' judging is automated (`tests/test_two_people_check.py`,
+`tests/test_cluster_check.py`); the runs are not part of the suite. Not agent-checked, not
+person-checked.
+
+## Speaker by speaker and summaries, in a cluster
+
+**Question.** Whether the optional Pandemonium engine runs in the chart's deployment, and the
+summary model beside it and the speech models on one GPU. The models Job makes Pandemonium's
+environment on the models volume with the image's own Python, and the server runs it in its pod
+on a GPU: read-only, offline, under the restricted pod security standard.
+
+**Data.** A 120-second excerpt of AMI meeting IS1009a (the mix of the headset microphones, from
+460 s, 16 kHz mono). Its manual annotation has four people speaking in it. CC BY 4.0; not in
+this repository. The JFK clip for the GPU checks.
+
+**Method.** The cuda image built from `desktop/Dockerfile`, on the kind cluster of "The server on
+a GPU, in a cluster", with one RTX A5000. `deploy/kind/up.sh --gpu --pandemonium`, with
+Qwen3-ASR 1.7B and its aligner as the speech models. Then `deploy/kind/check.sh`, and
+`deploy/kind/check-gpu.sh` with the excerpt (`check.py --meeting`): a person's command-line
+token sends it to the server as an import, the server transcribes it with Qwen3-ASR and then
+runs Pandemonium on it by itself, and the check reads how many voices were told apart. Done
+twice. Beforehand, the volume's part was filled in a container with the Job's limits (2 GiB,
+read-only root), carried as a bundle into a container with no network, and checked there.
+
+**Result.**
+- The Job made the environment in 176 s (pip 139 s), 6.9 GB and 56,254 files, each listed with
+  its SHA-256. With the models, the part is 9.9 GB. The Job of the next image, with the same
+  lock, found it whole and left it alone (80 s). In the container trial it kept within 2 GiB of
+  memory.
+- The first try on the GPU failed. The image had no C compiler, which Triton (under the engine's
+  PyTorch) needs the first time it builds its CUDA driver module and NeMo's Triton kernels. The
+  cuda image now has Debian's gcc and the C library's headers (212 MB).
+- With that, `check.sh` and `check-gpu.sh` passed, the second one twice. Pandemonium told
+  **four voices** apart in the excerpt, as many as the annotation has, and the transcript's lines
+  went to all four. The speakers job took 52.9 s the first time in the pod and 46.6 s the second.
+  Transcribing the excerpt took 16.9 s.
+- Only the number of voices was compared with the annotation, not who spoke when.
+
+**The summary model beside them, on the same GPU.** The image of the branch that also has the
+wait for a GPU with room (`gpu.waitForRoom`; `desktop/README.md`, "Waiting for room instead"), on
+the same cluster with it on: `up.sh --gpu --pandemonium --summaries`, so that Qwen3-ASR,
+Pandemonium and the summary model (Gemma 4 26B, 14.8 GB on the GPU) take turns on the one RTX
+A5000, of which CUDA contexts, other programs' and the server's own, held about 1.4 GB. `check.sh` and `check-gpu.sh`
+passed again, the excerpt's four voices among them. Then a script outside the repository sent the
+excerpt with ada's command-line token and read the session as its jobs ran, and the GPU's memory
+every 2 s: Qwen3-ASR transcribed it in 14 s (the GPU at most 8.2 GB in use, the others' contexts
+included), Pandemonium told its voices apart in 66 s (at most 5.5 GB), and the summary model wrote
+the recap by itself in 8 s (at most 16.6 GB: the recap unloads the speech model first), 90 s after
+the import: titled "Multifunctional Remote Control Design Discussion" (the AMI meetings are about
+designing a remote control), 210 characters of summary, 3 topics, 1 decision, no action items
+and no open questions. Seven minutes later the GPU was back to the 1.4 GB it began with: the
+summary model stops after 5 minutes without a request. No job had to wait for room. Only that
+the recap was written was checked, not what it says against the meeting.
+
+**On the cluster of "Stage 1e as committed", from another machine.** The same image, on the cluster
+of the last paragraph of
+[The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)
+(Qwen3-ASR alone, the logins of `deploy/kind/logins.json`), upgraded by `up.sh --gpu --pandemonium
+--summaries` with the wait for room on, in 10 min 26 s. Its models Job fetched the summary model and
+Pandemonium's models, made Pandemonium's environment (2 min 23 s, then 32 s to list its files), and
+found the speech models as pinned: 30.5 GB on the volume. `check.sh` passed 83 checks and failed
+none, and `check-gpu.sh` with the excerpt its 15: four voices of four, the speakers job 56 s, the
+excerpt transcribed in 18 s. Then the headless Chrome on another machine of the network went the
+whole way three times through the HTTPS proxy, with a step of its own now, in which ada uploads the
+excerpt from the Import page and waits for its voices and its recap on its page: 46 checks each
+time, none failed. Every sign-in took 0.3 to 0.4 s after the click (mallory's refusal 0.1 to 0.2 s),
+and ada's 25 s recording had its transcript 5 s after Stop. The excerpt was transcribed 44 to 56 s
+after she chose it, its lines went to four voices, and its recap, of 210 characters and 3 topics
+each time, was written 1.5 to 1.8 minutes after she chose it (by the server's log): the summary
+model was up in 4.3 to 4.4 s, and each recap took 1.7 to 6.1 s. Her upload of 65 s, transcribed 8 to
+10 s after she chose it on this cluster before, was transcribed 40 to 79 s after. That is the queue.
+With Pandemonium as the model for voices, each session has a speakers job after its transcript, and
+the jobs take turns on the one GPU: Pandemonium took 31 to 47 s for her recording (one voice), 31 to
+32 s for her upload, and 32 to 38 s for the excerpt, and each upload waited for the job before it.
+The recaps waited for the other jobs and then ran one after another. No job had to wait for room.
+
+**Marks.** Agent-run, 12 December 2026. People's reference: the number of speakers, from AMI's
+annotation. Not agent-checked, not person-checked.
 
 ## Automated tests
 
@@ -1344,12 +1454,12 @@ nothing about how accurate a model is.
 |---|---|---|
 | Phone: `./gradlew testDebugUnitTest` | 186 tests on the JVM under Robolectric, the screens included | made by the tests |
 | Phone, when given the engines and files (see [DEVELOPMENT.md](DEVELOPMENT.md#tests)) | five more classes that run the real recognizer and speaker models, the model comparisons above among them | AMI, a TED talk |
-| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,080 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
+| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,130 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome | drawn meetings, made by the tools |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
 | The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check` | made by the tests |
-| The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip, a made-up library |
+| The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:
 they need Chrome and are run before a change to those pages is committed. Nor are the kind
@@ -1368,7 +1478,10 @@ Stated plainly, so that nothing above is taken for more than it is.
 - **The TED-LIUM figures are older than the current speech detector.**
 - **The summaries' accuracy**, on the phone and on the desktop.
 - **The rule by which the desktop names a known voice** as it stands today.
-- **Speed and memory of the speaker-by-speaker engine and of the summary model**, on open data.
+- **Speed and memory of the speaker-by-speaker engine and of the summary model**, on open data,
+  but for one two-minute excerpt in a cluster
+  ([Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)):
+  a whole meeting's time and memory are not measured.
 - **Rooms**: several people at one tile of a recorded meeting, told apart by voice.
 - **Words by one model and voices by another**: how long the two jobs take, and how much of a
   transcript is left without a voice.
@@ -1376,7 +1489,8 @@ Stated plainly, so that nothing above is taken for more than it is.
 - **Slides found in a real meeting recording**: how many are found, missed or made up, how close
   their times and boxes are. The thresholds of `desktop/audiocool_desktop/slides.py` have only
   been scored on drawn meetings ([Slides from a screen video](#slides-from-a-screen-video)).
-- **Live text with the default model on a GPU.**
+- **Live text with the default model on a GPU**, but in a cluster, with the JFK clip again and
+  again and another person's jobs beside it ([Live text](#live-text)).
 - **The Record page's capture on a real computer**: how much a Windows laptop's Chrome or Edge
   loses through the old graph, whether the new capture is whole there, what a muted
   microphone's track hands over in Chrome, and Safari at all. The runs above are on Linux, with
@@ -1390,11 +1504,12 @@ Stated plainly, so that nothing above is taken for more than it is.
 - **A deployment people sign in to, on GPUs, and as committed**: the chart has run on a kind
   cluster with the real proxy, provider and ingress, with candidates before the one committed
   ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)), and on one GPU with stage 1d
-  ([The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)); stage 1e's checks
-  did not run on a GPU. One person recording while another's jobs went on has run on the CPU
-  cluster with Parakeet on its processor (stage 1e), not on a GPU. Not tried on any cluster: two
-  GPUs for one pod, the summary model, TLS, a Gateway API route, a cluster that really has no
-  internet, two people recording at the same time, and a real phone paired with a deployment
-  (nor has a phone run against a signed-in server at all).
+  and stage 1e ([The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)), one
+  person recording while another's jobs went on among it, and the summary model and Pandemonium
+  on that one GPU with the speech model, on one excerpt. Not tried on any cluster: two GPUs for
+  one pod, a GPU's memory running short while other programs use it (the wait for room is tested
+  with stand-ins only), TLS, a Gateway API route, a cluster that really has no internet, two
+  people recording at the same time, and a real phone paired with a deployment (nor has a phone
+  run against a signed-in server at all).
 - **One sentence in the desktop's README has no run behind it that could be found**: that the
   diarizer got the number of speakers right in 14 of the 16 AMI test meetings.

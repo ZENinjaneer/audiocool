@@ -196,6 +196,7 @@ tests:
     asserts:
       - notExists: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]"}
       - notExists: {path: spec.template.spec.runtimeClassName}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM}}
 
   - it: asks for both GPUs of the node, for the speech models and the summary model
     set:
@@ -218,6 +219,16 @@ tests:
       - equal: {path: spec.template.spec.runtimeClassName, value: nvidia}
       - equal: {path: spec.template.spec.nodeSelector, value: {nvidia.com/gpu.present: "true"}}
       - equal: {path: "spec.template.spec.tolerations[0].key", value: nvidia.com/gpu}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM}}
+
+  - it: waits for a GPU with room when its GPUs are shared with other programs
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.waitForRoom: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM, value: "yes"}}
+      - equal: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]", value: 1}
 
   - it: gives the summary model a folder of its own with the volume's files in it
     set:
@@ -236,6 +247,37 @@ tests:
             mountPath: /opt/audiocool/desktop/.cache/summaries/gemma-4-26B_q4_0-it.gguf
             subPath: summaries/gemma-4-26B_q4_0-it.gguf
             readOnly: true
+
+  - it: runs the Pandemonium engine with the environment the models Job made, mounting nothing more
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, pandemonium]
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
+      # The server waits for the part, and its environment as this image's lock has it.
+      - equal:
+          path: "spec.template.spec.initContainers[0].args"
+          value: [text-reader, voiceprint, pandemonium, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+      - equal:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          value:
+            - {name: library, mountPath: /library}
+            - {name: settings, mountPath: /settings}
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  - it: leaves the Pandemonium engine out when the volume hasn't it
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
 
   - it: tells the Pair page the address people open it by
     asserts:

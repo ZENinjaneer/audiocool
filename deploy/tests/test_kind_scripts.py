@@ -241,6 +241,118 @@ def test_check_py_wants_a_clip_or_its_cluster(tmp_path):
     assert "--state, --app and --issuer are needed" in check_py("--clip", "x").stderr
 
 
+def test_check_py_wants_a_meeting_that_is_there(tmp_path):
+    assert "--meeting " + str(tmp_path / "none.wav") + ": there is no such file" in check_py("--meeting", str(tmp_path / "none.wav")).stderr
+    (tmp_path / "meeting.wav").write_bytes(b"RIFF")
+    assert "--state, --app and --issuer are needed" in check_py("--meeting", str(tmp_path / "meeting.wav")).stderr
+
+
+class Server:
+    """The routes check.py's --meeting uses, as the server answers them: a meeting sent is
+    transcribed, and then (``automatic``) its voices are told apart by Pandemonium, three of them;
+    each look at the meeting moves its jobs on a step."""
+
+    def __init__(self, offered: bool = True, automatic: bool = True):
+        import http.server
+        import threading
+
+        self.offered, self.automatic, self.calls, self.jobs, self.sessions = offered, automatic, [], [], set()
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def handle_any(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(size) if size else b""
+                server.calls.append((self.command, self.path.split("?")[0], len(body), self.headers.get("Authorization")))
+                if self.headers.get("Authorization") != "Bearer token-of-ada":
+                    return self.answer(401, {})
+                self.answer(*server.route(self.command, self.path.split("?")[0]))
+
+            do_GET = do_POST = do_DELETE = handle_any
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+
+    def route(self, method: str, path: str):
+        models = [{"id": "qwen3-asr", "device": "cuda"}] + ([{"id": "pandemonium", "device": "cuda"}] if self.offered else [])
+        if path == "/ui/api/info":
+            return 200, {"models": models, "speakerModel": "pandemonium" if self.offered else None}
+        if path == "/ui/api/import/media" and method == "POST":
+            self.sessions.add("s1")
+            self.jobs = [{"id": "j1", "kind": "transcribe", "model": "qwen3-asr", "status": "queued"}]
+            return 201, {"id": "s1", "created": True, "jobs": self.jobs}
+        if path == "/ui/api/sessions/s1/speakers" and method == "POST":
+            self.jobs.append({"id": "j2", "kind": "speakers", "model": "pandemonium", "status": "queued"})
+            return 200, {"jobs": self.jobs[-1:]}
+        if path == "/ui/api/sessions/s1" and method == "DELETE":
+            self.sessions.discard("s1")
+            return 200, {"deleted": "s1"}
+        if path == "/ui/api/sessions/s1" and "s1" in self.sessions:
+            for job in self.jobs:
+                if job["status"] != "done":
+                    job["status"] = {"queued": "running", "running": "done"}[job["status"]]
+                    if job["status"] == "done" and job["kind"] == "speakers":
+                        job["info"] = "3 voices heard."
+                    if job["status"] == "done" and job["kind"] == "transcribe" and self.automatic:
+                        self.jobs.append({"id": "j2", "kind": "speakers", "model": "pandemonium", "status": "queued"})
+                    break
+            told = any(j["kind"] == "speakers" and j["status"] == "done" for j in self.jobs)
+            return 200, {"jobs": self.jobs,
+                         "speakers": {"r1": [0, 1, 2, 1, 0]} if told else {},
+                         "who": {"turns": {"r1": {"model": "pandemonium", "voices": 3}} if told else {},
+                                 "voices": {"0": {"speechMs": 61000}, "1": {"speechMs": 37000}, "2": {"speechMs": 30000}} if told else {}}}
+        return 404, {}
+
+
+def load_check(monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("audiocool_kind_check", KIND / "check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    return module
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_check_py_meeting_has_pandemonium_tell_the_voices_apart(tmp_path, monkeypatch, capsys, automatic):
+    check = load_check(monkeypatch)
+    server = Server(automatic=automatic)
+    tokens = iter(["lapsed-token"] + ["token-of-ada"] * 10)  # the first has lapsed: another is fetched
+    (tmp_path / "meeting.wav").write_bytes(b"RIFF" + bytes(1000))
+    check.told_apart(server.url, lambda: next(tokens), tmp_path / "meeting.wav", 4)
+    out = capsys.readouterr().out
+    assert [ok for ok, _ in check.RESULTS] == [True] * 4, out
+    assert "Pandemonium tells 3 voices apart in meeting.wav, of the 4 people who speak in it" in out
+    assert "speakers job, pandemonium: done" in out and "61.0 s, 37.0 s, 30.0 s" in out
+    asked = ("POST", "/ui/api/sessions/s1/speakers") in [c[:2] for c in server.calls]
+    assert asked is not automatic
+    assert ("POST", "/ui/api/import/media", 1004) in [c[:3] for c in server.calls]
+    assert server.sessions == set()  # all went well: the meeting is deleted
+
+
+def test_check_py_meeting_without_pandemonium_sends_nothing(tmp_path, monkeypatch, capsys):
+    check = load_check(monkeypatch)
+    server = Server(offered=False)
+    (tmp_path / "meeting.wav").write_bytes(b"RIFF")
+    check.told_apart(server.url, lambda: "token-of-ada", tmp_path / "meeting.wav", None)
+    assert [ok for ok, _ in check.RESULTS] == [True, False]
+    assert "FAIL the server offers Pandemonium" in capsys.readouterr().out
+    assert [c[:2] for c in server.calls] == [("GET", "/ui/api/info")]
+
+
 def check_ids(tmp: Path, subuid: str, subgid: str, *more: str) -> str:
     (tmp / "subuid").write_text(subuid)
     (tmp / "subgid").write_text(subgid)
@@ -339,12 +451,35 @@ def test_wait_entrance_gives_up_and_says_where_to_look(tmp_path):
     assert "still answers 503" in done.stderr and "ingress-nginx" in done.stderr
 
 
+def test_up_sh_s_options_name_the_models_volume_s_parts(tmp_path):
+    done = bash("model_parts 0 0; model_parts 1 0; model_parts 0 1; model_parts 1 1", tmp_path)
+    assert done.stdout.split() == ["text-reader,voiceprint", "text-reader,voiceprint,summaries",
+                                   "text-reader,voiceprint,pandemonium", "text-reader,voiceprint,summaries,pandemonium"]
+    # What up.sh starts from is what its values files name.
+    for values in ("values.yaml", "values-gpu.yaml"):
+        assert yaml.safe_load((KIND / values).read_text())["models"]["parts"] == ["text-reader", "voiceprint"]
+    up = (KIND / "up.sh").read_text()
+    assert '--set "models.parts={$(model_parts $summaries $pandemonium)}"' in up
+
+
+@pytest.mark.parametrize("option", ["--pandemonium", "--summaries"])
+def test_up_sh_wants_the_gpus_for_what_runs_on_one(tmp_path, option):
+    full = {**{k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_"))},
+            "AUDIOCOOL_KIND_STATE": str(tmp_path / "state"), "KIND": "/bin/false", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    for tool in ("kubectl", "helm", "docker", "kind"):  # anything up.sh started would leave a mark
+        (tmp_path / tool).write_text(f"#!/bin/sh\ntouch {tmp_path}/started\nexit 9\n")
+        (tmp_path / tool).chmod(0o755)
+    done = subprocess.run(["bash", str(KIND / "up.sh"), option], env=full, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and f"{option} needs --gpu" in done.stderr
+    assert not (tmp_path / "started").exists() and not (tmp_path / "state").exists()
+
+
 def test_every_up_sh_option_named_is_one_it_takes():
     # (The kind cluster run of stage1e: values.yaml said "up.sh --speech carries Parakeet in", an
     # option up.sh doesn't have and would hand on to helm. carry-bundle.sh is the way.)
     up = (KIND / "up.sh").read_text()
     taken = set(re.findall(r"^\s*(--[a-z-]+)\)", up, re.M))
-    assert taken == {"--gpu", "--summaries"}
+    assert taken == {"--gpu", "--summaries", "--pandemonium"}
     root = KIND.parents[1]
     named = {}
     for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", root / "docs" / "EVALUATION.md"]:

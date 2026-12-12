@@ -49,7 +49,7 @@ import av
 
 from . import adts, media, screen
 from . import sessionfmt as fmt
-from .engines.base import SR
+from .engines.base import SR, Cancelled
 from .engines.live import LiveEngine, LiveSession
 from .library import Entry, Library, NotFound
 from .sessionfmt import BadInput
@@ -266,6 +266,9 @@ class StreamManager:
         self._live_lock = threading.Lock()  # one thread in the live engine at a time
         self._live_state = "off" if live is None else "idle"  # idle, loading, ready or failed
         self._live_error: str | None = None
+        #: While the live engine's model waits for a GPU with room for it (``_load_live``): what it
+        #: waits for, a line for people, which each stream's state says (``live.waiting``).
+        self._live_waiting: str | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
@@ -411,6 +414,10 @@ class StreamManager:
             model = self.live_model(stream.owner)
             live = {"state": shown, "model": model[1] if model else None,
                     "error": self._live_error if self._live_state == "failed" else stream.live_note}
+            if shown == "loading" and self._live_waiting is not None:
+                # Its model waits for a GPU with room for it (where the server waits for room): the
+                # recording goes on, and the live text starts once a GPU has room.
+                live["waiting"] = self._live_waiting
         return {
             "id": stream.id, "sessionId": stream.session_id, "recordingId": stream.rec_id,
             "offset": stream.offset, "durable": stream.durable,
@@ -624,20 +631,50 @@ class StreamManager:
         threading.Thread(target=self._load_live, name="live-text-load", daemon=True).start()
 
     def _load_live(self) -> None:
+        with self._lock:
+            serves = set(self._streams)  # the recordings it is loaded for
+
+        def unwanted() -> bool:
+            return self._stop.is_set() or not any(stream_id in self._streams for stream_id in serves)
+
         try:
             if self._before_live is not None:
                 self._before_live()
-            self.live.load()
+            # Where the server waits for room (gpus.py), the model may wait for a GPU with room for
+            # it, for as long as the recordings it is loaded for go on, and each stream's state says
+            # so meanwhile (``_wait_for_room``). The recordings go on all the while: their sound is
+            # written as it arrives, whatever the live text does, and only the live text waits.
+            self.live.load(cancelled=unwanted, waiting=self._wait_for_room)
+        except Cancelled:
+            # Its recordings have ended, or the server is stopping, while it waited: no live text is
+            # wanted for them now. A recording that began meanwhile has it loaded again, for itself.
+            with self._lock:
+                self._live_state, self._live_waiting = "idle", None
+                again = bool(self._streams) and not self._stop.is_set()
+            if again:
+                self._look_after()
+            return
         except Exception as e:  # noqa: BLE001 - no live text; the recording goes on
             log.warning("Live text isn't available: %s", e)
             with self._lock:
                 self._live_state, self._live_error = "failed", (str(e).splitlines()[0][:300] if str(e) else type(e).__name__)
+                self._live_waiting = None
             return
         with self._lock:
-            self._live_state = "ready"
+            self._live_state, self._live_waiting = "ready", None
             unused = not self._streams
         if unused:
             self._rest_live()
+
+    def _wait_for_room(self, said: str | None) -> None:
+        """While the live engine's model waits for a GPU with room for it: what it waits for, for
+        the streams' state, and None once it has one. The summary model is let go of again each
+        time, as before the live text loads (``before_live``): a reply for the phone that was being
+        written then kept it."""
+        if said is not None and self._before_live is not None:
+            self._before_live()
+        with self._lock:
+            self._live_waiting = said
 
     def _rest_live(self) -> None:
         """Unloads the live engine when no stream is left, so the jobs that follow have the

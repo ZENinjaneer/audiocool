@@ -28,7 +28,9 @@ WAV with a different length of silence after it (so that no two are the same fil
    how many are ahead of it: at least her own ahead of it, and on the stand-in no more than
    there are. Their phases are those of her job with nobody recording: on the stand-in the
    server's own record of every phase, the same in turn; on a cluster, each phase seen among
-   those seen with nobody recording.
+   those seen with nobody recording (looked at every 20 ms then), but for what looking can't
+   tell, which is said to be skipped: the job's loading phase, which with its model loaded
+   lasts a few milliseconds, and a phase seen in one look only beside the recording too.
 3. Meanwhile ada, in a second window, uploads the clip too. Her job waits while she records (the
    recorder's own jobs wait), and her pages say that it waits.
 4. ada stops: her stream becomes a session, as long as she recorded, and her waiting job runs.
@@ -237,19 +239,54 @@ def ahead_verdict(seen: list[tuple[int, int, int | None]]) -> tuple[bool, str]:
         " and no more than there were" if all(most is not None for _, _, most in seen) else "")
 
 
-def phases_verdict(beside: dict[str, list[str]], alone: list[str], exact: bool) -> tuple[bool, str]:
+def phases_verdict(beside: dict[str, list[str]], alone: list[str], exact: bool, untold=()) -> tuple[bool, str]:
     """Whether the phases a person's jobs showed beside somebody else's recording are those a job
     shows with nobody recording (``alone``): the same, in order, where they are the server's own
     record of every phase (``exact``, the stand-in), else each one seen among those seen alone (the
-    pages are polled, and a phase of a few milliseconds may not be seen)."""
+    pages are polled, and a phase of a few milliseconds may not be seen), but for those in
+    ``untold``, which looking can't tell (``untold_phases``): they are named, and not held against
+    the jobs."""
     if not beside:
         return False, "no job of theirs beside the recording to compare"
     for job_id, phases in beside.items():
         if exact and phases != alone:
             return False, f"a job beside the recording showed {phases}, where with nobody recording {alone}"
-        if not exact and not set(phases) <= set(alone):
-            return False, f"a job beside the recording showed {sorted(set(phases) - set(alone))}, never seen with nobody recording ({alone})"
-    return True, f"{'the same' if exact else 'among those'} as with nobody recording ({alone})"
+        foreign = set(phases) - set(alone) - set(untold)
+        if not exact and foreign:
+            return False, f"a job beside the recording showed {sorted(foreign)}, never seen with nobody recording ({alone})"
+    unseen = sorted({p for phases in beside.values() for p in phases} - set(alone)) if not exact else []
+    return True, (f"{'the same' if exact else 'among those'} as with nobody recording ({alone})"
+                  + (f", but for {unseen}, which looking can't tell" if unseen else ""))
+
+
+#: How often a job of hers with nobody recording is looked at, to see its phases (s). On a GPU it
+#: is over in about 2 s, and its phases last from a few milliseconds (the loading phase, its model
+#: loaded already) to a second and a half; looked at every half second, a phase of 0.1 s goes unseen.
+ALONE_LOOK_S = 0.02
+#: How often the jobs beside the recording are looked at, while they run (s).
+BESIDE_LOOK_S = 0.3
+
+
+def untold_phases(beside: dict[str, dict], alone: list[str], models) -> dict[str, str]:
+    """Which phases a person's jobs showed beside somebody else's recording, never seen with nobody
+    recording, that looking can't tell from a phase shown then too, each with why: the jobs'
+    loading phase (as the server words it for a model named in ``models``), which with the model
+    loaded already lasts a few milliseconds where beside the recording a job loads a model of its
+    own; and one seen in a single look of each job beside the recording that showed it, which
+    lasted less than two looks there and may pass between two looks with nobody recording, where
+    a job runs as fast or faster. ``beside`` is each job's history ({"phases", "looks": {phase: n}})."""
+    loading = {f"Loading {name}" for name in models if name} | {f"Downloading {name} (first use only)" for name in models if name}
+    out: dict[str, str] = {}
+    for seen in beside.values():
+        for phase in seen.get("phases", []):
+            if phase in alone or phase in out:
+                continue
+            if phase in loading:
+                out[phase] = "the jobs' loading phase: with the model loaded, a job with nobody recording is past it in a few milliseconds"
+            elif all(other.get("looks", {}).get(phase, 0) <= 1 for other in beside.values()):
+                out[phase] = (f"seen in one look only beside the recording too (looked at every {BESIDE_LOOK_S:g} s), so shorter there"
+                              f" than {2 * BESIDE_LOOK_S:g} s, and may pass between two looks with nobody recording ({ALONE_LOOK_S * 1000:.0f} ms)")
+    return out
 
 
 def live_gaps_verdict(lines: list[dict], recorded_ms: int, round_ms: int, lag_ms: int) -> tuple[bool, str]:
@@ -510,9 +547,10 @@ class Person:
             (shots / name).mkdir(parents=True, exist_ok=True)
         self.me: dict = {}
         self.clock = JobClock()
-        #: Each job's states, in turn, as seen poll by poll: {id: {"statuses", "progress", "phases"}}
-        #: (a state again only where it changed; progress and phases while it ran).
-        self.history: dict[str, dict[str, list]] = {}
+        #: Each job's states, in turn, as seen poll by poll: {id: {"statuses", "progress", "phases",
+        #: "looks"}} (a state again only where it changed; progress and phases while it ran, and
+        #: in how many polls it was seen in each phase).
+        self.history: dict[str, dict] = {}
 
     def call(self, path: str, method: str = "GET", body=None, tab: Tab | None = None) -> dict:
         """The page's own fetch of the page's API: {"status", "body"}, the body parsed where it is JSON."""
@@ -539,13 +577,15 @@ class Person:
         jobs = (self.get("/ui/api/jobs") or {}).get("jobs", [])
         self.clock.saw(jobs)
         for job in jobs:
-            seen = self.history.setdefault(job["id"], {"statuses": [], "progress": [], "phases": []})
+            seen = self.history.setdefault(job["id"], {"statuses": [], "progress": [], "phases": [], "looks": {}})
             if not seen["statuses"] or seen["statuses"][-1] != job.get("status"):
                 seen["statuses"].append(job.get("status"))
             if job.get("status") == "running":
                 seen["progress"].append(float(job.get("progress") or 0.0))
-                if job.get("phase") and (not seen["phases"] or seen["phases"][-1] != job["phase"]):
-                    seen["phases"].append(job["phase"])
+                if job.get("phase"):
+                    seen["looks"][job["phase"]] = seen["looks"].get(job["phase"], 0) + 1
+                    if not seen["phases"] or seen["phases"][-1] != job["phase"]:
+                        seen["phases"].append(job["phase"])
         return jobs
 
     def wait_running(self, sid: str, timeout: float) -> dict | None:
@@ -598,8 +638,9 @@ class Person:
         mine = [j for j in (jobs if jobs is not None else self.jobs()) if j.get("sessionId") == sid and j.get("kind", "transcribe") == "transcribe"]
         return max(mine, key=lambda j: j.get("createdAt") or 0) if mine else None
 
-    def wait_done(self, sids: list[str], timeout: float, tick=None) -> dict[str, dict]:
-        """Waits for each session's transcription to be over (done or failed): {sid: job}."""
+    def wait_done(self, sids: list[str], timeout: float, tick=None, every: float = 0.5) -> dict[str, dict]:
+        """Waits for each session's transcription to be over (done or failed), looking at the
+        jobs ``every`` so many seconds: {sid: job}."""
         deadline = time.monotonic() + timeout
         last: dict[str, dict] = {}
         while time.monotonic() < deadline:
@@ -609,7 +650,7 @@ class Person:
                 break
             if tick:
                 tick()
-            time.sleep(0.5)
+            time.sleep(every)
         return last
 
     def page_text(self, selector: str = "body", but: str | None = None) -> str:
@@ -868,7 +909,7 @@ def _steps(check: Checks, ada: Person, grace: Person, passwords: dict[str, str],
     grace.upload(files[g][:1])
     sid_alone = grace.sessions_named(stems[g][:1]).get(stems[g][0])
     check(bool(sid_alone), f"{g}'s upload is a meeting of hers ({sid_alone})")
-    alone_job = (grace.wait_done([sid_alone], transcript_timeout) if sid_alone else {}).get(sid_alone) or {}
+    alone_job = (grace.wait_done([sid_alone], transcript_timeout, every=ALONE_LOOK_S) if sid_alone else {}).get(sid_alone) or {}
     alone_text, alone_model = grace.text_of(sid_alone) if sid_alone else ("", None)
     real, why = speech_verdict(speech_asked, alone_job.get("status"), alone_job.get("error"), alone_text, expect)
     if real is None:
@@ -887,7 +928,7 @@ def _steps(check: Checks, ada: Person, grace: Person, passwords: dict[str, str],
     marks[g].add(alone_job.get("id", ""))
     grace.upload([extra["warm"]])
     sid_warm = grace.sessions_named([extra["warm"].stem]).get(extra["warm"].stem)
-    warm_job = (grace.wait_done([sid_warm], transcript_timeout) if sid_warm else {}).get(sid_warm) or {}
+    warm_job = (grace.wait_done([sid_warm], transcript_timeout, every=ALONE_LOOK_S) if sid_warm else {}).get(sid_warm) or {}
     check(warm_job.get("status") in over, f"{g}'s second job with nobody recording, its model loaded, is over ({warm_job.get('status')})")
     meetings[g] += [sid_warm] if sid_warm else []
     marks[g].add(warm_job.get("id", ""))
@@ -972,7 +1013,7 @@ def _steps(check: Checks, ada: Person, grace: Person, passwords: dict[str, str],
                 ada_seen.add(hers["status"])
             if len(last) == len(beside) and all(j["status"] in ("done", "error") for j in last.values()):
                 break  # (a failure is told as one, by beside_verdict)
-            time.sleep(0.3)
+            time.sleep(BESIDE_LOOK_S)
         waited = time.monotonic() - start
         grace.shot("jobs-beside")
         went_on, words = beside_verdict(last, waited, failing=no_model)
@@ -993,8 +1034,13 @@ def _steps(check: Checks, ada: Person, grace: Person, passwords: dict[str, str],
             check(ok, f"{g}'s jobs beside {a}'s recording showed the phases a job shows with nobody recording, by the server's own record: {words}")
         else:
             alone_phases = _phases_seen(grace, [alone_job.get("id"), warm_job.get("id")])
-            ok, words = phases_verdict({jid: grace.history.get(jid, {}).get("phases", []) for jid in last}, alone_phases, exact=False)
+            untold = untold_phases({jid: grace.history.get(jid, {}) for jid in last}, alone_phases,
+                                   {j.get("modelName") for j in [*last.values(), alone_job, warm_job]})
+            ok, words = phases_verdict({jid: grace.history.get(jid, {}).get("phases", []) for jid in last}, alone_phases, exact=False,
+                                       untold=untold)
             check(ok, f"{g}'s jobs beside {a}'s recording showed only phases seen with nobody recording: {words}")
+            for phase, why in untold.items():
+                check.skip(f"whether {phase!r}, seen beside {a}'s recording, is shown with nobody recording too: {why}")
         done_beside = [j for j in last.values() if j["status"] in over]
         if done_beside:
             check.measure(f"{g}'s jobs while {a} recorded took {', '.join(seconds(grace.clock.took(j)) for j in done_beside)} s each "

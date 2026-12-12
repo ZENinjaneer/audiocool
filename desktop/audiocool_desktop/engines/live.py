@@ -17,6 +17,7 @@ transcript, and only one model is ever loaded.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -24,7 +25,8 @@ from typing import Callable, Protocol
 
 import numpy as np
 
-from .base import SR, Engine, _never, _noop, is_gpu_failure
+from .. import gpus
+from .base import SR, Cancelled, Engine, _never, _noop, is_gpu_failure
 from .segmenter import Word, build_segments, drop_fillers, join_words
 
 log = logging.getLogger(__name__)
@@ -92,8 +94,10 @@ class LiveEngine:
     def loaded(self) -> bool:
         return True
 
-    def load(self) -> None:
-        """Gets the model ready. May take minutes the first time (a download)."""
+    def load(self, cancelled: Callable[[], bool] = _never, waiting: Callable[[str | None], None] | None = None) -> None:
+        """Gets the model ready. May take minutes the first time (a download), or longer where it
+        waits for a GPU with room for it (gpus.py's WAIT_FOR_ROOM): ``waiting`` is told so
+        meanwhile, and ``cancelled`` ends that wait (engines' Cancelled)."""
 
     def unload(self) -> None:
         pass
@@ -348,7 +352,8 @@ class RerunLive(LiveEngine):
     def loaded(self) -> bool:
         return self._engine is not None and self._engine.loaded
 
-    def load(self) -> None:
+    def load(self, cancelled: Callable[[], bool] = _never, waiting: Callable[[str | None], None] | None = None) -> None:
+        # (Its engine is its own, on the device it picks: nothing here waits for a GPU with room.)
         if self.loaded:
             return
         device = self._pick_device()
@@ -429,8 +434,12 @@ class SharedLive(RerunLive):
     """
 
     def __init__(self, registry, wanted: Callable[[], str | None], detector: Callable[[], Detector],
-                 busy: Callable[[], bool] = lambda: False, max_phrase_s: float = MAX_PHRASE_S, rerun_s: float = RERUN_S):
+                 busy: Callable[[], bool] = lambda: False, max_phrase_s: float = MAX_PHRASE_S, rerun_s: float = RERUN_S,
+                 room_line: Callable[[], str | None] = lambda: None):
         self.registry, self._wanted, self._busy, self._detector = registry, wanted, busy, detector
+        #: Where the server waits for room: what the job that has the engine waits for, while it
+        #: waits for a GPU with room (App._until_room), for the live text to say as it waits for it.
+        self._room_line = room_line
         self.max_phrase_s, self.rerun_s = max_phrase_s, rerun_s
         self._model: str | None = None  # the model in use, from loading until the last stream has ended
         self._able: dict[str, bool] = {}
@@ -482,13 +491,45 @@ class SharedLive(RerunLive):
     def loaded(self) -> bool:
         return self._model is not None and self.registry.is_loaded(self._model)
 
-    def load(self) -> None:
-        while self._busy():  # a job has the engine: it is let finish, then live text begins
-            time.sleep(0.25)
-        if self.loaded:
+    def load(self, cancelled: Callable[[], bool] = _never, waiting: Callable[[str | None], None] | None = None) -> None:
+        if not self.registry.wait_for_room:
+            while self._busy():  # a job has the engine: it is let finish, then live text begins
+                time.sleep(0.25)
+            if self.loaded:
+                return
+            model = self._model or self.choice()
+            self.registry.engine(model, starting=True)
+            self._model = model
             return
+        # Where the server waits for room (gpus.WAIT_FOR_ROOM), the model is looked for a GPU with
+        # room for once a second, each look a try of its own (gpus.until_room), for as long as
+        # ``cancelled`` doesn't say that what it is for has ended, and ``waiting`` is told
+        # meanwhile what it waits for.
         model = self._model or self.choice()
-        self.registry.engine(model, starting=True)
+        spec = self.registry.specs[model]
+        wait = gpus.RoomWait(spec.name, spec.gpu_mib)
+        if waiting is not None:
+            # Once a GPU has room, the model is loaded there, which takes a while: the live text
+            # is starting then, and no longer waits for room.
+            wait.found = lambda: waiting(None)
+
+        def attempt() -> None:
+            while self._busy():
+                # A job has the engine: it is let finish. One that waits for a GPU with room has it
+                # only while it looks, and is then put off (App._until_room): meanwhile this says
+                # what it waits for.
+                if cancelled():
+                    raise Cancelled()
+                if waiting is not None:
+                    waiting(self._room_line())
+                time.sleep(0.25)
+            if not self.loaded:
+                self.registry.engine(model, starting=True, cancelled=cancelled, room=wait)
+
+        try:
+            gpus.until_room(attempt, wait, cancelled, math.inf, waiting)
+        except gpus.Cancelled:
+            raise Cancelled() from None
         self._model = model
 
     def unload(self) -> None:
@@ -510,9 +551,9 @@ class SharedLive(RerunLive):
 
 
 def default_live(registry, wanted: Callable[[], str | None] = lambda: None, busy: Callable[[], bool] = lambda: False,
-                 detector: Callable[[], Detector] | None = None) -> LiveEngine:
+                 detector: Callable[[], Detector] | None = None, room_line: Callable[[], str | None] = lambda: None) -> LiveEngine:
     """Live text as the app has it: from the registry's models (see ``SharedLive``), each stream
     with a Silero speech detector of its own."""
     if detector is None:
         from .vad import StreamDetector as detector
-    return SharedLive(registry, wanted, detector, busy)
+    return SharedLive(registry, wanted, detector, busy, room_line=room_line)

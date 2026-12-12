@@ -189,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     # and an engine is made with none.
     registry = Registry(default_specs(glossary=(lambda: config.glossary) if verifier is None else None,
                                       pandemonium_python=config.pandemonium_python))
+    if registry.wait_for_room:
+        logging.getLogger("audiocool_desktop.gpus").info(
+            "No model is loaded on a GPU without room for it: what wants one waits for a GPU to have room (AUDIOCOOL_GPU_WAIT_FOR_ROOM)")
     # Signed in, the server's own library is nobody's: each space picks up its own streams.
     app = App(config, registry, start_worker=verifier is None, recover_streams=verifier is None)
     if verifier is not None:

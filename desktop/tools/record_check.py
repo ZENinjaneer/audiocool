@@ -565,8 +565,13 @@ class Chrome:
     the microphone has to be allowed with ``allow_microphone``. ``switches`` are further ones."""
 
     def __init__(self, wav: Path, profile: Path, binary: str, prompts: bool = True, switches: tuple[str, ...] = ()):
+        # --password-store=basic: the profile is made for the check and thrown away after, and
+        # left to itself Chrome asks the desktop's keyring over D-Bus for the key its cookies are
+        # kept with as its first page loads. Where a session bus answers and no keyring does,
+        # that first page waits for D-Bus to give up: 18 to 25 s on one machine, of the 30 s a
+        # check gives a step.
         self.process = subprocess.Popen([
-            binary, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
+            binary, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}", "--password-store=basic",
             "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars", "--mute-audio",
             *(["--use-fake-ui-for-media-stream"] if prompts else []), "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}%noloop",
             "--autoplay-policy=no-user-gesture-required", *switches, "about:blank",

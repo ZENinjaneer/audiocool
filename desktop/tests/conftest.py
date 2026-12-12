@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["AUDIOCOOL_LAN_IPS"] = "192.168.1.20"
+# A server set to wait for a GPU with room (gpus.WAIT_FOR_ROOM) only where a test says so.
+os.environ.pop("AUDIOCOOL_GPU_WAIT_FOR_ROOM", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -92,7 +94,8 @@ class Env:
         # Live text for streams from a fake engine too (a tone is a phrase): a stand-in with an
         # engine of its own, or, with shared_live, the registry's own model as the app has it.
         if self.shared_live:
-            self.live = default_live(self.registry, wanted=lambda: self.config.live_model, busy=lambda: self.app.jobs.busy, detector=EnergyDetector)
+            self.live = default_live(self.registry, wanted=lambda: self.config.live_model, busy=lambda: self.app.jobs.busy, detector=EnergyDetector,
+                                     room_line=lambda: self.app._room_line)
         else:
             self.live = FakeLive()
         # Who is who without models: a reader that knows the tests' names, and tones for voices.

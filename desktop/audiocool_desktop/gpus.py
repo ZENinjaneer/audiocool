@@ -13,16 +13,25 @@ own order puts the fastest first), so a number in CUDA_VISIBLE_DEVICES means the
 
 Where nvidia-smi isn't there or can't say, no GPU is chosen: a speech model goes on CUDA's first
 GPU, and the programs see every GPU this process does.
+
+Where no GPU has room for a model, the server looks again for a little while (WAIT_S) and then
+loads it on the GPU with the most free memory anyway (``choose``). A server that shares its GPUs
+with other programs can be set never to (WAIT_FOR_ROOM): what wants the model then looks again
+until a GPU has room for it, and says so meanwhile (``RoomWait``): a job between times when it is
+put off (App._until_room), the live text once a second. Each look is a try of its own, so that no
+lock is held while it waits.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import os
+import random
 import subprocess
 import time
 from dataclasses import dataclass, replace
-from typing import Callable, Mapping
+from typing import Callable, Mapping, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +43,61 @@ ORDER = "PCI_BUS_ID"
 WAIT_S = 20.0
 #: How often to look again meanwhile.
 EVERY_S = 1.0
+#: The setting, in the server's environment, for a server whose GPUs other programs use too: "1"
+#: (or "yes", "true", "on") and no model is ever loaded on a GPU that hasn't room for it. Loaded
+#: there anyway, as it is after WAIT_S without the setting, a model can push another program's work
+#: on that GPU out of memory, or run out itself, as two of the models together don't fit a 24 GB
+#: GPU at their peaks. With it, a job whose model finds no GPU with room is put off and looks
+#: again later, for as long as it takes, while the jobs after it go on, and says meanwhile what it
+#: waits for; a cancel ends the wait. A model that no GPU here can hold isn't waited for (TooLarge). The live text of a recording waits to start for as long as the
+#: recording goes on. What can't be cancelled (a reply for the phone, a round of live text whose
+#: model was unloaded meanwhile) is refused after WAIT_S instead. Unset, everything is as it was.
+WAIT_FOR_ROOM = "AUDIOCOOL_GPU_WAIT_FOR_ROOM"
+#: Where room comes free on a GPU after a wait, the model is loaded only after a random while of
+#: this many seconds and another look that finds the room still there: another program waiting
+#: for the same memory, another copy of AudioCool say, sees it come free as well, and of two that
+#: look once a second, the one that waits less has it. That narrows the race between them but
+#: can't close it: what one has begun to load may not show in nvidia-smi yet when the other looks.
+SETTLE_S = (0.5, 3.0)
+#: What of a GPU's memory is never free, in MiB, even where no other program uses the GPU: what
+#: the driver keeps for itself (nvidia-smi counts it as used: a few hundred MiB on today's cards),
+#: and this server's own CUDA context (some 300 MiB, from the first time it uses the GPU). Where
+#: the server waits for room, a model that needs more than a GPU's memory in all less this would
+#: wait for good: the summary model's 14.8 GB on a T4 of 15 GB, Qwen3-ASR's 12 GB on a card of 12
+#: GB. It is refused at once instead (TooLarge). The figure is a round one, on the side of waiting:
+#: a model that might just fit is left to wait.
+RESERVE_MIB = 512
+
+T = TypeVar("T")
+
+
+def waits_for_room(environ: Mapping[str, str] = os.environ) -> bool:
+    """Whether the server is set never to load a model on a GPU without room for it (WAIT_FOR_ROOM)."""
+    return environ.get(WAIT_FOR_ROOM, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class NoRoom(RuntimeError):
+    """No GPU has room for a model that isn't to be loaded without it (WAIT_FOR_ROOM), and the time
+    to look for one is up (``until_room``)."""
+
+
+class Cancelled(Exception):
+    """What wanted a GPU with room for a model was cancelled while it waited for one (``until_room``)."""
+
+
+class TooLarge(RuntimeError):
+    """A model needs more of a GPU's memory than any GPU here can ever have free: its memory in
+    all, less what is always in use (RESERVE_MIB)."""
+
+
+class NoRoomYet(Exception):
+    """No GPU has room for a model just now (``RoomWait.look``): look again in ``again_s``
+    seconds. ``line`` says so, for people. ``settling``: a GPU has room again after a wait, and is
+    looked at once more before it is taken (SETTLE_S)."""
+
+    def __init__(self, line: str, again_s: float, settling: bool = False):
+        super().__init__(line)
+        self.line, self.again_s, self.settling = line, again_s, settling
 
 
 @dataclass(frozen=True)
@@ -137,6 +201,115 @@ def choose(read: Callable[[], list[Gpu] | None], need_mib: int, wait_s: float | 
                         need_mib / 1024, most.index, most.free_mib / 1024)
             return most
         time.sleep(EVERY_S)
+
+
+class RoomWait:
+    """A wait for a GPU with room for a model, where the server waits for room (WAIT_FOR_ROOM). It
+    is made of looks (``look``), each in a try of its own (Registry.engine, Summaries.start),
+    whoever makes them and however far apart: a job that is put off and tried again (App), the
+    live text that looks again while its recording goes on (SharedLive). What has been seen is
+    kept from one look to the next: whether it has begun to wait, the line that says so, when a
+    look last found no room, and a GPU that has had room since. The jobs that wait for the same
+    model share one (App._until_room)."""
+
+    def __init__(self, what: str, need_mib: int, settle: Callable[[], float] | None = None):
+        self.what, self.need_mib = what, need_mib
+        self._settle = settle or (lambda: random.uniform(*SETTLE_S))
+        #: When it began to wait: the first look that found no GPU with room (None: not waiting).
+        self.began: float | None = None
+        #: What it waits for, a line for people, and the most that one GPU has free, in GB.
+        self.line = ""
+        self.free_gb = 0.0
+        #: When a look last found no GPU with room, or nvidia-smi couldn't say once the wait had
+        #: begun (None: none has since a GPU had room, or none has looked).
+        self.looked_at: float | None = None
+        #: Told as a look gives the GPU for the model, before the model is loaded there: what was
+        #: said while it waited is put back (the live text's line, a job's phase).
+        self.found: Callable[[], None] | None = None
+        self._until: float | None = None  # a GPU has had room since the wait: taken if it still has, after this
+        self._blind = False  # nvidia-smi has failed to say since the wait began (the log says so once)
+
+    def look(self, read: Callable[[], list[Gpu] | None]) -> Gpu | None:
+        """The GPU with the most free memory that has room for the model, as ``read`` (``query``)
+        says now; NoRoomYet where none has. None where it can't say, as without the setting, but
+        only until the wait has begun: then a reading that fails is no room yet. Where a GPU has
+        room again after a wait, it is given only once a look after a random while (SETTLE_S) finds
+        it still has. TooLarge where no GPU can ever have that much free (RESERVE_MIB). The log says
+        so as the wait begins and as it ends, and not at each look."""
+        gpus = read()
+        now = time.monotonic()
+        if not gpus:
+            if self.began is None:
+                return self._give(None)
+            if not self._blind:
+                self._blind = True
+                log.info("nvidia-smi doesn't say what the GPUs have free just now: %s goes on waiting for room", self.what)
+            self._until, self.looked_at = None, now
+            raise NoRoomYet(self.line, EVERY_S)
+        self._blind = False
+        largest = max(gpus, key=lambda gpu: gpu.total_mib)
+        if self.need_mib > largest.total_mib - RESERVE_MIB:
+            raise TooLarge(f"{self.what} needs {self.need_mib / 1024:.1f} GB of a GPU's memory free, more than any GPU here can have "
+                           f"(the largest has {largest.total_mib / 1024:.1f} GB in all, about {RESERVE_MIB / 1024:.1f} GB of it never free)")
+        found = best(gpus, self.need_mib)
+        if found is None:
+            most = max(gpus, key=lambda gpu: gpu.free_mib)
+            # (What is free is rounded down: a GPU short of room never says it has what is needed.)
+            self.free_gb = math.floor(most.free_mib / 1024 * 10) / 10
+            self.line = f"Waiting for room on a GPU: {self.free_gb:.1f} of the {self.need_mib / 1024:.1f} GB it needs are free"
+            self._until, self.looked_at = None, now
+            if self.began is None:
+                self.began = now
+                log.info("No GPU has the %.1f GB free that %s needs (the most is %.1f GB, on GPU %d): it waits for one to have it",
+                         self.need_mib / 1024, self.what, self.free_gb, most.index)
+            raise NoRoomYet(self.line, EVERY_S)
+        self.looked_at = None
+        if self.began is not None:
+            if self._until is None:
+                self._until = now + max(0.0, self._settle())
+            if now < self._until:
+                raise NoRoomYet(self.line, self._until - now, settling=True)
+            log.info("GPU %d has room for %s now (%.1f GB free), after %.0f s", found.index, self.what, found.free_mib / 1024,
+                     now - self.began)
+            self.began, self._until = None, None
+        return self._give(found)
+
+    def _give(self, gpu: Gpu | None) -> Gpu | None:
+        """``gpu``, for the model to be loaded on (None: on CUDA's first, where nvidia-smi can't
+        say), once ``found`` has been told."""
+        if self.found is not None:
+            self.found()
+        return gpu
+
+    def give_up(self) -> None:
+        """What waited no longer does, without a GPU (it was cancelled, say): the log says so."""
+        if self.began is not None:
+            log.info("%s no longer waits for a GPU with room, after %.0f s", self.what[:1].upper() + self.what[1:],
+                     time.monotonic() - self.began)
+        self.began, self._until = None, None
+
+
+def until_room(attempt: Callable[[], T], wait: RoomWait, cancelled: Callable[[], bool] = _never, wait_s: float | None = None,
+               tell: Callable[[str], None] | None = None) -> T:
+    """``attempt``, a try that looks once with ``wait`` (Registry.engine, say), again and again
+    until it doesn't raise NoRoomYet, and what it gives then. Nothing is held between the tries:
+    each takes and lets go of its own lock. ``tell`` is told each time what it waits for. A cancel
+    ends it with Cancelled, and the end of ``wait_s`` (WAIT_S; ``math.inf``: no end) with NoRoom."""
+    give_up = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
+    while True:
+        try:
+            return attempt()
+        except NoRoomYet as e:
+            if tell is not None:
+                tell(e.line)
+            if cancelled():
+                wait.give_up()
+                raise Cancelled(f"{wait.what} was cancelled while it waited for a GPU with room") from None
+            if not e.settling and time.monotonic() >= give_up:
+                wait.give_up()
+                raise NoRoom(f"No GPU has the {wait.need_mib / 1024:.1f} GB free that {wait.what} needs just now "
+                             f"(the most one has is {wait.free_gb:.1f} GB)") from None
+            time.sleep(e.again_s)
 
 
 def environment(cuda: int | None, environ: Mapping[str, str] = os.environ) -> dict[str, str]:

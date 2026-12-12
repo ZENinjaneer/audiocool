@@ -101,6 +101,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
+| Never loading a model on a GPU without room for it, for a server whose GPUs other programs use too | `$AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (see "Waiting for room instead" under [Hosting it on a server](#hosting-it-on-a-server)) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
 another for testing).
@@ -229,6 +230,67 @@ Pandemonium fails and says so, and the summary model doesn't start and says how 
 has been loaded on, until the server stops. Jobs still run one at a time, however many GPUs
 there are.
 
+**Waiting for room instead.** A model loaded on a GPU without room for it can push another
+program's work there out of memory: two of these models together don't fit a 24 GB GPU at their
+peaks. On a server whose GPUs other programs use too, set `AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (or
+`yes`, `true`, `on`; the chart's `gpu.waitForRoom`), and no model is ever loaded on a GPU that
+hasn't room for it, nor is a speech model left loaded by an earlier job taken up again, by a job
+or a recording, where its GPU no longer has room for it: it is let go of, and loaded again once
+a GPU has room. What wants a model waits instead, and has the first GPU to have room:
+
+- A job (a transcription, Pandemonium's speaker turns, a recap's summary model) waits for as long
+  as it takes without holding up anything else: it looks once, and where no GPU has room it is
+  put off for ten seconds, queued again, and looks again then. So it has the job worker for a
+  look only, however many jobs wait, and the jobs after it go on, as does a recording's live
+  text. Of the jobs that wait for the same model, one looks at a time, and the others go by its
+  look; when a recording ends, letting go of its live text's model, they look again at once. A
+  job's step on the Jobs page, the session's page and the recap's tab says what it waits for
+  while it is queued: "Waiting for room on a GPU: 9.1 of the 12.0 GB it needs are free" (the most
+  that one GPU has free; no GPU or anybody's work is named). Cancelling the job ends the wait.
+  Before a speech job looks, the summary model is stopped unless it is writing a reply: a reply
+  for the phone may have kept it, or started it, since the job began.
+- With the setting, a model whose budget no GPU here can hold doesn't run on the GPUs at all: a
+  job for it fails at once and says so. Some of a GPU's memory is never free (what the driver
+  keeps, and the server's own CUDA context: about half a gigabyte is allowed for them), so a GPU
+  holds a model only where its memory in all, less that, is at least the model's budget. A
+  Qwen3-ASR job on a 12 GB card fails ("Qwen3-ASR 1.7B needs 12.0 GB of a GPU's memory free,
+  more than any GPU here can have (the largest has 12.0 GB in all, about 0.5 GB of it never
+  free)"), where without the setting the model is loaded after the 20 seconds and may run, with
+  less to spare; so does a recap on a T4, whose 15 GB, less that half gigabyte, are short of the
+  summary model's 14.8 GB.
+- A recording never waits: its sound is taken and kept as it arrives, whatever the live text does.
+  Where no GPU has room for the live text's model, the live text waits, for as long as the
+  recordings it is being loaded for go on, and the Record page says *Live text waits for room on a
+  GPU*, *the recording goes on* (the stream's state has the line as `live.waiting`). As soon as a
+  GPU has room the page says *Live text is starting…* while the model loads there, and then the
+  live text begins. If no GPU has room by the time the recording ends, the recording has no live
+  text, and its transcription is queued as usual and waits for room in its turn. A recording that
+  begins as another ends has the live text loaded again, for itself.
+- A reply for the phone, which can't be cancelled, looks for 20 seconds, as without the setting,
+  and is then refused (503, "try again shortly"); the phone then uses its own summary model, where
+  it has it, until it looks for the desktop's again. Nothing that waits holds up anything else
+  meanwhile: a recap's wait doesn't keep the reply from looking for itself, nor the summary
+  model from being deleted.
+- A job beside somebody else's recording, on a server people sign in to, never waited for room
+  and still doesn't: it has another GPU with room, else the processor, or is put off and tried
+  again shortly.
+- Where nvidia-smi can't say (it isn't there, or lists no GPU), nothing waits, as without the
+  setting. Once something has begun to wait, a reading that fails is taken as no room yet, and it
+  waits on: it isn't loaded without a look at where the room is.
+
+When a GPU has room again after a wait, what waited looks once more, after a random half second to
+three seconds, before it loads: two servers that wait on the same GPU (two copies of the app, say)
+would otherwise both see the room at the same look and both take it. This narrows that race but
+can't close it between separate programs, which share nothing that would keep the room for one of
+them: where several wait on one GPU, one may still find, as it loads, that another has taken it.
+Nor can a look see what a model is still to take: a speech model's memory peaks only as it
+transcribes, well after it has been loaded, and another program that looks in between sees as free
+the room it will need.
+
+The server's log says when a model begins to wait (how much it needs, and the most one GPU has
+free) and when it stops waiting, not at each look or try. Without the setting nothing waits for
+longer than the 20 seconds above.
+
 ### In a container
 
 `desktop/Dockerfile` builds the server as an image, in two flavours chosen at build time:
@@ -269,11 +331,26 @@ To the server in the container, the browser's requests come from outside it, so 
 opens only with `AUDIOCOOL_REMOTE_UI=1` (`--remote-ui`); the port published on 127.0.0.1 keeps
 it to this computer.
 
-Not in the image: the optional Pandemonium engine (an environment of its own, with another
-PyTorch), and llama.cpp, which the models volume carries with the summary model (the `cuda`
+Not in the image: llama.cpp, which the models volume carries with the summary model (the `cuda`
 flavour, with a GPU; in a read-only container its folder,
-`/opt/audiocool/desktop/.cache/summaries`, has to be a mount). `deploy/helm/audiocool` runs the
-image in Kubernetes, for several people behind a sign-in; its README says how.
+`/opt/audiocool/desktop/.cache/summaries`, has to be a mount), and the optional Pandemonium
+engine, whose environment of its own (another PyTorch and NeMo, 6.9 GB) the volume's
+`pandemonium` part carries with its two models: `model_volume` makes it with the image's own
+Python, from `docker/requirements-pandemonium.lock`, the one file of it in the image. What the
+`cuda` image does have for it is a C compiler (Debian's gcc and the C library's headers, 212 MB):
+Triton, under that PyTorch, builds its CUDA driver module and NeMo's own Triton kernels with one
+the first time they are used, into `/tmp`, and without it Pandemonium can't run on a GPU. A volume
+or a bundle with that part is filled in the image itself, and the server is told where the
+environment's Python is:
+
+```sh
+docker run --rm -e HF_HUB_OFFLINE=0 -v audiocool-models:/models audiocool-desktop:1.1.0-cuda \
+  python -m audiocool_desktop.model_volume fetch --into /models pandemonium
+docker run ... -e AUDIOCOOL_PANDEMONIUM_PYTHON=/models/pandemonium/venv/bin/python audiocool-desktop:1.1.0-cuda
+```
+
+`deploy/helm/audiocool` runs the image in Kubernetes, for several people behind a sign-in; its
+README says how.
 
 ## Signing in with a provider
 
@@ -905,10 +982,11 @@ earlier one made here) in place, and the job list says so.
 **GPU and fallback.** Only one model is loaded at a time, and it's unloaded after 10 idle minutes;
 cached GPU memory is handed back after every job. Where there are several GPUs, the model is
 loaded on the one with the most free memory that has room for it ([A server whose GPUs are
-shared](#hosting-it-on-a-server)). If the GPU runs out of memory (say another program holds most
-of it), the batch is halved and retried, down to one chunk at a time; if CUDA still fails (or the
-driver errors), the job is retried on the CPU and the job list says so. Without CUDA, the CPU
-Parakeet is the default.
+shared](#hosting-it-on-a-server)); a server can be set to wait for room rather than load it on a
+GPU without any (there, "Waiting for room instead"). If the GPU runs out of memory (say another
+program holds most of it), the batch is halved and retried, down to one chunk at a time; if CUDA
+still fails (or the driver errors), the job is retried on the CPU and the job list says so.
+Without CUDA, the CPU Parakeet is the default.
 
 **Live text.** While a recording streams in, the words that show are written by the default
 model, the best one there is: Qwen3-ASR 1.7B where there is a GPU. It is the very model, loaded
@@ -943,8 +1021,10 @@ streams API at the speed it was recorded (`tools/live_lag.py`): the server's own
 answer had a median of 1.0 s and a worst case of 1.8 s; the first words of a phrase showed 1.8 s
 after the phrase began, and a line was settled 1.4 s after its last word (1.6 s at worst). The
 words of the live text were the same as the transcript's; the punctuation differed, because each
-phrase is recognized by itself. **Live text from Qwen3-ASR on a GPU has not been measured here**:
-`tools/live_lag.py --url … --token …` measures a running server.
+phrase is recognized by itself. **Live text from Qwen3-ASR on a GPU has been measured only in a
+cluster**, by `tools/two_people_check.py`, with the clip again and again: a median of 1.0 to 1.3 s
+([docs/EVALUATION.md](../docs/EVALUATION.md#live-text)). `tools/live_lag.py --url … --token …`
+measures a running server.
 
 ### Measured speed and accuracy
 
@@ -1007,8 +1087,11 @@ The difference is in overlapped speech. Of the words said while someone else was
 Pandemonium got 26.4 % wrong and Qwen3-ASR 44.6 %; of the words said alone, 10.8 % and 10.5 %.
 The method, the other systems tried and who checked the figures are in
 [docs/EVALUATION.md](../docs/EVALUATION.md#meetings-on-the-desktop). The worker is started and
-the models are loaded for every recording, so a job takes longer than the transcribing itself;
-how long, and how much GPU memory, has not been measured on open data.
+the models are loaded for every recording, so a job takes longer than the transcribing itself.
+How long, and how much GPU memory, has been measured on open data only for one two-minute excerpt
+of an AMI meeting, in a cluster: its job took 32 to 66 s, with the GPU at most 5.5 GB in use,
+other programs' memory included
+([docs/EVALUATION.md](../docs/EVALUATION.md#speaker-by-speaker-and-summaries-in-a-cluster)).
 
 **Limitations.** This list is shown where the model is chosen, above every transcript it made and
 at the top of that transcript's Markdown and plain-text exports, and it is kept with the transcript:
@@ -1079,6 +1162,10 @@ picker and in Settings. Without the setting, or when that file isn't there, it i
 the default only if you make it so in Settings. If the GPU runs out of memory the job fails and
 says so: this model isn't retried on the CPU. Using the models means taking on their licences,
 CC-BY-4.0 and the OpenMDW License Agreement 1.1 (see [NOTICE](../NOTICE)).
+
+In the container image, and so in a cluster, the models volume carries the same environment
+instead, made with the image's Python from a lock of the same pins (its `pandemonium` part:
+[In a container](#in-a-container), and deploy/helm/audiocool/README.md, "Speaker by speaker").
 
 ## Who is who
 
@@ -1655,14 +1742,16 @@ says which pass it is at ("Reading the meeting", "Looking for decisions and acti
 8"). The model has to be all on the GPU: where a part of it doesn't fit, llama.cpp left to
 itself keeps the rest on the CPU, which its log mentions only in passing, and the model writes
 half a token a second where it should write a hundred. So it is started on the GPU with the most
-free memory that has the 14.8 GB it needs, waiting up to 20 seconds for one to have it ([A server
-whose GPUs are shared](#hosting-it-on-a-server)), and told to load all of itself there or not
-start (`--fit off -ngl all`). If it can't, the job fails at once and says why: "It needs about
-14.8 GB of a GPU's memory, and GPU 3 had 9.7 GB free as it started"; so does a reply for the
-phone. How fast it writes is measured as it starts as well, and a model slower than five tokens a
-second is stopped and the job fails at once, saying so. (The phone's replies are not refused for
-being slow; `GET /ui/api/summaries` has the speed as `tokensPerSecond`.) A recording that starts
-while the job runs has the machine: the job stops between two replies and is queued again.
+free memory that has the 14.8 GB it needs, waiting up to 20 seconds for one to have it (or, on a
+server set to wait for room, for as long as it takes, the job saying "Waiting for room on a GPU:
+9.1 of the 14.8 GB it needs are free": [A server whose GPUs are shared](#hosting-it-on-a-server)),
+and told to load all of itself there or not start (`--fit off -ngl all`). If it can't, the job
+fails at once and says why: "It needs about 14.8 GB of a GPU's memory, and GPU 3 had 9.7 GB free
+as it started"; so does a reply for the phone. How fast it writes is measured as it starts as
+well, and a model slower than five tokens a second is stopped and the job fails at once, saying
+so. (The phone's replies are not refused for being slow; `GET /ui/api/summaries` has the speed
+as `tokensPerSecond`.) A recording that starts while the job runs has the machine: the job stops
+between two replies and is queued again.
 
 **How the model reads a meeting.** Twice. Once as a whole, for what it was about: the title, the
 summary, the topics and the open questions. Then in stretches of eight to ten minutes, told
@@ -1913,7 +2002,9 @@ reply>", "model": "gemma-4-26b-a4b"}`. The phone's summary prompts, answered by 
 single user turn (temperature 0.3, top-k 40, top-p 0.95, thinking off, 32,768 tokens of context);
 one at a time. 400 for an empty prompt, over 60,000 characters, or `maxTokens` outside 1–2048;
 503 when the model isn't downloaded, or, on a server people sign in to, when it can't be
-started just now away from the GPU of somebody's recording ("try again shortly"); 500 (with
+started just now away from the GPU of somebody's recording ("try again shortly"), or, on a
+server set to wait for a GPU with room, when no GPU has had room for it for 20 seconds (also "try
+again shortly"); 500 (with
 the reason) when it fails. The first request after
 a while loads the model, so allow a few minutes.
 
@@ -2054,7 +2145,11 @@ frames that play (within about a second of `offset`; a sender that keeps what it
 `durable` can always resume). `lines` are the live text's settled lines, times in ms from the
 start of the recording; `buffer` is the phrase still being said, which may change, and
 `bufferStart` where it began; `lagMs` is how far the live text is behind the audio. `live.state`
-is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`. `channelRoles`
+is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`. On a server set to
+wait for a GPU with room ("Waiting for room instead", under Hosting), a `loading` live text whose
+model waits for one, or that waits for a job that does, has `live.waiting`, a line for people
+saying so ("Waiting for room on a GPU: 9.1 of the 12.0 GB it needs are free"); the recording goes
+on meanwhile. `channelRoles`
 is what the stream said its channels are (null: nothing). `picture` says whether this server keeps
 pictures of the sender's screen and how (below), with how many it has; null when Settings says
 not to keep a video's picture, and then a sender needn't send any.
@@ -2127,7 +2222,8 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `files` and the upload route also accept note photos (see the extension above).
 - Addition: `summaries` in `ping`, and `POST /api/v1/reply` (summaries for the phone), whose
   503 on a server people sign in to may also mean "try again shortly" (the GPU is the live
-  text's of somebody's recording).
+  text's of somebody's recording), as it may on a server set to wait for a GPU with room (no GPU
+  has room for the model just now).
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
   for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
@@ -2151,6 +2247,8 @@ None in request/response shapes or status codes. Choices the contract left open:
 - Addition: `channelRoles` when a stream is started, and the pictures of a sender's screen
   (`POST /api/v1/streams/{id}/frames`, `picture` in a stream's state, `frames` in the answer to
   `end` and in the list of streams), for a meeting recorded with its screen.
+- Addition: `waiting` in a stream's `live`, on a server set to wait for a GPU with room, while the
+  live text's model waits for one.
 - With HTTPS switched on (see Hosting), the phone API is served over HTTPS only.
 - With sign-in through a provider switched on ([Signing in with a provider](#signing-in-with-a-provider)),
   the phone API takes as its bearer token either a token from the provider or the person's own
@@ -2434,6 +2532,10 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
   ([Speaker by speaker](#speaker-by-speaker-optional)); `tools/pandemonium-requirements.txt` pins it.
+  `docker/pandemonium-lock.sh` writes the same pins, each package with its SHA-256, as
+  `docker/requirements-pandemonium.lock`, which the models volume's `pandemonium` part installs
+  in the image (NeMo from GitHub's archive of its commit, checked by its SHA-256 as well); run it
+  again when the requirements change (it needs uv).
 
 ## Code map
 
@@ -2448,7 +2550,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/naming.py` | who is who: what each source's evidence comes to, and which name a voice goes by |
 | `audiocool_desktop/recap.py` | a session's recap: what the summary model is asked, the checks on what it answers, the days of due dates, the recap as the phone's `summary` |
 | `audiocool_desktop/summaries.py` | the summary model: its download, llama.cpp's server and its life, replies as text (for the phone) or held to a JSON schema |
-| `audiocool_desktop/gpus.py` | which GPU a model goes on: the GPUs as nvidia-smi has them, the one with the most free memory that has room, and what a program started on it is told |
+| `audiocool_desktop/gpus.py` | which GPU a model goes on: the GPUs as nvidia-smi has them, the one with the most free memory that has room, waiting for one to have room (and, set so, for as long as it takes), and what a program started on it is told |
 | `audiocool_desktop/screen.py` | the reduced copy kept of a recording's picture (an imported video's, or made of the pictures a stream sent), and single frames out of it |
 | `audiocool_desktop/channels.py` | a meeting recorded with the microphone beside it: the two channels' levels, which moments are the microphone's alone, and how much of each voice's speech; how far apart the two are in time, and the one track the models hear |
 | `audiocool_desktop/screenread.py` | reading a meeting's screen: layouts (detectors), the text reader, the timeline of marked tiles, speech measured against it, speakers told apart by it |

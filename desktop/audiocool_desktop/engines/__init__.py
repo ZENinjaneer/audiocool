@@ -138,16 +138,25 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
     ] + optional
 
 
+#: What ``Registry._move`` says of a loaded model to be let go of and placed again (``_place``).
+_PLACE_AGAIN = "place again"
+
+
 class Registry:
     def __init__(self, specs: list[ModelSpec], default_id: str | None = None, cuda: bool | None = None,
-                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None):
+                 nvidia_smi: Callable[[], list[gpus.Gpu] | None] | None = None, wait_for_room: bool | None = None):
         """``cuda`` (whether PyTorch has a GPU) and ``nvidia_smi`` (what each GPU has free:
         ``gpus.query``) stand in for the hardware in tests. Given ``cuda`` and not ``nvidia_smi``,
-        no GPU is chosen: a model that runs on the GPU is made for "cuda"."""
+        no GPU is chosen: a model that runs on the GPU is made for "cuda". ``wait_for_room`` is
+        the server's setting (gpus.WAIT_FOR_ROOM, which is read where it isn't given)."""
         self.specs = {s.id: s for s in specs}
         self.order = [s.id for s in specs]
         self._cuda = cuda
         self._nvidia_smi = nvidia_smi or (gpus.query if cuda is None else lambda: None)
+        #: Whether a model is never loaded on a GPU that hasn't room for it, nor used where it is
+        #: loaded once its GPU has none (it is let go of then): what wants it waits for a GPU to
+        #: have room (``engine``).
+        self.wait_for_room = gpus.waits_for_room() if wait_for_room is None else wait_for_room
         self._gpu_name: str | None = None
         self.preferred_default = default_id
         self._engine: Engine | None = None
@@ -229,14 +238,29 @@ class Registry:
     # -- engines ----------------------------------------------------------------------------
 
     def engine(self, model_id: str, device: str | None = None, starting: bool = False,
-               cancelled: Callable[[], bool] = _never) -> Engine:
+               cancelled: Callable[[], bool] = _never, room: gpus.RoomWait | None = None) -> Engine:
         """A loaded engine for the model. Only one stays loaded, to keep GPU memory free.
 
         A model that runs on the GPU is loaded on the GPU chosen for it as it loads (``_place``):
         Pandemonium, which loads nothing here, each time it is asked for. ``starting`` says that a
         job or a recording is about to use it: a model still loaded from before then goes to
         another GPU if its own no longer has room for it (``_move``). ``device`` "cpu" has it run
-        on the CPU, whatever its model says; ``cancelled`` ends a wait for a GPU with room."""
+        on the CPU, whatever its model says; ``cancelled`` ends a wait for a GPU with room.
+
+        Where the server waits for room (``wait_for_room``), a model isn't loaded on a GPU without
+        room for it, nor used where it is loaded once its GPU has none: it is let go of, and placed
+        again. With ``room`` (gpus.RoomWait) this looks once, and gpus.NoRoomYet says when to look
+        again: so the lock is never held while anything waits, and a job is put off meanwhile
+        (App._until_room). Without it, this looks again for WAIT_S (gpus.until_room) and then
+        raises gpus.NoRoom: a round of live text, say, can't wait longer. A model that needs more
+        than any GPU can ever have free raises gpus.TooLarge at once."""
+        if self.wait_for_room and room is None:
+            spec = self.specs[model_id]
+            wait = gpus.RoomWait(spec.name, spec.gpu_mib)
+            try:
+                return gpus.until_room(lambda: self.engine(model_id, device, starting, cancelled, wait), wait, cancelled)
+            except gpus.Cancelled:
+                raise Cancelled() from None
         with self._lock:
             spec = self.specs[model_id]
             dev = device or self.device_for(spec)
@@ -248,7 +272,8 @@ class Registry:
                 current.unload()
                 self._engine = None
             if self._engine is None:
-                self._engine = spec.factory(moving or (self._place(spec, cancelled) if dev == "cuda" else dev))
+                to = None if moving == _PLACE_AGAIN else moving
+                self._engine = spec.factory(to or (self._place(spec, cancelled, room) if dev == "cuda" else dev))
             if not self._engine.loaded:
                 log.info("Loading %s on %s", spec.name, self._engine.torch_device)
                 t = time.monotonic()
@@ -257,11 +282,15 @@ class Registry:
             self._last_used = time.monotonic()
             return self._engine
 
-    def _place(self, spec: ModelSpec, cancelled: Callable[[], bool]) -> str:
+    def _place(self, spec: ModelSpec, cancelled: Callable[[], bool], room: gpus.RoomWait | None = None) -> str:
         """The device for a model that is to be loaded on a GPU: "cuda:N" for the GPU with the most
         free memory that has room for it (``gpus.choose``), or "cuda" where nothing says which
-        GPUs there are."""
-        gpu = gpus.choose(self._nvidia_smi, spec.gpu_mib, cancelled=cancelled)
+        GPUs there are. Where the server waits for room, one look (``room``'s): gpus.NoRoomYet
+        where no GPU has room just now."""
+        if self.wait_for_room:
+            gpu = (room or gpus.RoomWait(spec.name, spec.gpu_mib)).look(self._nvidia_smi)
+        else:
+            gpu = gpus.choose(self._nvidia_smi, spec.gpu_mib, cancelled=cancelled)
         if gpu is None:
             return "cuda"
         log.info("%s goes on GPU %d, which has %.1f of its %.1f GB free", spec.name, gpu.index, gpu.free_mib / 1024, gpu.total_mib / 1024)
@@ -270,10 +299,22 @@ class Registry:
     def _move(self, engine: Engine, spec: ModelSpec) -> str | None:
         """Where a model that is still loaded on a GPU goes before it is used again: nowhere (None)
         while its GPU still has room for it, counting what it holds there, or no other GPU has;
-        else "cuda:N", the GPU with the most free memory that has."""
+        else "cuda:N", the GPU with the most free memory that has.
+
+        Where the server waits for room and no GPU has room for it, it isn't used where it is:
+        _PLACE_AGAIN, and it is let go of and placed as a model that isn't loaded is (``_place``).
+        So it doesn't hold its GPU's memory while it waits, and its own memory, once let go of, is
+        counted as free: in a container nvidia-smi lists none of this process's (``mine_mib`` is
+        0), and what it held there would otherwise look like another program's, for it to wait on
+        for good."""
         if engine.gpu is None:
             return None
-        gpu = gpus.best(self._nvidia_smi() or [], spec.gpu_mib, here=engine.gpu, own=True)
+        found = self._nvidia_smi()
+        gpu = gpus.best(found or [], spec.gpu_mib, here=engine.gpu, own=True)
+        if gpu is None and self.wait_for_room and found:
+            log.info("%s is let go of, as no GPU has room for it now, counting what it holds on GPU %d", spec.name,
+                     next((g.index for g in found if g.cuda == engine.gpu), engine.gpu))
+            return _PLACE_AGAIN
         if gpu is None or gpu.cuda == engine.gpu:
             return None
         log.info("%s goes to GPU %d, which has %.1f GB free: the one it was on no longer has room for it",
@@ -294,7 +335,9 @@ class Registry:
         none with room), which then shares the processor with it (``share_threads``). None
         where there is no such place now: a model that runs only on a GPU, with none free. A
         GPU that can't be told from the other engine's (nvidia-smi can't say which it is) is
-        not taken."""
+        not taken. So a GPU without room is never given, whether the server waits for room or
+        not, and nothing waits here: where there is no such place, the job is put off instead
+        (App._engine_apart)."""
         if self.device_for(spec) == "cuda":
             found = self._nvidia_smi() or []
             if away != "cuda":

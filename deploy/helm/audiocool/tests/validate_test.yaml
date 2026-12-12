@@ -102,6 +102,23 @@ tests:
       - failedTemplate:
           errorPattern: "a GPU needs the cuda flavour"
 
+  - it: wants Pandemonium on a GPU
+    values: [values/base.yaml]
+    set:
+      models.parts: [text-reader, voiceprint, pandemonium]
+    asserts:
+      - failedTemplate:
+          errorPattern: "\"pandemonium\" in models.parts needs gpu.enabled"
+
+  - it: takes Pandemonium with a GPU
+    values: [values/base.yaml]
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, pandemonium]
+    asserts:
+      - hasDocuments: {count: 0}
+
   - it: wants keys fetched over https, unless told it is a test cluster
     values: [values/base.yaml]
     set:

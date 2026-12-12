@@ -78,6 +78,7 @@ persistence:
     existingClaim: ""
     storageClass: ""
     accessModes: [ReadWriteOnce]
+    # The speech models and the small parts; add 15Gi for summaries and 15Gi for pandemonium.
     size: 20Gi
 # Uploads being imported and audio being worked on: an emptyDir of this size at most.
 tmp:
@@ -87,7 +88,9 @@ tmp:
 models:
   # Parts whose revisions and checksums the server pins itself: text-reader (names and slides on
   # a meeting's screen), voiceprint (the voice library), summaries (the summary model and
-  # llama.cpp, 14.6 GB: GPU only).
+  # llama.cpp, 14.6 GB: GPU only), pandemonium (the optional Pandemonium engine, meetings speaker
+  # by speaker: its two models and its own Python environment, which the Job makes with the
+  # image's Python, 9.9 GB, and 4.5 GB more while it is made: GPU only).
   parts: [text-reader, voiceprint]
   # Speech models: a Hugging Face repository at a commit (40 hex digits). The server loads a
   # speech model by its name, so these must be the models it knows (desktop/README.md,
@@ -141,6 +144,11 @@ gpu:
   # The RuntimeClass that gives a pod its GPUs, where the cluster's nodes have one for that (the
   # kind cluster's is "nvidia").
   runtimeClassName: ""
+  # For GPUs that other programs use too. True: the server never loads a model on a GPU that
+  # hasn't room for it; a job that wants one waits, and says so, until a GPU has room
+  # (AUDIOCOOL_GPU_WAIT_FOR_ROOM; desktop/README.md, "Waiting for room instead"). False: where no
+  # GPU has room, the model goes on the one with the most free memory after 20 seconds.
+  waitForRoom: false
 
 nodeSelector: {}
 tolerations: []

@@ -148,9 +148,10 @@ until the volume's manifest lists everything the values name, at those revisions
 | `text-reader` | PaddleOCR's finder and reader: names and slides on a meeting's screen | 36 MB |
 | `voiceprint` | the phone's voiceprint model: the voice library | 26 MB |
 | `summaries` | Gemma 4 26B (14.4 GB) and llama.cpp's CUDA build (171 MB, and 213 MB unpacked): GPU only | 14.8 GB |
+| `pandemonium` | the optional Pandemonium engine: its two models (3.0 GB) and the environment it runs in (6.9 GB), which the Job makes (below): GPU only | 9.9 GB, and 4.5 GB more while it is made |
 | `models.speech` | Hugging Face repositories at commits, e.g. Parakeet TDT 0.6B v3, the server's model without a GPU | Parakeet 2.5 GB; Qwen3-ASR 1.7B with its aligner 5.9 GB |
 
-The first three are pinned by the server itself (revision and SHA-256), and each file is checked
+The first four are pinned by the server itself (revision and SHA-256), and each file is checked
 against those pins. The speech models are named by the values, as `repo` and `revision` (a
 commit's 40 hex digits), because which ones and at which revisions is the deployment's choice;
 the server knows them by name (desktop/README.md, "Models"), so they must be ones it knows. Of
@@ -166,6 +167,35 @@ model in later). The silence detector needs nothing: it is inside the image's
 container): about a second a gigabyte.
 
 Size the volume for what goes in it, and for a bundle (below), twice that while it is unpacked.
+
+### Speaker by speaker (Pandemonium)
+
+The optional Pandemonium engine (desktop/README.md, "Speaker by speaker") tells apart the voices
+of a meeting. It runs on a GPU only, in an environment of its own: another PyTorch (2.14, built
+for CUDA 13, which wants a node driver of 580 or later) and NeMo, which the image's environment
+can't hold. With `pandemonium` in `models.parts` (and `gpu.enabled`: the render stops without
+it), the Job makes that environment on the models volume with the image's own Python. It
+installs the packages of the image's `docker/requirements-pandemonium.lock` with pip
+`--require-hashes --no-deps`, NeMo as GitHub's archive of its commit and Pandemonium's code
+likewise, each file checked by its SHA-256; lists every file of the environment with its
+SHA-256; and fetches the engine's two models as it does the others. Of all this the image holds
+the lock alone, and a C compiler: the cuda image has Debian's gcc and the C library's headers
+(212 MB), as Triton, under the engine's PyTorch, builds its CUDA driver module and NeMo's own
+Triton kernels with one the first time they are used; without it Pandemonium can't run on a GPU.
+What they compile goes in the pod's `/tmp` (`~/.triton`, `/tmp/torchinductor_*`, a few tens of
+MB), so the root file system stays read-only. The server is told where the environment's Python
+is (`AUDIOCOOL_PANDEMONIUM_PYTHON=/models/pandemonium/venv/bin/python`) and mounts nothing more:
+it runs the engine from the read-only volume, offline, as it runs everything else, and offers it
+as the model that tells voices apart.
+
+The Job then goes to PyPI (pypi.org, files.pythonhosted.org) and GitHub (github.com,
+codeload.github.com) as well as Hugging Face: `models.fill.hfEndpoint` stands in for Hugging
+Face only. Made in the image with the Job's limits (2 GiB of memory and a read-only
+root), the environment took under four minutes, 3.3 GB of downloads and 6.9 GB of the volume;
+pip's temporary files go on the volume, not in the pod's `/tmp`. An image with another Python or
+another lock has the Job make it again from nothing (the part leaves the manifest first, so the
+server waits rather than start with half of one), and the same image leaves the one there alone.
+`verify`, and `models.verifyOnStart`, read every file of it again: about 35 seconds.
 
 ### No internet
 
@@ -195,6 +225,18 @@ The Job checks the bundle's SHA-256, unpacks it beside what the volume has, chec
 moves them in, and then checks that the volume holds what the values name. A bundle that doesn't
 check out changes nothing. The image itself has no model in it, so it is all the cluster needs
 from outside besides the bundle.
+
+A bundle with `pandemonium` in it is made in the image the cluster runs, as the environment in
+it is made with that image's Python; one made with another Python is refused before anything in
+the volume changes. It is about 10 GB, and wants that much room again where it is made (here a
+folder `bundle` that the image's user, 10001, can write to):
+
+```sh
+docker run --rm -e HF_HUB_OFFLINE=0 -v "$PWD/bundle:/out" audiocool-desktop:1.1.0-cuda python -m audiocool_desktop.model_volume \
+    bundle --out /out/audiocool-models.tar --work /out text-reader voiceprint pandemonium \
+    --speech Qwen/Qwen3-ASR-1.7B-hf@bcd2b5b7f32b480ab5790554cfa8347f246a14f3 \
+    --speech Qwen/Qwen3-ForcedAligner-0.6B-hf@c07281df297b9905d24a508279258cccf987a064
+```
 
 ## GPUs
 
@@ -229,6 +271,25 @@ different GPUs. A second server pod would be a second server, with its own queue
 which the app doesn't share. The CUDA image's PyTorch (2.8, built for CUDA 12.8) runs on Ampere
 cards such as the RTX A5000 (sm_86) and needs a node driver new enough for CUDA 12.8 (570 or
 later).
+
+**GPUs that other programs use too** (`gpu.waitForRoom: true`): where the pod's GPUs are shared (the
+device plugin's time-slicing, or programs on the node outside the cluster), a model loaded on a GPU
+without room for it can push their work there out of memory, and the server does that unless told
+not to: where no GPU has room, it waits up to 20 seconds for one to have it, then loads the model on
+the one with the most free memory anyway. With `gpu.waitForRoom` (which sets
+`AUDIOCOOL_GPU_WAIT_FOR_ROOM` in the server's container) it never loads a model on a GPU that hasn't
+room for it. A job that wants one waits until a GPU has room, as long as that takes, put off and
+tried again meanwhile so that the jobs after it go on, and its step on the Jobs page says so
+("Waiting for room on a GPU: 9.1 of the 12.0 GB it needs are free"); cancelling the job ends the
+wait. A job for a model whose budget no GPU here can hold (Qwen3-ASR's 12 GB on a 12 GB card, some
+of whose memory is never free) fails at once, saying so, where without the setting the model would
+be loaded after 20 seconds. A recording goes on while its live text waits, and the Record page says
+so. A reply for the phone is refused after 20 seconds (503, "try again shortly"), and the phone uses
+its own model. Where room comes free, what waited looks again after a random half second to three
+seconds before it loads, so that two servers waiting on one GPU don't both take it: that narrows the
+race between separate programs but can't close it, the less so as a model's memory peaks well after
+it has been loaded. What a person sees is in the desktop's README ("Waiting for room instead", under
+Hosting it on a server).
 
 Without a GPU, set `app.threads` to the CPUs the pod is given: PyTorch otherwise starts a thread
 for every core of the node, whatever the pod's limit.
@@ -482,14 +543,20 @@ deploy/kind/carry-bundle.sh F R@C   # carry a bundle in, as without the internet
 deploy/kind/down.sh                 # takes the cluster and its network away
 ```
 
-With the GPUs (the `cuda` image, 7.8 GB; `--summaries` adds the summary model, 14.8 GB to fetch,
-which wants a second GPU):
+With the GPUs (the `cuda` image, 8.0 GB; `--summaries` adds the summary model, 14.8 GB to fetch,
+which wants a second GPU; `--pandemonium` the Pandemonium engine, 9.9 GB, its environment made
+by the models Job):
 
 ```sh
 docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop
 deploy/kind/up.sh --gpu --summaries
 deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs: the pod has its GPUs; speech and summaries run on them
+deploy/kind/up.sh --gpu --pandemonium
+deploy/kind/check-gpu.sh MEETING.wav 4   # and Pandemonium tells apart the voices of a recording of several people (4 of them)
 ```
+
+The recording for `check-gpu.sh` is one that may be used, such as an excerpt of the AMI corpus
+(CC BY 4.0); it is not in the repository, and without one that check is skipped.
 
 `host-setup.sh` makes the NVIDIA Container Runtime this account's docker's default runtime, with
 settings of the account's own and a CDI spec of the machine's GPUs, in
@@ -691,9 +758,13 @@ with the GPUs, nor `--summaries` at all.
    (`down.sh` takes its state folder too, and `up.sh` makes new passwords). `--gpu` installs the
    `cuda` image with the machine's GPUs for the one server pod (two, or those named below) and
    the speech models of `deploy/kind/values-gpu.yaml`, downloaded by the models Job;
-   `--summaries` adds the summary model on the second GPU (14.8 GB more to fetch). `check-gpu.sh` checks, from inside the
+   `--summaries` adds the summary model on the second GPU (14.8 GB more to fetch), and
+   `--pandemonium` the Pandemonium engine (9.9 GB, its environment made by the Job). `check-gpu.sh` checks, from inside the
    server's pod, that the node offers the GPUs, the pod has them, PyTorch sees CUDA, a speech
-   model transcribes the clip on a GPU and the summary model answers on the other.
+   model transcribes the clip on a GPU and the summary model answers on the other; with
+   Pandemonium, that its environment's PyTorch sees CUDA too, and, given a recording of several
+   people (`check-gpu.sh MEETING.wav [N]`), that it tells more than one voice apart in it, as the
+   app runs it after a transcription.
 
    On a machine whose GPUs other people use, give the node only the free ones, by nvidia-smi's
    index or UUID (`AUDIOCOOL_KIND_GPUS=0`, `0,3` or `GPU-<uuid>`; unset is all), and look again

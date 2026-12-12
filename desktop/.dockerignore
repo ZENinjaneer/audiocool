@@ -4,5 +4,6 @@
 !audiocool_desktop/
 !docker/requirements-cpu.lock
 !docker/requirements-cuda.lock
+!docker/requirements-pandemonium.lock
 **/__pycache__
 **/*.pyc

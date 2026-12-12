@@ -180,3 +180,25 @@ def test_somebody_refused_has_a_way_out_and_the_next_person_on_the_browser_gets_
     finally:
         stop()
         socket.getaddrinfo = resolve
+
+
+def test_the_checks_browser_is_muted_and_asks_no_keyring(tmp_path, monkeypatch):
+    """The Chrome every browser check drives (record_check.Chrome): muted, and with its cookies'
+    key kept in its own profile, so that its first page doesn't wait for a desktop keyring over
+    D-Bus (on a GPU cluster's first runs: 18 to 25 s before the first request, of the 30 s a step has)."""
+    import record_check
+
+    started = []
+
+    class Started(Exception):
+        pass
+
+    def popen(args, **kwargs):
+        started.append(args)
+        raise Started
+
+    monkeypatch.setattr(record_check.subprocess, "Popen", popen)
+    with pytest.raises(Started):
+        record_check.Chrome(tmp_path / "microphone.wav", tmp_path / "profile", "google-chrome", switches=("--a-switch",))
+    (args,) = started
+    assert {"--mute-audio", "--password-store=basic", "--a-switch"} <= set(args)

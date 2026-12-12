@@ -169,6 +169,9 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- $errors = append $errors "summaries.enabled needs \"summaries\" in models.parts" -}}
 {{- end -}}
 {{- end -}}
+{{- if and (has "pandemonium" $v.models.parts) (not $v.gpu.enabled) -}}
+{{- $errors = append $errors "\"pandemonium\" in models.parts needs gpu.enabled: the Pandemonium engine runs on a GPU only" -}}
+{{- end -}}
 {{- if and $v.gpu.enabled (contains "-cpu" (toString $v.image.tag)) -}}
 {{- $errors = append $errors (printf "gpu.enabled with image.tag %q: a GPU needs the cuda flavour of the image" (toString $v.image.tag)) -}}
 {{- end -}}

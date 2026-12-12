@@ -53,11 +53,14 @@ Runner = Callable[[dict, Callable[[float], None], Callable[[], bool]], dict | No
 class PutOff(Exception):
     """Raised by a job that can't be done just now, for want of something another job or a
     recording has (a GPU with room, say): the job goes back to the queue as it was, the jobs
-    after it go on, and it is tried again after ``seconds``."""
+    after it go on, and it is tried again after ``seconds``. ``phase``, where given, is what the
+    job says while it is queued again ("Waiting for room on a GPU: ..."). ``quiet``: the log
+    doesn't say so, nor that the job starts again, each time (a job that is put off again and
+    again, whose wait is logged as it begins and ends)."""
 
-    def __init__(self, why: str, seconds: float = 5.0):
+    def __init__(self, why: str, seconds: float = 5.0, phase: str | None = None, quiet: bool = False):
         super().__init__(why)
-        self.seconds = seconds
+        self.seconds, self.phase, self.quiet = seconds, phase, quiet
 
 
 class JobQueue:
@@ -94,6 +97,8 @@ class JobQueue:
         self._progress: dict[str, float] = {}
         self._phase: dict[str, str] = {}  # what a running job is doing, e.g. "Loading the model"
         self._cancel: set[str] = set()
+        # Jobs put off quietly (PutOff's ``quiet``): the log doesn't say each time they start again.
+        self._quiet: set[str] = set()
         self._running: str | None = None
         self._running_kind: str | None = None  # the kind of the job running now (``running_kind``)
         # The owners' turns (``_in_order``): the order in which each owner's last job started in
@@ -157,7 +162,8 @@ class JobQueue:
             "error": r["error"],
             "device": r["device"],
             "info": r["info"],
-            "phase": self._phase.get(r["id"]) if r["status"] == "running" else None,
+            # (A job that was put off saying what it waits for says so while it is queued again.)
+            "phase": self._phase.get(r["id"]) if r["status"] in ("running", "queued") else None,
             "createdAt": r["created_at"],
             "startedAt": r["started_at"],
             "finishedAt": r["finished_at"],
@@ -263,6 +269,7 @@ class JobQueue:
             self._progress.pop(job_id, None)
             self._phase.pop(job_id, None)
             self._cancel.discard(job_id)
+            self._quiet.discard(job_id)
 
     def _prune(self) -> None:
         """Keeps the last KEEP_FINISHED finished jobs of each owner: one person's work doesn't
@@ -440,17 +447,25 @@ class JobQueue:
         def cancelled() -> bool:
             return job_id in self._cancel or self._stop.is_set()
 
-        log.info("Job %s (%s): %s/%s with %s", job_id, job["kind"], job["sessionId"], job["recordingId"], job["model"])
+        log.log(logging.DEBUG if job_id in self._quiet else logging.INFO, "Job %s (%s): %s/%s with %s", job_id, job["kind"], job["sessionId"],
+                job["recordingId"], job["model"])
         t0 = time.monotonic()
         try:
             outcome = self.runner(job, progress, cancelled) or {}
         except PutOff as e:
             # Not now: back in the queue as it was, after the jobs that can go on meanwhile.
-            log.info("Job %s put off for %.0f s: %s", job_id, e.seconds, e)
+            log.log(logging.DEBUG if e.quiet else logging.INFO, "Job %s put off for %.0f s: %s", job_id, e.seconds, e)
             with self._lock:
                 self._db.execute("UPDATE jobs SET status='queued', progress=0, started_at=NULL WHERE id=? AND status='running'", (job_id,))
                 self._progress.pop(job_id, None)
-                self._phase.pop(job_id, None)
+                if e.phase:
+                    self._phase[job_id] = e.phase
+                else:
+                    self._phase.pop(job_id, None)
+                if e.quiet:
+                    self._quiet.add(job_id)
+                else:
+                    self._quiet.discard(job_id)
                 # Its start doesn't count for its owner's turn, as its started_at doesn't.
                 if self._turns.get(job.get("owner", ""), (0, None))[1] == job_id:
                     del self._turns[job.get("owner", "")]

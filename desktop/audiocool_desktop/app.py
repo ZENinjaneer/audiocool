@@ -16,16 +16,17 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, turns
+from . import DESKTOP_DIR, audio, channels, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure, share_threads
+from .engines.base import Cancelled
 from .engines.live import LiveEngine, SharedLive, default_live
 from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES, JobQueue, PutOff
 from .library import SLIDE_TEXT_CHARS, SLIDES_DIR, Library, turns_key
 from .sessionfmt import BadInput
 from .streams import OwnStreams, StreamManager
-from .summaries import MODEL_ID, MODEL_NAME, NoRoom, Summaries
+from .summaries import MODEL_ID, MODEL_NAME, NEEDS_MIB, NoRoom, Summaries
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +91,10 @@ def _clear_stale_tracks() -> None:
 #: How long a job that has no place to run beside somebody else's recording is put off for, in
 #: seconds, before it is tried again (App._engine_apart).
 APART_RETRY_S = 10.0
+#: Where the server waits for a GPU with room (gpus.WAIT_FOR_ROOM): how long a job that has looked
+#: for one, and found none, is put off for before it looks again, in seconds (App._until_room). It
+#: says meanwhile what it waits for, and the jobs after it go on.
+ROOM_RETRY_S = 10.0
 #: The share of the processor's threads that a job has while it runs on the processor beside a
 #: recording whose live text is on the processor too (a server with no GPU): the live text keeps
 #: all of its own, and the job has half as many again (engines.share_threads).
@@ -160,6 +165,12 @@ class App:
         #: seen to as the job ends (run_job).
         self._handed: list = []
         self._threads_back = None
+        #: Where the server waits for room: the waits for a GPU with room for each model, by its
+        #: name and what it needs, shared by the jobs that wait for it and kept from one try to the
+        #: next (``_until_room``); the jobs that wait for each; and what the running job waits for.
+        self._room_waits: dict[tuple[str, int], gpus.RoomWait] = {}
+        self._room_waiters: dict[tuple[str, int], set[str]] = {}
+        self._room_line: str | None = None
         #: The models an admin has asked for that the server doesn't have: a job may fetch them.
         self._fetchable: set[str] = set(config.models_asked)
         # While a recording streams in, its live text has the machine, as on the phone while it
@@ -180,15 +191,16 @@ class App:
         # apart, beside somebody else's recording, never has it). The summary model makes way as
         # it does for a transcription.
         if live is True:
-            live = default_live(registry, wanted=lambda: config.live_model, busy=self._live_waits)
+            live = default_live(registry, wanted=lambda: config.live_model, busy=self._live_waits, room_line=lambda: self._room_line)
         self.streams = StreamManager(
             self.library,
             queue=self._queue_stream,
             live=live or None,
             before_live=self.summaries.release,
             keep_pictures=lambda: config.keep_screen,
-            # A job put off for want of a place beside a recording (_engine_apart) may have one now.
-            after_end=self.jobs.retry_put_off,
+            # A job put off for want of a place beside a recording (_engine_apart), or of room on
+            # a GPU, may have one now.
+            after_end=self._after_stream,
         )
         if recover_streams:
             self.streams.recover()
@@ -364,6 +376,101 @@ class App:
         root = self._root or self
         if root._threads_back is None:
             root._threads_back = share_threads(APART_CPU_SHARE)
+
+    def _until_room(self, job: dict, what: str, need_mib: int, attempt, progress, stop, then: str | None,
+                    cancel: type[Exception] = Cancelled, on_look=None):
+        """Where the server waits for a GPU with room (gpus.WAIT_FOR_ROOM): ``attempt(wait)``, which
+        looks once for a GPU with room for ``what`` (Registry.engine, Summaries.start), with the
+        gpus.RoomWait of the jobs that wait for that model. Where no GPU has room, the job is put
+        off at once (PutOff), its phase saying what it waits for, for ROOM_RETRY_S, or for the
+        moment it waits before it takes room that has come free (SETTLE_S): so a job that waits
+        holds the worker for a look only, however many wait, and the jobs after it go on, as does
+        a recording's live text. Of the jobs that wait for the same model one looks at a time: the
+        others are put off on its look, until it is due again. The phase is ``then`` once a GPU has
+        room. ``stop`` ends the wait with ``cancel``; ``on_look`` is done before each look. The log
+        says when the model begins to wait and when it stops, not at each try."""
+        root = self._root or self
+        self._forget_room_waits()
+        key = (what, need_mib)
+        wait = root._room_waits.get(key)
+        if wait is None:
+            wait = root._room_waits[key] = gpus.RoomWait(what, need_mib)
+        waiting = root._room_waiters.setdefault(key, set())
+        waited = job["id"] in waiting
+        try:
+            if stop():
+                raise cancel()
+            now = time.monotonic()
+            if wait.looked_at is not None and now - wait.looked_at < ROOM_RETRY_S:
+                # Another job that waits for the model has just looked, and found no room.
+                line, seconds = wait.line, wait.looked_at + ROOM_RETRY_S - now
+            else:
+                if on_look is not None:
+                    on_look()
+                root._room_line = wait.line or None  # (for the live text, if it waits for this job meanwhile)
+                wait.found = (lambda: progress(0.0, then)) if waited and then else None
+                try:
+                    out = attempt(wait)
+                except gpus.NoRoomYet as e:
+                    line, seconds = e.line, (e.again_s if e.settling else ROOM_RETRY_S)
+                else:
+                    self._leave_room_wait(key, job["id"])
+                    if waited and then:
+                        progress(0.0, then)
+                    return out
+                finally:
+                    wait.found, root._room_line = None, None
+            waiting.add(job["id"])
+            progress(0.0, line)
+            if stop():
+                raise cancel()
+        except BaseException:
+            self._leave_room_wait(key, job["id"])
+            raise
+        raise PutOff(line, seconds=seconds, phase=line, quiet=True)
+
+    def _after_stream(self) -> None:
+        """A recording has ended, and its live text's model has been let go of if it was the last:
+        the jobs that were put off are tried again now (JobQueue.retry_put_off), and those that
+        wait for room look for it again at once, rather than go by the last look (``_until_room``)."""
+        for wait in list(self._room_waits.values()):
+            wait.looked_at = None
+        self.jobs.retry_put_off()
+
+    def _leave_room_wait(self, key: tuple[str, int], job_id: str) -> None:
+        """A job no longer waits for room for a model (it has it, has failed, or was cancelled):
+        where no other job waits for it, the model's wait ends, and the log says so where no GPU
+        had room for it (gpus.RoomWait.give_up)."""
+        root = self._root or self
+        waiting = root._room_waiters.get(key)
+        if waiting is None:
+            return
+        waiting.discard(job_id)
+        if not waiting:
+            del root._room_waiters[key]
+            wait = root._room_waits.pop(key, None)
+            if wait is not None:
+                wait.give_up()
+
+    def _forget_room_waits(self) -> None:
+        """Lets go of the waits of jobs that have ended while they were put off: cancelled from the
+        Jobs page, say, or deleted with their session."""
+        root = self._root or self
+        for key, waiting in list(root._room_waiters.items()):
+            for job_id in list(waiting):
+                found = root.jobs.get(job_id)
+                if found is None or found["status"] not in ("queued", "running"):
+                    self._leave_room_wait(key, job_id)
+
+    def _registry_engine(self, job: dict, spec, progress, cancelled, then: str):
+        """The registry's engine for a job's model as the job starts (Registry.engine); where the
+        server waits for room, once a GPU has room for it (``_until_room``), the summary model let
+        go of again at each look: a reply for the phone may have kept it, or started it, since."""
+        if not self.registry.wait_for_room:
+            return self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+        return self._until_room(job, spec.name, spec.gpu_mib,
+                                lambda wait: self.registry.engine(spec.id, starting=True, cancelled=cancelled, room=wait),
+                                progress, cancelled, then, on_look=self.summaries.release)
 
     @contextlib.contextmanager
     def _glossary(self, engine):
@@ -719,7 +826,7 @@ class App:
         # Beside somebody else's recording, with an engine of its own (as a transcription has).
         # (One that goes on beside a recording that starts meanwhile is unloaded by run_job.)
         apart = self._apart
-        engine = self._engine_apart(spec, cancelled) if apart else self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+        engine = self._engine_apart(spec, cancelled) if apart else self._registry_engine(job, spec, progress, cancelled, f"Loading {spec.name}")
         try:
             with self.file_for_models(entry, rec) as (given, made_of):
                 result = engine.transcribe_file(given, progress, cancelled)
@@ -1566,9 +1673,22 @@ class App:
                 # slowly to be of use (it isn't all on the GPU): reading a meeting with it would take
                 # hours and look as if nothing were happening.
                 # A cancel ends the loading, or a reply, there and then: neither is waited for.
-                self.summaries.start(fast=True, cancelled=cancelled)
+                if self.summaries.wait_for_room:
+                    # Where the server waits for room (gpus.py), the job is put off until a GPU has
+                    # room for the model, saying so; a recording that starts meanwhile ends the wait
+                    # (``stop``), and the job makes way, as between two replies.
+                    self._until_room(job, MODEL_NAME, NEEDS_MIB, lambda wait: self.summaries.start(fast=True, cancelled=cancelled, room=wait),
+                                     progress, stop, f"Loading {MODEL_NAME}", cancel=recap.Cancelled)
+                else:
+                    self.summaries.start(fast=True, cancelled=cancelled)
             started = time.monotonic()
-            found = recap.make(entry.session, lambda prompt, most, schema: self.summaries.reply_json(prompt, most, schema, cancelled=cancelled), skip, progress, stop)
+            # (Where it has to start again part of the way through, it looks for room once.)
+            room = gpus.RoomWait(MODEL_NAME, NEEDS_MIB) if self.summaries.wait_for_room else None
+            found = recap.make(entry.session, lambda prompt, most, schema: self.summaries.reply_json(prompt, most, schema, cancelled=cancelled, room=room),
+                               skip, progress, stop)
+        except gpus.NoRoomYet as e:
+            # The summary model stopped part of the way through, and no GPU has room for it now.
+            raise PutOff(e.line, seconds=ROOM_RETRY_S, phase=e.line, quiet=True) from None
         except recap.Cancelled:
             if cancelled() or not self._recording_stops():
                 raise
@@ -1630,9 +1750,11 @@ class App:
         # model is loaded already or not and whether the job runs apart or not: the person
         # would else see that their job loads a model of its own just while somebody records.
         apart, own = self._apart, []
+        loading = f"Loading {spec.name}"
         if self.owner or not self.registry.is_loaded(spec.id):
             first_use = spec.repos and models_cache.status(spec.repos) != "ready"
-            progress(0.0, f"Downloading {spec.name} (first use only)" if first_use else f"Loading {spec.name}")
+            loading = f"Downloading {spec.name} (first use only)" if first_use else loading
+            progress(0.0, loading)
         made_of = None  # what of a two-channel recording the models were given (track_for_models)
         try:
             try:
@@ -1640,7 +1762,7 @@ class App:
                     engine = self._engine_apart(spec, cancelled)
                     own.append(engine)
                 else:
-                    engine = self.registry.engine(spec.id, starting=True, cancelled=cancelled)
+                    engine = self._registry_engine(job, spec, progress, cancelled, loading)
                 with self._glossary(engine), self.file_for_models(entry, rec) as (given, made_of):
                     result = engine.transcribe_file(given, progress, cancelled)
             except PutOff:
