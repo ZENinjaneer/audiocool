@@ -109,6 +109,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
 | The optional hybrid model | `"nemotronPython"`, `"seDicowPython"` and `"coherePython"` in `config.json`, or `$AUDIOCOOL_NEMOTRON_PYTHON`, `$AUDIOCOOL_SE_DICOW_PYTHON` and `$AUDIOCOOL_COHERE_PYTHON` for one run (see [The hybrid](#the-hybrid)) |
 | Never loading a model on a GPU without room for it, for a server whose GPUs other programs use too | `$AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (see "Waiting for room instead" under [Hosting it on a server](#hosting-it-on-a-server)) |
+| A deployment's default model, e.g. `hybrid` | `$AUDIOCOOL_DEFAULT_MODEL`, the model's name: used where Settings choose none, and on a server people sign in to for each person until they choose another (the chart's `models.default` sets it) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
 another for testing).

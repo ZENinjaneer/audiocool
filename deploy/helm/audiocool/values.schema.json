@@ -92,6 +92,7 @@
       "additionalProperties": false,
       "properties": {
         "allowNoSpeech": {"type": "boolean", "description": "Fill the volume without a speech model, which nothing can then transcribe with (a test of the filling)."},
+        "default": {"type": "string", "pattern": "^([a-z0-9][a-z0-9.-]*)?$", "description": "Everybody's default model until they choose another in Settings, by the name the server knows it by (e.g. hybrid); empty for the server's own choice."},
         "parts": {
           "type": "array", "uniqueItems": true,
           "items": {"enum": ["text-reader", "voiceprint", "summaries", "pandemonium", "hybrid"]}

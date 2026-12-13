@@ -182,6 +182,11 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- if and (has "hybrid" $v.models.parts) (not $v.gpu.enabled) -}}
 {{- $errors = append $errors "\"hybrid\" in models.parts needs gpu.enabled: the hybrid engine runs on a GPU only" -}}
 {{- end -}}
+{{- range list "hybrid" "pandemonium" -}}
+{{- if and (eq (toString $v.models.default) .) (not (has . $v.models.parts)) -}}
+{{- $errors = append $errors (printf "models.default is %q, which needs %q in models.parts: the server offers that engine only where its part is on the volume" . .) -}}
+{{- end -}}
+{{- end -}}
 {{- if and $v.gpu.enabled (contains "-cpu" (toString $v.image.tag)) -}}
 {{- $errors = append $errors (printf "gpu.enabled with image.tag %q: a GPU needs the cuda flavour of the image" (toString $v.image.tag)) -}}
 {{- end -}}

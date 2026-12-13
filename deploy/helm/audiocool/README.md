@@ -265,6 +265,15 @@ runs, the kernel taking page cache back as more is read (not measured with the h
 cluster, see "Trying it on this machine" for what that can do); the processes' own memory needs
 about 4 GiB, which the default 8Gi holds. The kind cluster's GPU values give the server 48Gi.
 
+Unless something else is named, the server transcribes with the first of its speech models that
+is there, never with a model that tells voices apart, so with the hybrid on the volume people's
+recordings are still written by the speech model and only their voices told apart by the hybrid,
+until each of them chooses the hybrid in Settings. `models.default: hybrid` makes it everybody's
+default from the start (the server is told so in `AUDIOCOOL_DEFAULT_MODEL`): their recordings,
+uploads and phones get it until they choose another in Settings, where the choice is their own.
+The render stops if `models.default` names `hybrid` or `pandemonium` without that part in
+`models.parts`; another model the server doesn't have gives way to its own choice.
+
 ### No internet
 
 Where the cluster can reach Hugging Face through a mirror, `models.fill.hfEndpoint` names it.

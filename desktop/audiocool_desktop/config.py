@@ -195,10 +195,18 @@ class Config:
             out.append(os.path.expanduser(value.strip()) if isinstance(value, str) and value.strip() else None)
         return out[0], out[1], out[2]
 
-    @property
-    def default_model(self) -> str | None:
+    def _chosen_model(self) -> str | None:
         value = self._data.get("defaultModel")
         return value if isinstance(value, str) and value else None
+
+    @property
+    def default_model(self) -> str | None:
+        """The model a job or a recording has unless another is named: the one the settings choose
+        ("defaultModel" in config.json, which Settings writes), else ``$AUDIOCOOL_DEFAULT_MODEL``,
+        the deployment's (the chart's models.default sets it); None, as it is unless one of them is
+        set, for the server's own choice (Registry.default_id). A model the server doesn't know,
+        or on a models volume one that isn't there, gives way to that choice too."""
+        return self._chosen_model() or (os.environ.get("AUDIOCOOL_DEFAULT_MODEL") or "").strip() or None
 
     @property
     def live_model(self) -> str | None:
@@ -289,6 +297,13 @@ class PersonConfig(Config):
     @property
     def live_model(self) -> str | None:
         return self.system.live_model
+
+    @property
+    def default_model(self) -> str | None:
+        """The one they chose, and only that: where they have chosen none, the server's default is
+        theirs (PersonRegistry), which is the deployment's ($AUDIOCOOL_DEFAULT_MODEL) where it has
+        one."""
+        return self._chosen_model()
 
     @property
     def pandemonium_python(self) -> str | None:

@@ -111,6 +111,11 @@ models:
   # The render stops when models.speech is empty, as nothing could be transcribed: true lets it
   # through (to test the filling alone, say, and carry a speech model in later).
   allowNoSpeech: false
+  # The model everybody's recordings and uploads are transcribed with until they choose another in
+  # Settings (README.md, "Speaker by speaker, where people talk at once"): a model the server
+  # knows by its name, e.g. hybrid, which needs "hybrid" in parts. Empty: the server's own choice,
+  # the first of its speech models that is there.
+  default: ""
   fill:
     enabled: true
     # huggingface: downloaded by the Job (from hfEndpoint, a mirror, if set).

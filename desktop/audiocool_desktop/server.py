@@ -2055,7 +2055,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if model is not None and model != app.registry.default_id:
                 model_on_server(model, is_admin(request))
             app.config.update(defaultModel=model)
-            app.registry.preferred_default = model
+            # (what the settings say now: with the choice cleared, the deployment's default, if
+            # it has one, or for a person the server's)
+            app.registry.preferred_default = app.config.default_model
         if "liveModel" in body:
             model = body["liveModel"] or None  # nothing: the default model
             if model is not None and model not in live_models():

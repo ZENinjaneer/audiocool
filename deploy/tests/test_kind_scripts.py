@@ -252,14 +252,17 @@ class Server:
     transcribed, and then (``automatic``) its voices are told apart by the model that does that
     (``speaker``: Pandemonium, or the hybrid engine), three of them; each look at the meeting
     moves its jobs on a step. The hybrid engine transcribes it too when asked: lines of three
-    voices, two of them at the same time (``together``)."""
+    voices, two of them at the same time (``together``). Where it is everybody's default
+    (``default``), it is the model the meeting is transcribed with, and its lines are each one
+    voice's from the start: asked to tell them apart then, the server has nothing to queue."""
 
-    def __init__(self, offered: bool = True, automatic: bool = True, speaker: str = "pandemonium", together: bool = True):
+    def __init__(self, offered: bool = True, automatic: bool = True, speaker: str = "pandemonium", together: bool = True,
+                 default: str = "qwen3-asr"):
         import http.server
         import threading
 
         self.offered, self.automatic, self.calls, self.jobs, self.sessions = offered, automatic, [], [], set()
-        self.speaker, self.together, self.lines = speaker, together, []
+        self.speaker, self.together, self.lines, self.default = speaker, together, [], default
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -294,9 +297,11 @@ class Server:
             return 200, {"models": models, "speakerModel": self.speaker if self.offered else None}
         if path == "/ui/api/import/media" and method == "POST":
             self.sessions.add("s1")
-            self.jobs = [{"id": "j1", "kind": "transcribe", "model": "qwen3-asr", "status": "queued"}]
+            self.jobs = [{"id": "j1", "kind": "transcribe", "model": self.default, "status": "queued"}]
             return 201, {"id": "s1", "created": True, "jobs": self.jobs}
         if path == "/ui/api/sessions/s1/speakers" and method == "POST":
+            if self.default == self.speaker:
+                return 400, {"error": "its transcript is the hybrid engine's own: its lines are each one voice's"}
             self.jobs.append({"id": "j2", "kind": "speakers", "model": self.speaker, "status": "queued"})
             return 200, {"jobs": self.jobs[-1:]}
         if path == "/ui/api/sessions/s1/transcribe" and method == "POST":
@@ -311,7 +316,8 @@ class Server:
                     job["status"] = {"queued": "running", "running": "done"}[job["status"]]
                     if job["status"] == "done" and job["kind"] == "speakers":
                         job["info"] = "3 voices heard."
-                    if job["status"] == "done" and job["kind"] == "transcribe" and job["id"] == "j1" and self.automatic:
+                    if (job["status"] == "done" and job["kind"] == "transcribe" and job["id"] == "j1" and self.automatic
+                            and job["model"] != self.speaker):
                         self.jobs.append({"id": "j2", "kind": "speakers", "model": self.speaker, "status": "queued"})
                     if job["status"] == "done" and job["model"] == "hybrid":
                         # Its own lines: the second and third at once where two people talk together.
@@ -320,7 +326,7 @@ class Server:
                                       {"s": 3000 if self.together else 4100, "e": 5000, "t": "no wait", "w": [0, 300]},
                                       {"s": 6000, "e": 7000, "t": "okay", "w": [0]}]
                     break
-            told = any(j["kind"] == "speakers" and j["status"] == "done" for j in self.jobs)
+            told = any(j["status"] == "done" and (j["kind"] == "speakers" or j["model"] == self.speaker) for j in self.jobs)
             return 200, {"jobs": self.jobs,
                          "session": {"recordings": [{"id": "r1", "transcript": self.lines or [{"s": 0, "e": 1000, "t": "hello"}] * 5}]},
                          "speakers": {"r1": [0, 1, 2, 0] if self.lines else [0, 1, 2, 1, 0]} if told else {},
@@ -372,6 +378,24 @@ def test_check_py_meeting_has_the_hybrid_engine_tell_voices_apart_and_transcribe
     assert ("POST", "/ui/api/sessions/s1/transcribe") in [c[:2] for c in server.calls]
     # All went well: the meeting is deleted; else it is left for a look.
     assert (server.sessions == set()) is together
+
+
+def test_check_py_meeting_transcribed_by_the_hybrid_as_everybodys_default_is_told_apart_already(tmp_path, monkeypatch, capsys):
+    check = load_check(monkeypatch)
+    # A minute goes by at each look at the clock: a check that waited for its half hour would be
+    # done with waiting in moments, and fail below for having asked.
+    clock = iter(range(0, 10**9, 60))
+    monkeypatch.setattr(check.time, "monotonic", lambda: next(clock))
+    server = Server(speaker="hybrid", default="hybrid")
+    (tmp_path / "meeting.wav").write_bytes(b"RIFF" + bytes(1000))
+    check.told_apart(server.url, lambda: "token-of-ada", tmp_path / "meeting.wav", 4, "hybrid")
+    out = capsys.readouterr().out
+    assert [ok for ok, _ in check.RESULTS] == [True] * 7, out
+    assert "and it is transcribed (201: hybrid)" in out and "transcribe job, hybrid: done" in out
+    assert "The hybrid engine tells 3 voices apart in meeting.wav, of the 4 people who speak in it" in out
+    # Nothing was asked for that the server had no job for, and the meeting is gone.
+    assert ("POST", "/ui/api/sessions/s1/speakers") not in [c[:2] for c in server.calls]
+    assert server.sessions == set()
 
 
 def test_check_py_takes_the_engine_that_tells_voices_apart():

@@ -327,6 +327,30 @@ tests:
           path: "spec.template.spec.containers[0].env"
           content: {name: AUDIOCOOL_COHERE_PYTHON, value: /models/cohere/venv/bin/python}
 
+  - it: tells the server everybody's default model where one is named
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, hybrid]
+      models.default: hybrid
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_DEFAULT_MODEL, value: hybrid}
+
+  - it: leaves the default model to the server where none is named
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, hybrid]
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_DEFAULT_MODEL, value: hybrid}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_DEFAULT_MODEL, value: ""}
+
   - it: tells the Pair page the address people open it by
     asserts:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PUBLIC_URL, value: "https://audiocool.corp.test"}}

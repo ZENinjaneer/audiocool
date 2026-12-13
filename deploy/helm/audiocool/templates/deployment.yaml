@@ -139,6 +139,10 @@ spec:
             - {name: AUDIOCOOL_SE_DICOW_PYTHON, value: /models/sedicow/venv/bin/python}
             - {name: AUDIOCOOL_COHERE_PYTHON, value: /models/cohere/venv/bin/python}
             {{- end }}
+            {{- with $v.models.default }}
+            # Everybody's default model until they choose another in Settings.
+            - {name: AUDIOCOOL_DEFAULT_MODEL, value: {{ . | quote }}}
+            {{- end }}
             {{- if $v.app.threads }}
             - {name: OMP_NUM_THREADS, value: {{ $v.app.threads | quote }}}
             {{- end }}

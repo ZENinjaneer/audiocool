@@ -383,6 +383,11 @@ def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: i
         speakers = [j for j in jobs if j["kind"] == "speakers"]
         if speakers and all(j["status"] not in ("queued", "running") for j in speakers):
             break
+        if (jobs and not speakers and all(j["status"] not in ("queued", "running") for j in jobs)
+                and any(j["kind"] == "transcribe" and j["model"] == model for j in jobs)):
+            # Transcribed by the model that tells voices apart (everybody's default, models.default):
+            # its lines are each one voice's already, and there is nothing to ask for.
+            break
         if jobs and not speakers and not asked and all(j["status"] not in ("queued", "running") for j in jobs):
             # Transcribed, and not told apart by itself (switched off in Settings): asked for, as the page's button does.
             call(f"/ui/api/sessions/{sid}/speakers", "POST", b"")

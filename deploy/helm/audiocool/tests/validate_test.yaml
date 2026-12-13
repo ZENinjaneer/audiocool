@@ -137,6 +137,38 @@ tests:
     asserts:
       - hasDocuments: {count: 0}
 
+  - it: wants the hybrid part on the volume to make the hybrid everybody's default
+    values: [values/base.yaml]
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint]
+      models.default: hybrid
+    asserts:
+      - failedTemplate:
+          errorPattern: "models.default is \"hybrid\", which needs \"hybrid\" in models.parts"
+
+  - it: wants the Pandemonium part on the volume to make Pandemonium everybody's default
+    values: [values/base.yaml]
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, hybrid]
+      models.default: pandemonium
+    asserts:
+      - failedTemplate:
+          errorPattern: "models.default is \"pandemonium\", which needs \"pandemonium\" in models.parts"
+
+  - it: takes the hybrid as everybody's default with its part
+    values: [values/base.yaml]
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, hybrid]
+      models.default: hybrid
+    asserts:
+      - hasDocuments: {count: 0}
+
   - it: wants Qwen3-ASR's aligner beside it, whatever the hybrid part has
     values: [values/base.yaml]
     set:
