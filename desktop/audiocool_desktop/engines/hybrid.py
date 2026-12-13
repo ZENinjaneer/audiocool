@@ -9,10 +9,16 @@ SE-DiCoW's words where two or more people are speaking and Cohere's everywhere e
 every word to a speaker (hybrid_join.py has the rules). Measured on AMI's held-out meetings it made
 fewer errors than either model alone (README.md, "Speaker by speaker").
 
+Where Pandemonium is set up too (``pandemoniumPython``), the engine runs it as well, last, and each
+of Cohere's words is given the speaker Pandemonium hears saying it (hybrid_join.py's rule 5): on the
+same meetings, fewer words given to the wrong speaker, with the same words. Pandemonium only says
+who spoke them; if it fails, the transcript is made as without it, and its engineInfo says why.
+
 None of the three runs in the desktop's environment: each needs other versions of PyTorch and
 Transformers. So each lives in an environment of its own (tools/setup_hybrid.sh builds them) and
 this engine runs ``hybrid_worker.py`` there as a child process, one model after another, for each
-recording: the diarizer, then SE-DiCoW, then Cohere. Cohere's pass is otherwise the desktop's own
+recording: the diarizer, then SE-DiCoW, then Cohere (and then ``pandemonium_worker.py``, in
+Pandemonium's environment, where it is set up). Cohere's pass is otherwise the desktop's own
 pipeline, as every engine's is: the same speech detection and chunks (of at most 30 s), and the
 word times from the desktop's forced aligner (Qwen3-ForcedAligner, in this process). The engine is
 on offer only when ``nemotronPython``, ``seDicowPython`` and ``coherePython`` in config.json name
@@ -41,7 +47,7 @@ import numpy as np
 
 from .. import audio as audio_io
 from .. import gpus
-from . import hybrid_join, hybrid_worker
+from . import hybrid_join, hybrid_worker, pandemonium
 from .base import SR, Cancelled, Engine, IsCancelled, Progress, Result, _never, _noop, _scaled, batches_by_length, coverage_quality
 from .pandemonium import speaker_lines, write_wav
 from .qwen3 import Qwen3Engine
@@ -77,9 +83,10 @@ LIMITATIONS = (
     "English only.",
     "Its measured accuracy (14.18% word error on AMI's held-out meetings, against Qwen3-ASR's 19.35%) may flatter it: "
     "SE-DiCoW and the diarizer were trained on other AMI meetings, so recordings from elsewhere may score worse.",
-    "It needs an NVIDIA GPU with about 12 GB free, and three Python environments of its own. Each of its three models "
-    "has as long as the recording lasts, and ten minutes more, to do its part; one that takes longer is stopped, and "
-    "the job fails.",
+    "It needs an NVIDIA GPU with about 12 GB free, and three Python environments of its own (and Pandemonium's, where "
+    "that is set up too, which it then runs as well). Each of its models has as long as the recording lasts, and ten "
+    "minutes more, to do its part; one that takes longer is stopped, and the job fails, unless it is Pandemonium, "
+    "without which the transcript is made.",
 )
 #: What it takes of a GPU's memory, in MiB, with a little to spare: at most 11.3 GB on AMI's
 #: meetings, CUDA's own included (11,526 MiB by nvidia-smi, in the aligner, in this process, in
@@ -93,6 +100,10 @@ GPU_MIB = 12 * 1024
 SE_DICOW_MIB = 7680
 COHERE_MIB = 7680
 ALIGNER_MIB = GPU_MIB
+#: What Pandemonium takes (its engine's figure: about 12 GB for an hour-long recording).
+PANDEMONIUM_MIB = pandemonium.GPU_MIB
+#: The parts' names, as messages give them.
+NAMES = {**hybrid_worker.NAMES, "pandemonium": "Pandemonium"}
 #: How long each part may run, in seconds, besides as long as the recording lasts: one that runs
 #: longer is taken to have hung (in a GPU driver that no longer answers, say) and is stopped, and
 #: the job fails, rather than hold the queue until somebody cancels it. On AMI's meetings the
@@ -253,11 +264,16 @@ class HybridEngine(Engine):
     max_chunk_s = 30.0
 
     def __init__(self, nemotron_python: str | Path, se_dicow_python: str | Path, cohere_python: str | Path,
-                 worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME, device: str = "cuda"):
-        """``device`` "cuda:N" has the workers and the aligner run on this process's GPU numbered N."""
+                 worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME, device: str = "cuda",
+                 pandemonium_python: str | Path | None = None, pandemonium_worker: str | Path = pandemonium.WORKER):
+        """``device`` "cuda:N" has the workers and the aligner run on this process's GPU numbered N.
+        ``pandemonium_python``, Pandemonium's environment's, has it say who spoke Cohere's words."""
         super().__init__(model_id, name, device)
         self.pythons = {"diarize": str(nemotron_python), "se-dicow": str(se_dicow_python), "cohere": str(cohere_python)}
+        if pandemonium_python:
+            self.pythons["pandemonium"] = str(pandemonium_python)
         self.worker = Path(worker)
+        self.pandemonium_worker = Path(pandemonium_worker)
         #: Where the server waits for room (gpus.WAIT_FOR_ROOM), what a part waits with, before it is
         #: loaded, until the engine's GPU has room for it: ``room(gpu, what, need_mib, tell,
         #: cancelled)``, Registry.wait_on, which the app gives the engine a job runs with
@@ -320,10 +336,11 @@ class HybridEngine(Engine):
                 return wrote["texts"]
 
             t = time.monotonic()
+            asks = "pandemonium" in self.pythons
             cohere = _CohereLines(texts_for, self.torch_device,
                                   make_room=lambda progress, cancelled: self._room("aligner", ALIGNER_MIB, progress, cancelled))
             try:
-                written = cohere.transcribe_array(samples, _scaled(progress, 0.50, 0.47), cancelled)
+                written = cohere.transcribe_array(samples, _scaled(progress, 0.50, 0.30 if asks else 0.47), cancelled)
             finally:
                 cohere.unload()
                 if self.device == "cuda":
@@ -331,9 +348,14 @@ class HybridEngine(Engine):
 
                     torch.cuda.empty_cache()
             timings["cohereAndAlignment"] = round(time.monotonic() - t, 3)
+            heard_by_pandemonium = None
+            if asks:
+                heard_by_pandemonium = self._pandemonium(work, wav, _scaled(progress, 0.80, 0.17), cancelled, limit, timings, info)
 
         t = time.monotonic()
         joined = hybrid_join.join(heard["probs"], heard["frame"], segments, hybrid_join.line_words(written.segments))
+        if heard_by_pandemonium is not None:
+            joined = hybrid_join.pandemonium_speakers(joined, heard["probs"], heard["frame"], heard_by_pandemonium)
         # Lines of one speaker each, as Pandemonium's are; the words' times are left as they are.
         lines, line_speakers = speaker_lines(joined.words, max_word_s=None)
         number = voice_numbers(line_speakers, heard["turns"], heard["speakers"])
@@ -349,7 +371,13 @@ class HybridEngine(Engine):
         quality = dict(written.quality)
         quality["hybrid"] = joined.counts
         progress(1.0)
-        parts = {"diarizer": heard["meta"], "seDicow": said["meta"], "cohere": info.get("cohere", {})}
+        parts = {"diarizer": heard["meta"], "seDicow": said["meta"], "cohere": info.get("cohere", {}),
+                 "pandemonium": info.get("pandemonium", {})}
+        asked = {}
+        if "pandemonium" in self.pythons:
+            # Whether Pandemonium said who spoke Cohere's words, and of how many it changed the speaker.
+            asked = ({"pandemoniumError": info["pandemoniumError"]} if "pandemoniumError" in info
+                     else {"wordsGivenPandemoniumSpeaker": joined.counts.get("cohereWordsGivenPandemoniumSpeaker", 0)})
         return Result(
             segments=lines,
             duration_ms=duration_ms,
@@ -363,6 +391,7 @@ class HybridEngine(Engine):
             # before hesitations are dropped; then what each part ran on and took of the GPU.
             engine_info={"speakersFound": heard["speakers"], "wordsRecognized": len(joined.words),
                          "wordsFromSeDicow": joined.counts["seDicowWordsKept"], "wordsFromCohere": joined.counts["cohereWordsKept"],
+                         **asked,
                          **{name: {k: m[k] for k in ("gpu", "torch", "peakGpuGb", "peakGpuReservedGb", "seconds")
                                    if isinstance(m.get(k), (str, int, float))} for name, m in parts.items() if m}},
             turns=turns,
@@ -414,6 +443,28 @@ class HybridEngine(Engine):
             timings["diarization"] = round(time.monotonic() - t, 3)
         return self._result(read_diarization, work / "diarizer.json", work / "diarizer.npy")
 
+    def _pandemonium(self, work: Path, wav: Path, progress: Progress, cancelled: IsCancelled, limit: float,
+                     timings: dict, info: dict) -> list[tuple[str, float, float, int]] | None:
+        """Pandemonium's words, for who said each of Cohere's (hybrid_join.pandemonium_speakers); None
+        where it failed, which ``info`` keeps ("pandemoniumError"), and the words are given their
+        speakers as without it: Pandemonium only says who spoke them, so a transcript isn't lost
+        with it. A job cancelled meanwhile is cancelled."""
+        t = time.monotonic()
+        try:
+            self._room("pandemonium", PANDEMONIUM_MIB, progress, cancelled)
+            self._run("pandemonium", ["--audio", wav, "--out", work / "pandemonium.json"], work / "pandemonium.log",
+                      progress, cancelled, limit)
+            found = self._result(pandemonium.read_result, work / "pandemonium.json")
+        except RuntimeError as e:
+            log.warning("%s: Pandemonium didn't say who spoke Cohere's words, so they keep the diarizer's speakers: %s",
+                        self.name, e)
+            info["pandemoniumError"] = str(e)[:400]
+            return None
+        finally:
+            timings["pandemonium"] = round(time.monotonic() - t, 3)
+        info["pandemonium"] = found["meta"]
+        return found["words"]
+
     def _holding(self):
         """While a recording is transcribed on the GPU: its parts let go of the GPU one after
         another, so it is marked as held (gpus.holding), and the summary model keeps off it."""
@@ -432,9 +483,9 @@ class HybridEngine(Engine):
             waited.append(line)
             progress(0.0, line)
 
-        self.room(self.gpu, hybrid_worker.NAMES[part], need_mib, tell, cancelled)
+        self.room(self.gpu, NAMES[part], need_mib, tell, cancelled)
         if waited:
-            progress(0.0, f"Loading {hybrid_worker.NAMES[part]}")
+            progress(0.0, f"Loading {NAMES[part]}")
 
     @staticmethod
     def _limit(samples: np.ndarray) -> float:
@@ -463,9 +514,12 @@ class HybridEngine(Engine):
         """Runs one part's worker to its end, passing on its progress; stops it if the job is
         cancelled, or once it has run for ``limit_s`` seconds (``_limit``)."""
         python = self.pythons[part]
-        name = hybrid_worker.NAMES[_PART_FILES[part]]
+        name = NAMES[_PART_FILES[part]]
         # -I: the worker's environment is its own. No PYTHONPATH from this one, no script folder.
-        cmd = [python, "-I", str(self.worker), "--part", part, *map(str, args)]
+        if part == "pandemonium":
+            cmd = [python, "-I", str(self.pandemonium_worker), *map(str, args)]
+        else:
+            cmd = [python, "-I", str(self.worker), "--part", part, *map(str, args)]
         # It runs on the GPU chosen for it (gpus.py), and sees no other. Its temporary files go in
         # the recording's folder (the log's), which goes when the recording is done: so nothing of
         # the meeting is left behind by a part that has to be killed.
@@ -529,4 +583,4 @@ class HybridEngine(Engine):
 
 
 #: Which of the worker's file sets each part loads (for its name in messages).
-_PART_FILES = {"diarize": "diarizer", "se-dicow": "se-dicow", "cohere": "cohere"}
+_PART_FILES = {"diarize": "diarizer", "se-dicow": "se-dicow", "cohere": "cohere", "pandemonium": "pandemonium"}

@@ -1167,6 +1167,22 @@ Cohere Transcribe makes the fewest errors on words said alone of any model measu
 SE-DiCoW loses far fewer of those said under another voice, so each writes where it does better.
 SE-DiCoW isn't run on a recording where nobody talks at once.
 
+Where Pandemonium (below) is set up too, the hybrid runs it as well, last, and a fifth rule says
+who spoke Cohere's words:
+
+5. Each of Cohere's words is given the speaker Pandemonium hears saying it: of Pandemonium's
+   words that meet the word's span widened by 0.5 s on each side, the nearest that is the same
+   word (in lower case, letters, digits and apostrophes only, "okay" read as "ok"); if none is,
+   the speaker whose words cover the most of that window; if Pandemonium has no word there, the
+   diarizer's, as rule 3 gives it. Pandemonium's speakers are the diarizer's (it runs the same
+   one, with the same setting), each taken to be the one most probable over its words.
+
+Rule 5 changes no word, time or order, only speakers, and only of Cohere's words: on the twelve
+held-out meetings below, 395 of Cohere's 38,699 (1.0 %). Its model's name then ends "+
+Pandemonium". If Pandemonium fails on a recording (out of GPU memory, say), the transcript is
+made by the first four rules, and `audiocool-desktop.json` keeps why with it
+(`engineInfo.pandemoniumError`).
+
 **Measured.** Word error on twelve AMI meetings recorded by one distant microphone (72,857
 words) and on the headset mix of six of them (34,201 words), where every word of every speaker
 counts, those said while someone else was talking included:
@@ -1180,6 +1196,9 @@ counts, those said while someone else was talking included:
 | the same, when a word given to the wrong speaker counts as an error | 17.70 % | 9.77 % |
 | the hybrid as the desktop runs it | 14.18 % | 8.59 % |
 | the same, when a word given to the wrong speaker counts as an error | 17.69 % | 9.75 % |
+| the hybrid with rule 5, Pandemonium saying who spoke Cohere's words | 14.19 % | 8.60 % |
+| the same, when a word given to the wrong speaker counts as an error | 17.50 % | 9.71 % |
+| Pandemonium, when a word given to the wrong speaker counts as an error | 17.31 % | 10.41 % |
 
 Of the hybrid's words said alone 9.5 % were wrong (Qwen3-ASR's 10.5 %), and of those said under
 another voice 27.9 % (44.6 %). These are the figures of the evaluation that chose the join's
@@ -1187,8 +1206,16 @@ setting on four other meetings ([docs/EVALUATION.md](../docs/EVALUATION.md#meeti
 The desktop's engine, run on the same recordings one at a time as its jobs run them, differs
 from it only in some of SE-DiCoW's words, because the evaluation decoded several recordings'
 speakers together ([docs/EVALUATION.md](../docs/EVALUATION.md#the-hybrid-as-the-app-runs-it)).
+Rule 5 gave fewer words to the wrong speaker than the first four rules on 11 of the 12
+meetings, 0.21 points fewer errors in all; it can't be told from Pandemonium alone here at
+that, and Pandemonium gets more of the words wrong (14.80 %). On the four development meetings,
+where its setting was chosen, Pandemonium alone gave the fewest words to the wrong speaker by
+far (22.51 %, against 24.56 % with rule 5 and 25.02 % without it)
+([docs/EVALUATION.md](../docs/EVALUATION.md#pandemoniums-speakers-for-the-hybrid)).
 On one RTX A5000 it took about 5 minutes for each hour of meeting, every model loaded
-for each recording, and at most 11.3 GB of the GPU's memory, in the aligner.
+for each recording, and at most 11.3 GB of the GPU's memory, in the aligner. Pandemonium, where
+it runs too, adds its own time: 53 s on the first four minutes of a meeting, most of it loading
+its models (not measured on whole meetings).
 
 **Limitations.** As with Pandemonium (below), this list is shown where the model is chosen, above
 every transcript it made and at the top of that transcript's exports, and kept with the transcript:
@@ -1207,9 +1234,10 @@ every transcript it made and at the top of that transcript's exports, and kept w
 - Its measured accuracy (14.18% word error on AMI's held-out meetings, against Qwen3-ASR's
   19.35%) may flatter it: SE-DiCoW and the diarizer were trained on other AMI meetings, so
   recordings from elsewhere may score worse.
-- It needs an NVIDIA GPU with about 12 GB free, and three Python environments of its own. Each
-  of its three models has as long as the recording lasts, and ten minutes more, to do its part;
-  one that takes longer is stopped, and the job fails.
+- It needs an NVIDIA GPU with about 12 GB free, and three Python environments of its own (and
+  Pandemonium's, where that is set up too, which it then runs as well). Each of its models has as
+  long as the recording lasts, and ten minutes more, to do its part; one that takes longer is
+  stopped, and the job fails, unless it is Pandemonium, without which the transcript is made.
 
 The figures are from the evaluation above; the rest is from the models' cards, which say more,
 or was measured on AMI. Of the 19,762 segments SE-DiCoW wrote in the desktop's run on AMI (22
@@ -1272,19 +1300,22 @@ tried under WSL). Then add the three lines the script prints to `config.json`,
 `"nemotronPython"`, `"seDicowPython"` and `"coherePython"`, or set `$AUDIOCOOL_NEMOTRON_PYTHON`,
 `$AUDIOCOOL_SE_DICOW_PYTHON` and `$AUDIOCOOL_COHERE_PYTHON` for one run, and start the desktop
 again. It is on offer only when all three are set and there: then it is in `/api/v1/ping`, in
-the model picker and in Settings, and it is the default only if you make it so. If the GPU runs
-out of memory the job fails and says so: this model isn't retried on the CPU. Using the models
-means taking on their licences, Apache-2.0 for Cohere Transcribe, SE-DiCoW and the aligner, and
-the OpenMDW License Agreement 1.1 for the diarizer (see [NOTICE](../NOTICE)).
+the model picker and in Settings, and it is the default only if you make it so. With
+`"pandemoniumPython"` set too ([Pandemonium](#pandemonium), `tools/setup_pandemonium.sh`), the
+hybrid runs Pandemonium as well, for rule 5, and Pandemonium is on offer by itself too. If the
+GPU runs out of memory the job fails and says so: this model isn't retried on the CPU. Using
+the models means taking on their licences, Apache-2.0 for Cohere Transcribe, SE-DiCoW and the
+aligner, and the OpenMDW License Agreement 1.1 for the diarizer (see [NOTICE](../NOTICE)).
 
 **On a GPU it shares.** Each of its models lets go of the GPU when it is done, and another
 program may take the GPU before the next one is loaded. On a server set to wait for room
 ("Waiting for room instead", under [Hosting it on a server](#hosting-it-on-a-server)), each of
 the three models and the aligner waits, before it is loaded, until the GPU has room for it
 (about 7.5 GB for SE-DiCoW and for Cohere Transcribe, 12 GB for the aligner, and for the
-diarizer 1.5 GB and 1 MB for each second of the recording, 5 GB for an hour). The job says what
-it waits for, and waits where it is: put off, it would have to do its first parts again. A run
-for the turns alone looks only for the room the diarizer needs. While it transcribes a
+diarizer 1.5 GB and 1 MB for each second of the recording, 5 GB for an hour; Pandemonium, where
+the hybrid runs it, 12 GB). The job says what it waits for, and waits where it is: put off, it
+would have to do its first parts again. A run for the turns alone looks only for the room the
+diarizer needs. While it transcribes a
 recording, on any server, the summary model keeps off that GPU: a phone's reply goes to another
 GPU with room, or is asked again shortly.
 

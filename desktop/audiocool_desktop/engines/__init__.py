@@ -97,17 +97,22 @@ def pandemonium_spec(python: str | Path, worker: str | Path | None = None) -> Mo
 
 
 def hybrid_spec(nemotron_python: str | Path, se_dicow_python: str | Path, cohere_python: str | Path,
-                worker: str | Path | None = None) -> ModelSpec:
-    """The optional hybrid engine, its three parts run by the Pythons of their own environments."""
-    from . import hybrid
+                worker: str | Path | None = None, pandemonium_python: str | Path | None = None,
+                pandemonium_worker: str | Path | None = None) -> ModelSpec:
+    """The optional hybrid engine, its three parts run by the Pythons of their own environments;
+    with ``pandemonium_python``, Pandemonium's, it has Pandemonium say who spoke Cohere's words too
+    (its name then says so)."""
+    from . import hybrid, pandemonium
 
+    name = f"{hybrid.MODEL_NAME} + Pandemonium" if pandemonium_python else hybrid.MODEL_NAME
     return ModelSpec(
         id=hybrid.MODEL_ID,
-        name=hybrid.MODEL_NAME,
+        name=name,
         description=hybrid.DESCRIPTION,
         device="cuda",
         factory=lambda dev: hybrid.HybridEngine(nemotron_python, se_dicow_python, cohere_python, worker or hybrid.WORKER,
-                                                device=dev),
+                                                name=name, device=dev, pandemonium_python=pandemonium_python,
+                                                pandemonium_worker=pandemonium_worker or pandemonium.WORKER),
         limitations=hybrid.LIMITATIONS,
         gpu_only=True,
         speakers=True,
@@ -124,11 +129,13 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
     in config.json): that engine is on offer only when it is set and the file is there.
     ``hybrid_pythons`` are the three of the hybrid engine ("nemotronPython", "seDicowPython" and
     "coherePython"): it is on offer only when all three are set and there. It comes before
-    Pandemonium, so that where both are, it is the model that tells voices apart."""
+    Pandemonium, so that where both are, it is the model that tells voices apart; and where both
+    are, the hybrid runs Pandemonium too, to say who spoke Cohere's words (engines/hybrid.py)."""
     from .parakeet import ParakeetEngine
     from .qwen3 import Qwen3Engine
 
     optional = []
+    pandemonium_there = bool(pandemonium_python) and Path(pandemonium_python).is_file()
     if hybrid_pythons and any(hybrid_pythons):
         missing = [f"{key} ({value})" if value else f"{key} (not set)"
                    for key, value in zip(("nemotronPython", "seDicowPython", "coherePython"), hybrid_pythons)
@@ -137,9 +144,9 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
             log.warning("The hybrid engine is not on offer: it needs all three of its Pythons, and these aren't there: %s",
                         ", ".join(missing))
         else:
-            optional.append(hybrid_spec(*hybrid_pythons))
+            optional.append(hybrid_spec(*hybrid_pythons, pandemonium_python=pandemonium_python if pandemonium_there else None))
     if pandemonium_python:
-        if Path(pandemonium_python).is_file():
+        if pandemonium_there:
             optional.append(pandemonium_spec(pandemonium_python))
         else:
             log.warning("pandemoniumPython is set to %s, which isn't there: Pandemonium is not on offer", pandemonium_python)

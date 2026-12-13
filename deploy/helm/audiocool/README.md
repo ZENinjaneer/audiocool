@@ -242,7 +242,9 @@ The server is told where the three Pythons are (`AUDIOCOOL_NEMOTRON_PYTHON`,
 and mounts nothing more; it offers the hybrid once all three are there, as the model that tells
 voices apart and one to transcribe with. The part's models are fetched and checked as the
 others are; none of them is Parakeet, and nothing of Pandemonium's is on the volume unless
-`pandemonium` is named too, which then has an environment of its own. Each environment is made
+`pandemonium` is named too, which then has an environment of its own. With both parts, the
+hybrid runs Pandemonium as well, for who spoke Cohere's words (desktop/README.md, "The hybrid",
+rule 5), and its name ends "+ Pandemonium"; Pandemonium is then on offer by itself too. Each environment is made
 once, and made again from nothing only when the image's Python, its lock or its code differ
 (the part leaves the manifest first, so the server waits); `verify` reads every file of the
 three again. The Job goes to PyPI, PyTorch's index (download.pytorch.org) and GitHub as well as

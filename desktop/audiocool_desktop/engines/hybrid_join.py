@@ -16,6 +16,16 @@ only its inputs changed:
 4. All the words are put in the order they start. Nothing else changes: no case, punctuation or
    spelling.
 
+And a fifth where Pandemonium has transcribed the recording too (``pandemonium_speakers``), from
+wave 7's experiment E2, which measured it on the same meetings (17.50 % of words wrong or given to
+the wrong speaker on the twelve held-out meetings, against 17.70 % with rule 3's speakers):
+
+5. Each of Cohere's words is given the speaker Pandemonium hears saying it: of Pandemonium's words
+   that meet the word's span widened by 0.5 s on each side, the nearest that is the same word gives
+   its speaker; if none is, the speaker whose words cover the most of that window; if Pandemonium
+   has no word there, rule 3's speaker stands. SE-DiCoW's words keep theirs, and no word, time or
+   order changes.
+
 SE-DiCoW writes a segment's words without times of their own, so they share its span in
 proportion to their length in characters (as the evaluation's collector did). Speakers are the
 diarizer's rows, numbered from 0, in both models' words.
@@ -23,7 +33,9 @@ diarizer's rows, numbered from 0, in both models' words.
 
 from __future__ import annotations
 
+import bisect
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -32,6 +44,14 @@ import numpy as np
 ACTIVE = 0.5
 #: Rule 1: overlap regions less than this far apart (seconds) are one.
 MERGE_GAP_S = 0.5
+#: Rule 5: Pandemonium's words near one of Cohere's are those that meet its span widened by this
+#: much (seconds) on each side (E2 chose it on the development meetings, from 0, 0.25 and 0.5).
+PANDEMONIUM_WINDOW_S = 0.5
+#: Rule 5: a few of Pandemonium's words end long after they start (up to 52 s in AMI's meetings, at
+#: most three in one; pandemonium.MAX_WORD_S): when words near a time are looked for, each is taken
+#: to end at most this long (seconds) after its start.
+PANDEMONIUM_WORD_S = 3.0
+_NOT_IN_WORD = re.compile(r"[^a-z0-9']")
 
 
 @dataclass
@@ -160,6 +180,80 @@ def join(probs: np.ndarray, frame_s: float, segments: list[tuple[int, float, flo
               "cohereWords": given, "cohereWordsDropped": dropped, "cohereWordsKept": given - dropped,
               "overlapSeconds": round(sum(b - a for a, b in regions), 1), "keptSpanSeconds": round(sum(b - a for a, b in zone), 1)}
     return Joined(words=[w for w, _ in tagged], regions=regions, sources="".join(t for _, t in tagged), counts=counts)
+
+
+def same_word(text: str) -> str:
+    """Rule 5's comparison: lower case, letters, digits and apostrophes only, and "okay" read as
+    "ok" (Pandemonium writes "ok" where Cohere and AMI's reference write "okay")."""
+    word = _NOT_IN_WORD.sub("", str(text).lower())
+    return "ok" if word == "okay" else word
+
+
+def pandemonium_rows(probs: np.ndarray, frame_s: float, words: list[tuple[str, float, float, int]]) -> dict[int, int]:
+    """Which of the diarizer's speakers each of Pandemonium's is: the one whose probability is
+    highest on average over that speaker's words (each word's average over its frames, as rule 3
+    takes it). Pandemonium runs the same diarizer with the same settings, and on every one of AMI's
+    meetings each of its speakers came out as the diarizer's speaker of the same number; this keeps
+    the two together where two runs number them differently."""
+    n = probs.shape[1]
+    totals: dict[int, np.ndarray] = {}
+    for _, start, end, speaker in words:
+        f0 = min(max(int(math.floor(start / frame_s)), 0), n - 1)
+        f1 = min(max(int(math.ceil(end / frame_s)), f0 + 1), n)
+        mean = probs[:, f0:f1].mean(axis=1)
+        totals[speaker] = totals[speaker] + mean if speaker in totals else mean
+    return {speaker: int(np.argmax(total)) for speaker, total in totals.items()}
+
+
+def _heard(near: list[tuple[str, float, float, int]], starts: list[float], text: str, start: float, end: float) -> int | None:
+    """Rule 5 for one of Cohere's words: the speaker Pandemonium hears saying it, or None."""
+    a, b = start - PANDEMONIUM_WINDOW_S, end + PANDEMONIUM_WINDOW_S
+    found = []
+    i = bisect.bisect_left(starts, a - PANDEMONIUM_WORD_S)
+    while i < len(near) and near[i][1] <= b:
+        if near[i][2] >= a:  # meets the window (a word of no length inside it too)
+            found.append(near[i])
+        i += 1
+    if not found:
+        return None
+    word = same_word(text)
+    if word:
+        same = [w for w in found if same_word(w[0]) == word]
+        if same:
+            middle = (start + end) / 2
+            return min(same, key=lambda w: (abs((w[1] + w[2]) / 2 - middle), w[3]))[3]
+    cover: dict[int, float] = {}
+    for _, s, e, speaker in found:
+        cover[speaker] = cover.get(speaker, 0.0) + max(min(e, b) - max(s, a), 1e-3)
+    most = max(cover.values())
+    return min(speaker for speaker, c in cover.items() if c == most)
+
+
+def pandemonium_speakers(joined: Joined, probs: np.ndarray, frame_s: float,
+                         words: list[tuple[str, float, float, int]]) -> Joined:
+    """Rule 5: ``joined`` (``join``'s) with each of Cohere's words given the speaker Pandemonium
+    hears saying it. ``words`` are Pandemonium's, (text, start s, end s, speaker), its speakers
+    taken to be the diarizer's by ``pandemonium_rows``; blank ones are left out."""
+    capped = [(str(t), float(s), min(float(e), float(s) + PANDEMONIUM_WORD_S), int(k)) for t, s, e, k in words if str(t).strip()]
+    counts = {**joined.counts, "pandemoniumWords": len(capped), "cohereWordsAskedPandemonium": 0,
+              "cohereWordsPandemoniumHeardNothing": 0, "cohereWordsGivenPandemoniumSpeaker": 0}
+    if probs.ndim != 2 or probs.shape[0] == 0 or not capped:
+        return Joined(words=list(joined.words), regions=joined.regions, sources=joined.sources, counts=counts)
+    rows = pandemonium_rows(probs, frame_s, capped)
+    near = sorted(((t, s, e, rows[k]) for t, s, e, k in capped), key=lambda w: w[1])
+    starts = [w[1] for w in near]
+    out = []
+    for (text, start, end, speaker), source in zip(joined.words, joined.sources):
+        if source == "c":
+            counts["cohereWordsAskedPandemonium"] += 1
+            heard = _heard(near, starts, text, start, end)
+            if heard is None:
+                counts["cohereWordsPandemoniumHeardNothing"] += 1
+            elif heard != speaker:
+                counts["cohereWordsGivenPandemoniumSpeaker"] += 1
+                speaker = heard
+        out.append((text, start, end, speaker))
+    return Joined(words=out, regions=joined.regions, sources=joined.sources, counts=counts)
 
 
 def line_words(segments: list[dict]) -> list[tuple[str, float, float]]:

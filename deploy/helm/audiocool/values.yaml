@@ -99,7 +99,8 @@ models:
   # hybrid engine, meetings speaker by speaker where people talk at once too: Cohere Transcribe
   # 2.0, SE-DiCoW, Nemotron 3 Diarization and the Qwen3 aligner, with three Python environments
   # of their own that the Job makes the same way, 30.6 GB, and 4.5 GB more while each is made:
-  # GPU only; nothing of Parakeet's or Pandemonium's).
+  # GPU only; nothing of Parakeet's or Pandemonium's; with pandemonium too, the hybrid runs
+  # Pandemonium as well, for who spoke Cohere Transcribe's words).
   parts: [text-reader, voiceprint]
   # Speech models: a Hugging Face repository at a commit (40 hex digits). The server loads a
   # speech model by its name, so these must be the models it knows (desktop/README.md,

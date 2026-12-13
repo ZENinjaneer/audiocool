@@ -373,6 +373,136 @@ directly and with a copy of the harness's scorer; each part's files compared aga
 evaluation's; the times and the GPU memory re-derived from the runs' logs and records. All held.
 Not person-checked. The scripts and every run's output are kept outside this repository.
 
+### Pandemonium's speakers for the hybrid
+
+**Question.** Whether the hybrid gives fewer words to the wrong speaker when Pandemonium, which
+transcribes each speaker by themselves, says who spoke the words Cohere Transcribe writes, or
+writes in SE-DiCoW's place where people talk at once (wave 7's experiment, E2); and whether the
+app's code, which took the first of the two (rule 5 of desktop/README.md's "The hybrid"), gives
+its figures.
+
+**Data.** The recordings of [Meetings, on the desktop](#meetings-on-the-desktop): the four
+development meetings, the twelve held-out ones from the distant microphone, and the headset mix
+of six of the twelve (AMI, CC BY 4.0, not in this repository).
+
+**Method.** From the evaluation's kept outputs, on the CPU, nothing run again on a GPU: the
+hybrid's words as the evaluation built them (which the app's hybrid gives: [The hybrid, as the
+app runs it](#the-hybrid-as-the-app-runs-it)), the diarizer's probabilities, Pandemonium's
+words of 6 December with their speakers, and Cohere Transcribe's words. Pandemonium's speakers
+are the diarizer's: on all sixteen meetings, each of its speakers' words, taken together, are
+likeliest by the diarizer's probabilities under the diarizer's speaker of the same number (word
+by word, 91.6 % of them on the eighteen held-out recordings). Two families of settings:
+
+- *Relabel*: the hybrid's words, unchanged, each of Cohere Transcribe's given the speaker of
+  Pandemonium's words that meet its span widened by 0, 0.25 or 0.5 s on each side: the speaker of
+  the nearest one that is the same word (lower case, letters, digits and apostrophes only, "okay"
+  read as "ok"), or, with none, of the speaker whose words cover the most of that window; or
+  always the one that covers the most. For every one of Cohere Transcribe's words, or only where
+  the diarizer's likeliest speaker there has a probability under 0.8. Where Pandemonium has no
+  word near, the diarizer's speaker stands; SE-DiCoW's words keep theirs. Twelve settings.
+- *Overlap*: Pandemonium in SE-DiCoW's place. Its words are joined into runs (one speaker's
+  words, with gaps under 0.5 s), and a run is kept whole where it meets the stretches in which
+  two or more speakers have a probability of at least 0.3 or 0.5, by any amount or for at least
+  half its length; Cohere Transcribe's words are kept where their middle is outside every kept
+  run, with the diarizer's speaker or the relabel family's (the same word, 0.25 s, fixed before
+  any score was seen). Eight settings.
+
+A few of Pandemonium's words end long after they start (up to 52 s; at most three in a meeting):
+to find the words near a time, each is taken to end at most 3 s after its start. Each family's
+setting was chosen on the development meetings, by the error that counts a word given to the
+wrong speaker, and written down before any held-out meeting was built; each chosen setting was
+then scored once on the held-out meetings. The scoring is that of [Meetings, on the
+desktop](#meetings-on-the-desktop), unchanged, and so are the intervals (paired bootstrap over
+the meetings, 10,000 resamples, 95 %).
+
+**Result.** On the development meetings, counting a word given to the wrong speaker as an error
+too: the hybrid 25.02 %; the relabel family 24.56 % to 25.09 %, its lowest with the same word,
+0.5 s, for every one of Cohere Transcribe's words; the overlap family 24.34 % to 27.73 %, its
+lowest with any amount, 0.5 and the relabel family's speakers; Pandemonium alone 22.51 %. The
+two chosen, held out:
+
+| | Held out, distant (12) | Headset mix (6) |
+|---|---|---|
+| The hybrid | 14.19 % | 8.60 % |
+| with Pandemonium's speakers for Cohere Transcribe's words (relabel) | 14.19 % | 8.60 % |
+| with Pandemonium where people talk at once (overlap) | 14.18 % | 9.01 % |
+| Pandemonium alone | 14.80 % | 9.66 % |
+| The hybrid, when a word given to the wrong speaker is an error too | 17.70 % | 9.77 % |
+| relabel, the same | 17.50 % | 9.71 % |
+| overlap, the same | 17.76 % | 10.42 % |
+| Pandemonium alone, the same | 17.31 % | 10.41 % |
+
+- Relabel, against the hybrid, when a word given to the wrong speaker is an error too: 0.21
+  points lower on the distant microphone (0.10 to 0.33), lower on 11 of the 12 meetings and
+  higher on one (IS1009d, by 7 errors); on the headset mix 0.06 lower (0.14 lower to 0.02
+  higher), lower on 3 of the 6 and higher on 2. It changes no word, so the word error is the
+  hybrid's. It gave another speaker to 395 of Cohere Transcribe's 38,699 words on the distant
+  microphone (1.0 %), and to 125 of 19,217 on the headset mix.
+- Relabel, against Pandemonium alone, with wrong speakers: 0.18 points higher on the distant
+  microphone (0.76 lower to 0.97 higher), lower on 7 of the 12 meetings (Pandemonium alone was
+  lower on all three of EN2002's); 0.70 lower on the headset mix (0.01 to 1.38), lower on 5 of
+  the 6. Its word error is 0.61 points lower on the distant microphone (0.11 to 1.21) and 1.06
+  lower on the headset mix (0.51 to 1.62).
+- Overlap is no lower than the hybrid either way on the distant microphone (0.01 points lower,
+  0.21 lower to 0.21 higher; with wrong speakers 0.05 higher, 0.29 lower to 0.39 higher), and
+  higher on the headset mix (0.40, 0.02 to 0.83; with wrong speakers 0.65, 0.16 to 1.20).
+- With "ok" read as "okay" (as in [Meetings, on the desktop](#meetings-on-the-desktop)), with
+  wrong speakers: the hybrid 17.37 %, relabel 17.16 %, Pandemonium alone 16.61 % on the distant
+  microphone; 9.34 %, 9.28 % and 9.52 % on the headset mix. Relabel is then 0.21 points below the
+  hybrid again (0.10 to 0.33), and 0.56 above Pandemonium alone (0.35 below to 1.32 above).
+
+So the app took the relabel family, as rule 5: it gives fewer words to the wrong speaker, by a
+little, and changes nothing else. With wrong speakers counted, Pandemonium alone can't be told
+from it on the distant microphone, and is higher on the headset mix; in words it is higher on
+both. On the development meetings Pandemonium alone was 2.05 points below the chosen setting
+with wrong speakers counted, which did not hold on the held-out meetings.
+
+- The app's code (`hybrid_join.pandemonium_speakers`), given the same inputs, gave the words that
+  were scored, every one with its time and speaker, on all 22 recordings (118,270 words), and its
+  counts of what it changed were the experiment's on each (670 of Cohere Transcribe's 64,540
+  words given another speaker, the development meetings' 150 included). The speakers it matched
+  Pandemonium's to, by the diarizer's probabilities, were those of the same number on all 22.
+- Through the app itself (as in [The hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it):
+  its job queue, library and web API in one process), on the first four minutes of IS1009a
+  imported through the phone API, with Pandemonium's environment set up beside the hybrid's
+  three, on one RTX A5000: the app offered the hybrid as "Cohere Transcribe 2.0 + SE-DiCoW +
+  Nemotron 3 Diarization + Pandemonium", and Pandemonium by itself. The hybrid's job ran
+  Pandemonium last and gave 2 of Cohere Transcribe's 282 words another speaker; it wrote 31 lines
+  in four voices in 122 s, of which Pandemonium took 53 s, most of it loading its models (the
+  first time; Pandemonium by itself then took 34 s, 23 s of it loading). The GPU's memory,
+  sampled every half second, was at most 7.2 GB with everything else on it, the aligner in the
+  app's own process included; the workers' own peaks, as PyTorch counts them, were at most
+  5.0 GB (Cohere Transcribe; Pandemonium 4.8 GB).
+
+**Caveats.** As in [Meetings, on the desktop](#meetings-on-the-desktop): one corpus, among whose
+training data are Pandemonium's, SE-DiCoW's and the diarizer's. The experiment was thought of
+after that section's held-out figures had shown Pandemonium giving fewer words to the wrong
+speaker than the hybrid. Its settings were chosen on the development meetings, which come from
+the same four series of meetings as the held-out ones, and the window chosen, 0.5 s, is the
+widest that was tried. Pandemonium's words are those of its run of 6 December, not run again;
+in the app it runs on the recording with its own run of the diarizer, and its speakers are
+matched with the hybrid's diarizer's by the probabilities rather than by number. The figures are
+of the words; the time Pandemonium adds to a hybrid job is above, for one recording, and not
+measured on whole meetings.
+
+**Marks.** Agent-run, 13 December 2026, on the CPU, and in the app on one RTX A5000. People's
+reference. Agent-checked: the hybrid's and Pandemonium's held-out figures, scored again with the
+rest, were those of [Meetings, on the desktop](#meetings-on-the-desktop) to the hundredth; the
+app's code gave the scored words exactly (above). And by a second agent, 13 December 2026, from
+the kept outputs: it scored every held-out figure again with the harness and with a scorer of its
+own, which gave them all to the hundredth, meeting by meeting (the headset mix's with "ok" read as
+"okay" it did not score again), and the intervals again with bootstrap code of its own; it built
+both chosen settings' words again, with the builder and with code of its own, and found them the
+same, the relabel family's words the hybrid's in text and time on all eighteen recordings, with
+only Cohere Transcribe's speakers changed; it read the builder and found no fault; and it found
+from the files' times that the development meetings were scored before any held-out meeting was
+built, and that only the two chosen settings were built on them. Normalizing each word by
+itself, rather than as the harness does (spoken numbers such as "twenty five" then count as two
+words), moved the figures by at most 0.16 points, left their order and relabel's 0.20 points
+below the hybrid with wrong speakers as they were, and moved Pandemonium alone about 0.15 points
+in its favour against the two hybrids. Not person-checked. The scripts and every run's output
+are kept outside this repository.
+
 ### One speaker, on the desktop
 
 Three TED talks of TED-LIUM's long-form test set, re-encoded the way the phone records. Over

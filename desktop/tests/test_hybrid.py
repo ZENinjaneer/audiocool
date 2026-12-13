@@ -25,11 +25,13 @@ from audiocool_desktop.engines import ModelSpec, Registry, default_specs, hybrid
 from audiocool_desktop.engines import hybrid, hybrid_join, hybrid_worker, vad
 from audiocool_desktop.engines.base import SR, Cancelled
 from audiocool_desktop.engines.hybrid import LIMITATIONS, MODEL_NAME, HybridEngine
-from audiocool_desktop.engines.hybrid_join import join, line_words, overlap_regions, segment_words, speaker_of
+from audiocool_desktop.engines.hybrid_join import (Joined, join, line_words, overlap_regions, pandemonium_rows, pandemonium_speakers,
+                                                   same_word, segment_words, speaker_of)
 from conftest import ROOT, Env, wait_for
 from test_summaries import make_ready, requests
 
 FAKE = Path(__file__).parent / "fake_hybrid.py"
+PANDEMONIUM = Path(__file__).parent / "fake_pandemonium.py"
 WORKER = Path(hybrid_worker.__file__)
 SID = "a1b2c3d4e5f6"
 
@@ -124,6 +126,61 @@ def test_rule_4_words_in_the_order_they_start_and_nothing_else_changes():
 def test_with_nobody_heard_every_word_is_one_speakers():
     joined = join(np.zeros((0, 0), np.float32), 0.0, [], [("Hi.", 0.0, 0.3)])
     assert joined.words == [("Hi.", 0.0, 0.3, 0)] and joined.regions == []
+
+
+# -- rule 5: Pandemonium's speakers for Cohere's words ------------------------------------------------
+
+def joined_of(words: list[tuple[tuple[str, float, float, int], str]]) -> Joined:
+    """``join``'s result, made by hand: each word with what it is from ("d" SE-DiCoW, "c" Cohere)."""
+    return Joined(words=[w for w, _ in words], regions=[], sources="".join(source for _, source in words), counts={"cohereWordsKept": 0})
+
+
+#: Pandemonium's words for the rule-5 tests. Its speaker 7 talks in the first five seconds, where the
+#: diarizer's speaker 0 does; its speaker 3 mostly after them, where the diarizer's 1 does.
+HEARD = [("so", 1.0, 1.2, 7), ("we", 1.3, 1.5, 7), ("we", 1.8, 1.9, 3), ("yeah", 2.0, 2.2, 3), ("their", 3.0, 3.3, 7),
+         ("right", 6.0, 6.3, 3), ("ok", 7.0, 7.2, 3), ("fine", 8.0, 8.2, 3)]
+
+
+def test_rule_5_coheres_words_get_the_speaker_pandemonium_hears_saying_them():
+    probs = probs_of(1000, {0: [(0, 500)], 1: [(500, 1000)]})
+    assert pandemonium_rows(probs, 0.01, HEARD) == {7: 0, 3: 1}
+    given = joined_of([
+        (("so", 1.0, 1.2, 0), "c"),       # Pandemonium's "so" is its 7's, the diarizer's 0: as it was
+        (("we", 1.4, 1.5, 1), "c"),       # two "we"s near it: the nearer, 7's, so 0
+        (("yeah", 2.0, 2.2, 0), "d"),     # SE-DiCoW's: keeps its speaker, whatever Pandemonium hears
+        (("Yeah,", 2.05, 2.25, 0), "c"),  # the same word, 3's: 1
+        (("there", 3.0, 3.2, 1), "c"),    # no "there": the speaker whose words cover most of the window, 7's: 0
+        (("Okay.", 7.0, 7.2, 0), "c"),    # "okay" read as "ok": 3's, 1
+        (("alone", 9.0, 9.2, 0), "c"),    # no word of Pandemonium's within half a second: as it was
+    ])
+    got = pandemonium_speakers(given, probs, 0.01, HEARD)
+    assert [w[3] for w in got.words] == [0, 0, 0, 1, 0, 1, 0]
+    assert [w[:3] for w in got.words] == [w[:3] for w in given.words] and got.sources == given.sources
+    assert {k: got.counts[k] for k in ("pandemoniumWords", "cohereWordsAskedPandemonium", "cohereWordsPandemoniumHeardNothing",
+                                       "cohereWordsGivenPandemoniumSpeaker")} == {
+        "pandemoniumWords": 8, "cohereWordsAskedPandemonium": 6, "cohereWordsPandemoniumHeardNothing": 1,
+        "cohereWordsGivenPandemoniumSpeaker": 4}
+    assert given.words[3][3] == 0  # (``join``'s own result is left as it was)
+    assert (same_word("Okay."), same_word("don't,"), same_word("—")) == ("ok", "don't", "")
+
+
+def test_rule_5_a_word_pandemonium_seems_to_say_for_a_minute_is_taken_to_end_3_s_after_it_starts():
+    """Pandemonium's decoding now and then joins fragments said far apart into one "word" (in AMI's
+    meetings one lasted 52 s): it would otherwise give its speaker to everything said meanwhile."""
+    probs = probs_of(7100, {0: [(0, 7100)], 1: [(1000, 1300)]}, level=0.6)
+    probs[1, 1000:1300] = 0.9
+    heard = [("hello", 10.0, 70.0, 3)]
+    assert pandemonium_rows(probs, 0.01, [("hello", 10.0, 13.0, 3)]) == {3: 1}
+    got = pandemonium_speakers(joined_of([(("hi", 12.0, 12.4, 0), "c"), (("world", 30.0, 30.2, 0), "c")]), probs, 0.01, heard)
+    assert [w[3] for w in got.words] == [1, 0] and got.counts["cohereWordsPandemoniumHeardNothing"] == 1
+
+
+def test_rule_5_with_nothing_from_pandemonium_or_nobody_heard_changes_nothing():
+    words = [(("Hello.", 1.0, 1.4, 0), "c")]
+    for probs, heard in ((probs_of(500, {0: [(0, 500)]}), []), (np.zeros((0, 500), np.float32), HEARD),
+                         (probs_of(500, {0: [(0, 500)], 1: [(0, 500)]}, level=0.6), [(" ", 1.0, 1.4, 1)])):
+        got = pandemonium_speakers(joined_of(words), probs, 0.01, heard)
+        assert got.words == [("Hello.", 1.0, 1.4, 0)] and got.counts["cohereWordsGivenPandemoniumSpeaker"] == 0
 
 
 def test_line_words_take_the_aligners_times_or_share_the_line():
@@ -415,6 +472,64 @@ def test_without_two_people_at_once_se_dicow_isnt_run(stand_ins, monkeypatch, tm
     assert [line["t"] for line in result.segments][-2:] == ["Friday works for me.", "Good."]
 
 
+def with_pandemonium(worker: Path = PANDEMONIUM) -> HybridEngine:
+    return HybridEngine(sys.executable, sys.executable, sys.executable, FAKE, device="cpu",
+                        pandemonium_python=sys.executable, pandemonium_worker=worker)
+
+
+@pytest.fixture
+def pandemonium_runs(stand_ins, monkeypatch):
+    """The stand-in Pandemonium, which adds its line to the stand-in worker's (its process id, then
+    the recording's length in seconds), so the two say in what order they ran."""
+    monkeypatch.delenv("FAKE_PANDEMONIUM", raising=False)
+    monkeypatch.setenv("FAKE_PANDEMONIUM_LOG", str(stand_ins["runs"]))
+    return stand_ins
+
+
+def test_rule_5_where_pandemonium_is_set_up_the_hybrid_runs_it_last_for_who_spoke_coheres_words(pandemonium_runs, tmp_path):
+    # A stand-in Pandemonium that hears the last "good" from its speaker 2, the diarizer's second;
+    # the diarizer finds the first more likely there, and the first four rules give it the first.
+    other = tmp_path / "pandemonium.py"
+    other.write_text(PANDEMONIUM.read_text().replace('["good", 6.40, 6.64, 1]', '["good", 6.40, 6.64, 2]'))
+    seen = []
+    result = with_pandemonium(other).transcribe_array(np.zeros(8 * SR, dtype=np.float32), lambda f, phase=None: seen.append((f, phase)))
+    assert [(line["t"], voice) for line, voice in zip(result.segments, result.line_voices)] == [
+        ("so the kestrel launch moved to friday", 0), ("yeah", 1), ("Friday works for me.", 1), ("Good.", 1)]
+    ran = [line.split() for line in pandemonium_runs["runs"].read_text().splitlines()]
+    assert [line[0] for line in ran[:3]] == ["diarize", "se-dicow", "cohere"] and ran[3][1] == "8.00" and len(ran) == 4
+    assert pandemonium_runs["loads"] == [["diarize", "se-dicow", "cohere"]]  # the aligner, before Pandemonium
+    assert result.engine_info["wordsGivenPandemoniumSpeaker"] == 1 and result.engine_info["pandemonium"]["gpu"] == "Stand-in GPU"
+    assert result.quality["hybrid"]["cohereWordsAskedPandemonium"] == 5 and result.timings["pandemonium"] >= 0
+    assert [f for f, _ in seen] == sorted(f for f, _ in seen) and seen[-1][0] == 1.0
+    # Where it hears what the diarizer does, nothing changes.
+    same = with_pandemonium().transcribe_array(np.zeros(8 * SR, dtype=np.float32))
+    assert [line["t"] for line in same.segments][-1] == "Good." and same.line_voices[-1] == 0
+    assert same.engine_info["wordsGivenPandemoniumSpeaker"] == 0
+
+
+@pytest.mark.parametrize("mode", ["fail", "crash", "garbage"])
+def test_rule_5_if_pandemonium_fails_the_transcript_is_made_without_it_and_says_why(pandemonium_runs, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_PANDEMONIUM", mode)
+    result = with_pandemonium().transcribe_array(np.zeros(8 * SR, dtype=np.float32))
+    assert [(line["t"], voice) for line, voice in zip(result.segments, result.line_voices)] == [
+        ("so the kestrel launch moved to friday", 0), ("yeah", 1), ("Friday works for me.", 1), ("Good.", 0)]
+    said = result.engine_info["pandemoniumError"]
+    assert said.startswith(f"{MODEL_NAME} ") and {"fail": "The GPU ran out of memory", "crash": "Segmentation fault",
+                                                  "garbage": "can't be read"}[mode] in said
+    assert "wordsGivenPandemoniumSpeaker" not in result.engine_info and "pandemonium" not in result.engine_info
+
+
+def test_rule_5_cancelling_while_pandemonium_runs_cancels_the_job(pandemonium_runs, monkeypatch):
+    monkeypatch.setenv("FAKE_PANDEMONIUM", "slow")
+    going = threading.Event()
+    with pytest.raises(Cancelled):
+        with_pandemonium().transcribe_array(np.zeros(8 * SR, np.float32), lambda f, phase=None: phase == "Loading Pandemonium" and going.set(),
+                                            going.is_set)
+    pid = int(pandemonium_runs["runs"].read_text().splitlines()[-1].split()[0])
+    with pytest.raises(OSError):
+        os.kill(pid, 0)  # Pandemonium's worker is gone
+
+
 @pytest.mark.parametrize("mode, said", [
     ("se-dicow:oom", "Cohere Transcribe 2.0 + SE-DiCoW + Nemotron 3 Diarization failed: The GPU ran out of memory in SE-DiCoW"),
     ("cohere:fail", "failed: Segmentation fault"),
@@ -513,7 +628,14 @@ def test_on_offer_only_with_all_three_pythons_and_before_pandemonium(tmp_path, c
     assert Registry(both, cuda=True).speaker_model == "hybrid"
     spec = next(s for s in both if s.id == "hybrid")
     assert (spec.gpu_only, spec.speakers, spec.gpu_mib, spec.repos) == (True, True, hybrid.GPU_MIB, ())
-    assert spec.limitations == LIMITATIONS and spec.name == MODEL_NAME
+    # With Pandemonium there too, the hybrid runs it for who spoke Cohere's words, and says so in its name.
+    assert spec.limitations == LIMITATIONS and spec.name == f"{MODEL_NAME} + Pandemonium"
+    made = spec.factory("cpu")
+    assert made.pythons["pandemonium"] == str(py) and made.name == spec.name
+    alone = next(s for s in default_specs(hybrid_pythons=(str(py), str(py), str(py))) if s.id == "hybrid")
+    assert alone.name == MODEL_NAME and "pandemonium" not in alone.factory("cpu").pythons
+    gone = default_specs(pandemonium_python=str(tmp_path / "gone"), hybrid_pythons=(str(py), str(py), str(py)))
+    assert [s.name for s in gone if s.id == "hybrid"] == [MODEL_NAME] and "pandemonium" not in [s.id for s in gone]
     missing = default_specs(hybrid_pythons=(str(py), str(tmp_path / "gone"), None))
     assert "hybrid" not in [s.id for s in missing]
     assert "seDicowPython" in caplog.text and "coherePython (not set)" in caplog.text
@@ -691,6 +813,28 @@ def test_each_part_waits_for_room_on_the_gpu_before_it_is_loaded(waiting, after,
     env.wait_jobs()
     assert env.app.jobs.get(job_id)["status"] == "done", env.app.jobs.get(job_id)
     assert runs(env.stand_ins) == parts and env.stand_ins["loads"] == [parts]
+
+
+def test_rule_5_pandemonium_waits_for_room_on_the_gpu_before_it_is_loaded(waiting, monkeypatch):
+    env = waiting
+    monkeypatch.delenv("FAKE_PANDEMONIUM", raising=False)
+    others = [spec for spec in env.registry.specs.values() if spec.id != "hybrid"]
+    spec = hybrid_spec(sys.executable, sys.executable, sys.executable, FAKE, pandemonium_python=sys.executable,
+                       pandemonium_worker=PANDEMONIUM)
+    def nvidia_smi():
+        return [gpus.Gpu(0, 0, "GPU-0", env.free(runs(env.stand_ins)), 24 * 1024)]
+
+    env.app.registry = env.registry = Registry(others + [spec], cuda=True, nvidia_smi=nvidia_smi, wait_for_room=True)
+    full = threading.Event()  # another program has taken all but 1 GB of the GPU once the aligner has been loaded
+    full.set()
+    env.free = lambda ran: 1024 if full.is_set() and env.stand_ins["loads"] else 20 * 1024
+    job_id = start(env)
+    said = "Waiting for room on a GPU: 1.0 of the 12.0 GB it needs are free"
+    assert wait_for(lambda: env.app.jobs.get(job_id)["phase"] == said), env.app.jobs.get(job_id)
+    full.clear()
+    env.wait_jobs()
+    job = env.app.jobs.get(job_id)
+    assert job["status"] == "done", job
 
 
 def test_a_part_that_waits_for_room_is_cancelled_with_its_job(waiting):
