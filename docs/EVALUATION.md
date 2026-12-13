@@ -100,8 +100,15 @@ nothing else.
 
 | System | Distant microphone | Headset mix (six meetings) | In the app |
 |---|---|---|---|
+| SE-DiCoW where the diarizer hears two people at once, Cohere Transcribe 2.0 elsewhere | 14.19 % | 8.60 % | not in the app |
+| the same, when a word given to the wrong speaker is an error too | 17.70 % | 9.77 % | |
 | Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % | the optional speaker-by-speaker engine |
 | the same, when a word given to the wrong speaker is an error too | 17.31 % | 10.41 % | |
+| DiCoW v3.3 large + Nemotron 3 Diarization | 15.05 % | 10.15 % | not in the app |
+| the same, when a word given to the wrong speaker is an error too | 17.75 % | 10.84 % | |
+| SE-DiCoW + Nemotron 3 Diarization | 15.26 % | 10.04 % | not in the app |
+| the same, when a word given to the wrong speaker is an error too | 17.98 % | 10.82 % | |
+| Cohere Transcribe 2.0, in Qwen3-ASR's place in the app's pipeline | 16.84 % | 11.30 % | not in the app |
 | A vote among three runs (Qwen3-ASR, Qwen3-ASR in 30 s chunks, Parakeet) | 18.69 % | not run | not adopted: 0.66 points for three times the work |
 | Qwen3-ASR 1.7B, with a glossary made from each meeting's reference | 19.10 % | not run | the glossary setting |
 | Qwen3-ASR 1.7B, with the speech detection and chunking the app has now | 19.35 % | 11.05 % | the default |
@@ -109,10 +116,66 @@ nothing else.
 | Parakeet TDT 0.6B v3, now / before | 20.54 % / 21.40 % | 13.45 % / 14.41 % | offered: faster, with its own word timing |
 | faster-whisper large-v3 (beam 5, no conditioning on earlier text, no speech filter) | 25.71 % | 17.20 % | not adopted |
 
+**The newer systems** were run on 12 and 13 December 2026. Cohere Transcribe 2.0 (2.15 B
+parameters) took Qwen3-ASR's place in the app's own pipeline: the same speech detection and
+chunking, with chunks of at most 30 s (the model takes at most 35), the app's aligner for word
+times, English, verbatim mode, greedy decoding. SE-DiCoW and DiCoW v3.3 large, from the Brno
+University of Technology, are Whisper models (large-v3-turbo and large-v3) that write one
+speaker at a time, conditioned on where each speaker talks. They were given Nemotron 3
+Diarization's turns, from the same model file and with the same settings as the
+speaker-by-speaker engine, and decoded greedily as in their authors' own benchmark. They time
+segments, not words, so their words were spread over each segment by length.
+
+The first row is made of two of them, from their outputs, without running either again: where
+the diarizer gives two or more speakers a probability of at least 0.5, every SE-DiCoW segment
+that touches the stretch is kept whole, and Cohere Transcribe's words are kept everywhere else,
+each given the speaker the diarizer finds likeliest over the word. Its setting was chosen among
+24 on the four development meetings, and the held-out meetings were then scored once.
+
+Like Pandemonium, the DiCoW models write lower case without punctuation, where Qwen3-ASR and
+Cohere Transcribe write cased, punctuated sentences. The scoring doesn't see the difference; a
+reader of the transcript does. In the combination 45 % of the words are SE-DiCoW's, and the
+style changes about six times a minute. Pandemonium's figures are those of 6 December; its
+encoder is Parakeet TDT 0.6B v3's (its model card says so).
+
 **Statistics.** The change to speech detection and chunking lowered Qwen3-ASR's error by 0.68
 points on the distant microphone, with a 95 % bootstrap interval over the meetings of 0.25 to
-1.25; it was lower on 10 of the 12. No interval was computed for the other differences, and
-every system was run once.
+1.25; it was lower on 10 of the 12. No interval was computed for the other differences of
+6 December.
+
+For the newer systems the intervals are paired bootstrap intervals over the twelve meetings
+(10,000 resamples), at 95 %; one that takes in zero means the difference may go the other way.
+
+| On the distant microphone | Points lower | 95 % interval | Lower on |
+|---|---|---|---|
+| Cohere Transcribe 2.0, than the default | 2.52 | 1.66 to 3.26 | 12 of the 12 meetings |
+| SE-DiCoW, than the default | 4.09 | 2.24 to 5.82 | 11 |
+| DiCoW v3.3 large, than the default | 4.30 | 2.57 to 5.98 | 11 |
+| SE-DiCoW, than Cohere Transcribe | 1.58 | 0.34 to 2.81 | 7 |
+| DiCoW v3.3 large, than Cohere Transcribe | 1.78 | 0.64 to 2.96 | 9 |
+| DiCoW v3.3 large, than SE-DiCoW | 0.21 | -0.09 to 0.55 | 8 |
+| the same, when a word given to the wrong speaker is an error too | 0.24 | -0.06 to 0.54 | 9 |
+| Pandemonium, than SE-DiCoW | 0.46 | 0.22 to 0.67 | 10 |
+| the same, when a word given to the wrong speaker is an error too | 0.67 | 0.22 to 1.06 | 10 |
+| Pandemonium, than DiCoW v3.3 large | 0.25 | -0.16 to 0.65 | 4 (DiCoW v3.3 large on 7, one equal) |
+| the same, when a word given to the wrong speaker is an error too | 0.43 | -0.13 to 0.96 | 6 |
+| The combination, than SE-DiCoW | 1.07 | 0.69 to 1.54 | 12 |
+| the same, when a word given to the wrong speaker is an error too | 0.28 | -0.29 to 0.91 | 7 |
+| The combination, than DiCoW v3.3 large | 0.86 | 0.44 to 1.32 | 9 |
+| The combination, than Pandemonium | 0.61 | 0.11 to 1.21 | 9 |
+| the same, when a word given to the wrong speaker is an error too | -0.39 | -1.21 to 0.59 | 7 |
+
+So the two DiCoW models can't be told apart here, and DiCoW v3.3 large can't be told from
+Pandemonium. The combination is lower than each of them, Pandemonium included, but by little
+once "ok" is read as "okay" (below): then it is 0.20 points below Pandemonium, with an interval
+of 0.30 above to 0.79 below. It gives no fewer words to the wrong speaker than SE-DiCoW alone.
+On the headset mix no newer system on its own differs clearly from the default by this scoring,
+though the DiCoW models' intervals only just reach zero: Cohere Transcribe 0.25 points higher
+(1.11 higher to 0.39 lower), SE-DiCoW 1.00 lower (2.03 lower to 0.02 higher), DiCoW v3.3 large
+0.90 lower (1.76 lower to 0.03 higher); SE-DiCoW was 0.11 points below DiCoW v3.3 large there
+(0.48 below to 0.20 above). The combination was 1.44 points below SE-DiCoW on the headset mix
+(1.22 to 1.64), lower on all six meetings, and there it also gave fewer words to the wrong
+speaker. Every system was run once.
 
 **Where the errors are**, for the default and for the speaker-by-speaker engine:
 
@@ -126,10 +189,39 @@ that writes one stream of words can't write down. On the same six meetings Qwen3
 14.4 % from the distant microphone and 11.05 % from the headsets. Short turns such as "yeah"
 and "okay" are 2 % of the words and cost about 1.3 points.
 
+For the newer systems:
+
+| | Words said alone, distant | Under another voice, distant | Words said alone, headset | Under another voice, headset |
+|---|---|---|---|---|
+| The combination | 9.5 % | 27.9 % | 5.8 % | 20.1 % |
+| DiCoW v3.3 large + Nemotron 3 Diarization | 10.7 % | 28.0 % | 7.6 % | 20.9 % |
+| SE-DiCoW + Nemotron 3 Diarization | 11.1 % | 27.5 % | 7.6 % | 20.6 % |
+| Cohere Transcribe 2.0 | 8.0 % | 42.7 % | 4.9 % | 38.3 % |
+
+On the distant microphone Cohere Transcribe makes the fewest errors on words said alone of any
+system measured, 8.0 % against the default's 10.5 % (on the headsets the two are level, 4.9 and
+4.8 %), but like the default it writes one stream of words and gets four in ten of those said
+under another voice wrong or not at all. The two DiCoW models write each speaker separately and
+get a little over a quarter of them wrong or not at all, close to Pandemonium (26.4 %). That is
+where all of their gain over the default comes from: on words said alone they are no better than
+the default on the distant microphone (10.7 and 11.1 % against 10.5 %) and clearly worse on the
+headsets (7.6 % against 4.8 %). On those words they substitute and insert more than the default,
+in about equal measure, and delete fewer. The combination takes SE-DiCoW's words under another
+voice and mostly Cohere Transcribe's words said alone; its gain over SE-DiCoW is on the words
+said alone, and was largest on the meetings with the least overlap. On the four development
+meetings, given AMI's own speaker turns instead of the diarizer's, SE-DiCoW scored 19.29 %
+(20.66 % when wrong speakers count) against 21.21 % (24.53 %). Once in 1,901 chunks Cohere
+Transcribe repeated "uh" until its length limit, which lost 24 s of one headset-mix meeting (99
+words of the reference, hesitations included).
+
 **Tried on the four development meetings only** (word error; the app before the change scored
-27.76 % there and after it 26.19 %): Pandemonium 19.87 %, NVIDIA's multitalker Parakeet
-21.78 %, Musci-ASR-qwen-1019 (a fine-tune of Qwen3-ASR) 30.46 %, faster-whisper large-v3
-30.86 % (35.26 % when conditioned on its earlier text), Granite Speech 5.0 2B 32.01 %.
+27.76 % there and after it 26.19 %): Pandemonium 19.87 %, NVIDIA's multitalker Parakeet 21.78 %,
+Musci-ASR-qwen-1019 (a fine-tune of Qwen3-ASR) 30.46 %, faster-whisper large-v3 30.86 % (35.26 %
+when conditioned on its earlier text), Granite Speech 5.0 2B 32.01 %. On 12 and 13 December:
+Hojo-ASR-V1 32.57 % (more substitutions, deletions and insertions than the default alike) and
+DiCoW v3.3 with the large-v3-turbo model 21.46 %; before their held-out runs SE-DiCoW scored
+21.21 % there, DiCoW v3.3 large 21.23 %, Cohere Transcribe 2.0 22.09 % and the combination 19.66
+%, and SE-DiCoW given AMI's own speaker turns 19.29 %.
 
 **What didn't help**, on the development meetings unless said otherwise: a stricter speech
 detector (32.0 % against 27.8 %); a beam of four (27.56 % against 27.76 %); a repetition
@@ -142,8 +234,34 @@ that Qwen3-ASR wrote rose from 73 % to 85 %, and the terms written where nobody 
 9 to 24 in 7.5 hours of audio.
 
 **Caveats.** One corpus, in one kind of room. AMI's training meetings are among the training
-data of Pandemonium, of the multitalker Parakeet and of Granite Speech, so AMI flatters them.
-The glossaries were made from the references, which is the most a glossary can know.
+data of Pandemonium, of the multitalker Parakeet and of Granite Speech, so AMI flatters them;
+they are among the training data of SE-DiCoW, DiCoW v3.3 (both sizes) and Nemotron 3 Diarization
+too, so it flatters those and the combination as well. The model cards and technical reports of
+Cohere Transcribe and Qwen3-ASR don't name the corpora they were trained on, and Hojo-ASR's card
+doesn't either. The glossaries were made from the references, which is the most a glossary can
+know. The DiCoW models' text, like Pandemonium's, is lower case with no punctuation, which the
+scores don't see and a reader does: the app would show it so unless another model restored case
+and punctuation. They also write "ok" where AMI writes "okay", which the scoring counts as a
+substitution each time; with "ok" read as "okay", DiCoW v3.3 large scores 14.38 % (17.06 % with
+wrong speakers), SE-DiCoW 14.58 % (17.32 %), Pandemonium, which writes "ok" too, 14.07 % (16.61
+%), and the combination 13.87 % (17.37 %). The table's figures are without that change. The
+scoring normalizes a speaker-by-speaker system's words as one stream in time order, so number
+words of different speakers can be joined ("one", "one" read as "11"). Scored speaker by
+speaker, SE-DiCoW, DiCoW v3.3 large and Pandemonium come out 0.10 to 0.17 points lower on the
+held-out meetings, in the same order, and on the headset mix the intervals of SE-DiCoW and DiCoW
+v3.3 large against the default no longer reach zero (1.15 points lower, 0.11 to 2.23; 1.04
+lower, 0.04 to 1.96). The newer systems' settings were chosen on the four development meetings.
+Speeds were measured on a machine shared with other work: the default ran up to 2.5 times slower
+on some recordings than on 6 December, with the same output.
+
+**Speed and memory**, on the same card over the twelve meetings: the default took about 64 s of
+the GPU for each hour of audio and 13.0 GB of its memory; Cohere Transcribe 41 s (6.7 GB, and
+9.1 GB for the aligner); SE-DiCoW 95 s (13.5 GB, and 2.4 GB for the diarizer); DiCoW v3.3 large
+175 s (15.1 GB); Pandemonium, on 6 December, 24 s (10.2 GB as PyTorch counts its own
+allocations; the other figures are each process's peak, which is higher). The DiCoW models were
+decoded sixteen speakers' streams at a time, and one meeting alone would need less memory (not
+measured). The combination runs both of its engines on every meeting, about 136 s for each hour
+of audio.
 
 **Marks.** Agent-run, 6 December 2026, on one RTX A5000. People's reference. Agent-checked in
 two ways: every figure has a second score by a method that uses no word times (a plain edit
@@ -151,6 +269,19 @@ distance against all speakers' words merged in time order), and the app's code w
 applied passed its tests and reproduced its figures before the change was committed. Not
 person-checked. The scripts and each run's output are kept outside this repository, so the run
 can't yet be repeated from the repository alone.
+
+**Marks** of the newer rows (12 and 13 December 2026). Agent-run, on the same RTX A5000.
+People's reference. Agent-checked: the default's figures were reproduced from the app's code at
+`a23020e`, word for word and on every meeting, before the newer systems were run through the
+same pipeline; Pandemonium's kept output, scored again, gave 6 December's figures; each figure
+that ignores who spoke has the second score that uses no word times, which ranks the
+speaker-by-speaker systems lower, since merging every speaker's words in time order counts
+overlapped words written in another order as errors; and a second agent re-scored the new
+figures from the kept outputs with the harness, which gave every figure and interval again, the
+combination's included, and with a scorer of its own, which agreed within 0.17 points (see
+Caveats). It also found from the files' times that the combination's setting was chosen on the
+development meetings before the held-out meetings were scored, once. Not person-checked. The
+scripts and every run's output are kept outside this repository.
 
 ### One speaker, on the desktop
 
@@ -1473,8 +1604,14 @@ Stated plainly, so that nothing above is taken for more than it is.
   reference.
 - **Three of the runs can't be repeated from this repository**: speech recognition on AMI,
   the three ways of telling voices apart, and known voices. Their scripts are kept outside it.
-- **Runs were made once.** There are no repeats, and one interval (the change to speech
-  detection).
+- **Runs were made once.** There are no repeats. Intervals were computed for the change to
+  speech detection and for the newer systems of December 2026 only.
+- **The newer recognizers in the app.** Cohere Transcribe 2.0, SE-DiCoW, DiCoW v3.3 and their
+  combination were run through the benchmark's own scripts, not as the app's jobs, and no model
+  that would restore case and punctuation to the DiCoW models' text was tried.
+- **Separating voices that speak at once.** No model that splits a recording into one voice
+  each, or picks one known voice out of it, was run; only recognizers that write each speaker
+  from a diarization ([Meetings, on the desktop](#meetings-on-the-desktop)).
 - **The TED-LIUM figures are older than the current speech detector.**
 - **The summaries' accuracy**, on the phone and on the desktop.
 - **The rule by which the desktop names a known voice** as it stands today.
