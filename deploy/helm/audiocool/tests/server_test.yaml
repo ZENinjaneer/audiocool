@@ -211,6 +211,7 @@ tests:
       - notExists: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]"}
       - notExists: {path: spec.template.spec.runtimeClassName}
       - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM}}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_HOLD}}
 
   - it: asks for both GPUs of the node, for the speech models and the summary model
     set:
@@ -243,6 +244,48 @@ tests:
     asserts:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM, value: "yes"}}
       - equal: {path: "spec.template.spec.containers[0].resources.limits[\"nvidia.com/gpu\"]", value: 1}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_HOLD}}
+
+  - it: holds the GPU with the most free memory for the server when asked
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.hold: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_GPU_HOLD, value: "yes"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM}}
+
+  - it: holds one GPU named by its UUID, beside the wait for room
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.waitForRoom: true
+      gpu.hold: GPU-1a2b3c4d
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_GPU_HOLD, value: GPU-1a2b3c4d}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM, value: "yes"}}
+
+  - it: refuses a gpu.hold that is a number, which is no GPU's name
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.hold: "0"
+    asserts:
+      - failedTemplate: {errorPattern: "/gpu/hold"}
+
+  - it: holds nothing when gpu.hold is false
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      gpu.hold: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_GPU_HOLD}}
+
+  - it: refuses a gpu.hold that is neither true nor false nor names a GPU
+    set:
+      gpu.hold: soon
+    asserts:
+      - failedTemplate: {errorPattern: "/gpu/hold"}
 
   - it: gives the summary model a folder of its own with the volume's files in it
     set:

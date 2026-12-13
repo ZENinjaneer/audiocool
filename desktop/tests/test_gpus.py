@@ -128,6 +128,11 @@ def test_a_model_goes_on_the_gpu_with_the_most_free_memory_that_has_room_for_it(
     assert gpus.best(found, 24 * 1024) is None
     # What this process holds of a GPU counts as free for the model it holds there.
     assert gpus.best(found, 25_000, here=3) is None and gpus.best(found, 25_000, here=3, own=True).index == 3
+    # The GPU the server keeps for itself comes before one with more free memory, while it has
+    # room; a model loaded elsewhere stays where it is, and one that doesn't fit there goes elsewhere.
+    kept = [replace(gpu, kept=gpu.index == 3) for gpu in found]
+    assert gpus.best(kept, 12 * 1024).index == 3 and gpus.best(kept, 12 * 1024, here=0).index == 0
+    assert gpus.best(kept, 22 * 1024).index == 0
 
 
 def test_with_no_room_anywhere_it_looks_again_for_a_while_then_takes_the_most_free(monkeypatch):

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, talkover, turns
+from . import DESKTOP_DIR, audio, channels, gpuhold, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, talkover, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure, share_threads
@@ -364,7 +364,8 @@ class App:
             self._share_processor()  # beside the live text, on the same processor
         engine = self._parts_wait_for_room(spec.factory(where))
         log.info("Loading %s on %s for a job of its own", spec.name, engine.torch_device)
-        engine.load()
+        with gpuhold.room_here(engine, need_mib or spec.gpu_mib):  # on a GPU the server holds
+            engine.load()
         return engine
 
     def _go_on_beside(self, model: str | None = None) -> bool:
@@ -1914,9 +1915,7 @@ class App:
                 else:
                     self.registry.unload()
                 try:
-                    import torch
-
-                    torch.cuda.empty_cache()
+                    gpuhold.empty_cache()
                 except Exception:
                     pass
                 # The same words whether or not it ran apart: they would say that somebody was recording.
@@ -1939,10 +1938,9 @@ class App:
                 each.unload()
         self.registry.touch()
         if result.device == "cuda":
-            # Hand the batch buffers back to the driver; other programs may want the GPU too.
-            import torch
-
-            torch.cuda.empty_cache()
+            # Hand the batch buffers back to the driver; other programs may want the GPU too. On a
+            # GPU the server holds, the hold takes them at once (gpuhold.empty_cache).
+            gpuhold.empty_cache()
         # Finding no speech (quiet or muffled audio) mustn't cost the recording the transcript it
         # has: stored, an empty one would replace the phone's own here and, at its next sync, there.
         kept = not result.segments and bool((self.library.require(entry.id).recording(rec["id"]) or {}).get("transcript"))

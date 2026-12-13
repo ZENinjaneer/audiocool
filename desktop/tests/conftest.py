@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT))
 os.environ["AUDIOCOOL_LAN_IPS"] = "192.168.1.20"
 # A server set to wait for a GPU with room (gpus.WAIT_FOR_ROOM) only where a test says so.
 os.environ.pop("AUDIOCOOL_GPU_WAIT_FOR_ROOM", None)
+# Nor does one hold a GPU (gpus.HOLD) unless it says so.
+os.environ.pop("AUDIOCOOL_GPU_HOLD", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 

@@ -27,7 +27,9 @@ those environments' Pythons (see ``default_specs``).
 Each part lets go of the GPU as it ends, so between two of them the GPU looks free when it isn't.
 Where the server waits for room on its GPUs (gpus.WAIT_FOR_ROOM), each part waits before it is
 loaded until the GPU has room for it (``room``); and while a recording is transcribed, its GPU
-is marked as held (gpus.holding), which the summary model keeps off.
+is marked as held (gpus.holding), which the summary model keeps off. Where the server keeps a GPU's
+memory for itself (gpuhold.py), each part is given its room from what the server holds there as it
+starts, and the hold takes it back as it ends (``_run``); so is the aligner, in this process.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import audio as audio_io
-from .. import gpus
+from .. import gpuhold, gpus
 from . import hybrid_join, hybrid_worker, pandemonium
 from .base import SR, Cancelled, Engine, IsCancelled, Progress, Result, _never, _noop, _scaled, batches_by_length, coverage_quality
 from .pandemonium import speaker_lines, write_wav
@@ -236,7 +238,9 @@ class _CohereLines(Qwen3Engine):
         self._folder = tempfile.TemporaryDirectory(prefix="audiocool-aligner-")
         folder = str(hybrid_worker.linked(files, Path(self._folder.name) / "model"))
         self.aligner_processor = AutoProcessor.from_pretrained(folder)
-        self.aligner = AutoModelForTokenClassification.from_pretrained(folder, dtype=self.dtype).to(self.torch_device).eval()
+        # On a GPU the server holds, the hold gives the aligner its room, until it is let go of.
+        with gpuhold.room_here(self, ALIGNER_MIB, loaded=lambda engine: engine.aligner is not None, what="the aligner"):
+            self.aligner = AutoModelForTokenClassification.from_pretrained(folder, dtype=self.dtype).to(self.torch_device).eval()
 
     def unload(self) -> None:
         super().unload()
@@ -262,6 +266,9 @@ class _CohereLines(Qwen3Engine):
 class HybridEngine(Engine):
     #: Cohere's chunks: the desktop's speech detection, at most 30 s each.
     max_chunk_s = 30.0
+    #: Its models run as programs of their own (``_run``), and the aligner is given its room as it
+    #: loads (_CohereLines.load_aligner).
+    loads_here = False
 
     def __init__(self, nemotron_python: str | Path, se_dicow_python: str | Path, cohere_python: str | Path,
                  worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME, device: str = "cuda",
@@ -315,7 +322,7 @@ class HybridEngine(Engine):
                 self._room("se-dicow", SE_DICOW_MIB, step, cancelled)
                 t = time.monotonic()
                 self._run("se-dicow", ["--audio", wav, "--turns", work / "diarizer.json", "--out", work / "se-dicow.json"],
-                          work / "se-dicow.log", step, cancelled, limit)
+                          work / "se-dicow.log", step, cancelled, limit, SE_DICOW_MIB)
                 said = self._result(read_segments, work / "se-dicow.json", heard["speakers"])
                 segments = said["segments"]
                 timings["seDicow"] = round(time.monotonic() - t, 3)
@@ -329,7 +336,7 @@ class HybridEngine(Engine):
                 self._room("cohere", COHERE_MIB, progress, cancelled)
                 t = time.monotonic()
                 self._run("cohere", ["--audio", wav, "--chunks", work / "chunks.json", "--out", work / "cohere.json"],
-                          work / "cohere.log", progress, cancelled, limit)
+                          work / "cohere.log", progress, cancelled, limit, COHERE_MIB)
                 wrote = self._result(read_texts, work / "cohere.json", len(chunks))
                 timings["cohere"] = round(time.monotonic() - t, 3)
                 info["cohere"] = wrote["meta"]
@@ -344,9 +351,7 @@ class HybridEngine(Engine):
             finally:
                 cohere.unload()
                 if self.device == "cuda":
-                    import torch
-
-                    torch.cuda.empty_cache()
+                    gpuhold.empty_cache()
             timings["cohereAndAlignment"] = round(time.monotonic() - t, 3)
             heard_by_pandemonium = None
             if asks:
@@ -435,10 +440,11 @@ class HybridEngine(Engine):
 
     def _diarize(self, work: Path, wav: Path, samples: np.ndarray, progress: Progress, cancelled: IsCancelled,
                  timings: dict | None = None) -> dict:
-        self._room("diarizer", diarizer_mib(len(samples) / SR), progress, cancelled)
+        need = diarizer_mib(len(samples) / SR)
+        self._room("diarizer", need, progress, cancelled)
         t = time.monotonic()
         self._run("diarize", ["--audio", wav, "--out", work / "diarizer.json", "--probs", work / "diarizer.npy"],
-                  work / "diarizer.log", progress, cancelled, self._limit(samples))
+                  work / "diarizer.log", progress, cancelled, self._limit(samples), need)
         if timings is not None:
             timings["diarization"] = round(time.monotonic() - t, 3)
         return self._result(read_diarization, work / "diarizer.json", work / "diarizer.npy")
@@ -453,7 +459,7 @@ class HybridEngine(Engine):
         try:
             self._room("pandemonium", PANDEMONIUM_MIB, progress, cancelled)
             self._run("pandemonium", ["--audio", wav, "--out", work / "pandemonium.json"], work / "pandemonium.log",
-                      progress, cancelled, limit)
+                      progress, cancelled, limit, PANDEMONIUM_MIB)
             found = self._result(pandemonium.read_result, work / "pandemonium.json")
         except RuntimeError as e:
             log.warning("%s: Pandemonium didn't say who spoke Cohere's words, so they keep the diarizer's speakers: %s",
@@ -510,9 +516,17 @@ class HybridEngine(Engine):
             raise RuntimeError(f"{self.name} gave a result that can't be read ({e})") from e
 
     def _run(self, part: str, args: list, logfile: Path, progress: Progress, cancelled: IsCancelled,
-             limit_s: float = math.inf) -> None:
+             limit_s: float = math.inf, need_mib: int = 0) -> None:
         """Runs one part's worker to its end, passing on its progress; stops it if the job is
-        cancelled, or once it has run for ``limit_s`` seconds (``_limit``)."""
+        cancelled, or once it has run for ``limit_s`` seconds (``_limit``). On a GPU the server
+        holds, the part is given ``need_mib`` from the hold before it starts, and the hold takes
+        it back once the part has ended, however it ended; a part that runs out of memory with
+        that is run once more with all the hold has (gpuhold.run_out)."""
+        gpuhold.run_out(self.device, self.gpu, NAMES[_PART_FILES[part]], need_mib,
+                        lambda: self._run_part(part, args, logfile, progress, cancelled, limit_s))
+
+    def _run_part(self, part: str, args: list, logfile: Path, progress: Progress, cancelled: IsCancelled,
+                  limit_s: float) -> None:
         python = self.pythons[part]
         name = NAMES[_PART_FILES[part]]
         # -I: the worker's environment is its own. No PYTHONPATH from this one, no script folder.

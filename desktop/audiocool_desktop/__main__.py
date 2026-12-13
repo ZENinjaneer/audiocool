@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\nCan't serve over HTTPS: {e}", file=sys.stderr)
             return 2
 
-    from . import __version__, models_cache, netinfo
+    from . import __version__, gpuhold, models_cache, netinfo
     from .app import App
     from .config import Config
     from .engines import Registry, default_specs
@@ -195,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     if registry.wait_for_room:
         logging.getLogger("audiocool_desktop.gpus").info(
             "No model is loaded on a GPU without room for it: what wants one waits for a GPU to have room (AUDIOCOOL_GPU_WAIT_FOR_ROOM)")
+    # One GPU's memory kept for this server, where the setting says so (AUDIOCOOL_GPU_HOLD): the log
+    # says which, or why none is held. It never stops the server from starting.
+    gpuhold.start()
     # Signed in, the server's own library is nobody's: each space picks up its own streams.
     app = App(config, registry, start_worker=verifier is None, recover_streams=verifier is None)
     if verifier is not None:
@@ -238,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     finally:
         app.close()
+        gpuhold.stop()
     return 0
 
 

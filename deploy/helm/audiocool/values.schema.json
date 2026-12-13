@@ -154,7 +154,11 @@
         "resourceName": {"type": "string"},
         "count": {"type": "integer", "minimum": 1},
         "runtimeClassName": {"$ref": "#/$defs/objectName"},
-        "waitForRoom": {"type": "boolean", "description": "Never load a model on a GPU that hasn't room for it: wait for one that has."}
+        "waitForRoom": {"type": "boolean", "description": "Never load a model on a GPU that hasn't room for it: wait for one that has."},
+        "hold": {
+          "description": "Keep one GPU's memory for the server: true for the GPU with the most free memory, or one GPU by its UUID (or the start of one).",
+          "anyOf": [{"type": "boolean"}, {"type": "string", "pattern": "^GPU-[0-9a-f-]+$"}]
+        }
       }
     },
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},

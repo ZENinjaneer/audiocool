@@ -118,9 +118,9 @@ class ParakeetEngine(Engine):
         self.processor = None
         gc.collect()
         if self.device == "cuda":
-            import torch
+            from .. import gpuhold
 
-            torch.cuda.empty_cache()
+            gpuhold.empty_cache()
 
     def recognize(self, chunks: list[np.ndarray], offsets_s: list[float], progress: Progress, cancelled: IsCancelled) -> list[list[Word]]:
         import torch

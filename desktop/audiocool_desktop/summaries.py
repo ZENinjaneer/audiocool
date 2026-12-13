@@ -8,7 +8,9 @@ on a local port: started by the first request and stopped after a while without 
 memory back. Each time it starts, it goes on the GPU with the most free memory that has room for
 all of it (gpus.py), and it is all on that GPU or it doesn't start. Where the server is set to wait
 for room (gpus.WAIT_FOR_ROOM), it is never started on a GPU without: a recap is put off until one
-has room, and a reply for the phone is refused after a little while (NoRoom).
+has room, and a reply for the phone is refused after a little while (NoRoom). On a GPU the server
+keeps for itself (gpuhold.py), it is given its room from what the server holds as it starts, and
+the hold takes it back once it has stopped.
 
 Turned on from Settings, which downloads llama.cpp (its CUDA 12.8 build, 171 MB) and the model
 (Google's quantization-aware 4-bit build, 14.4 GB) into desktop/.cache/summaries. The CUDA libraries
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, TypeVar
 
-from . import gpus
+from . import gpuhold, gpus
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +123,7 @@ class NoRoom(RuntimeError):
 def gpu_free_mib() -> int | None:
     """The most memory free on one GPU this may use (the model goes on one), as nvidia-smi has
     it; None if it can't say."""
-    return max((gpu.free_mib for gpu in gpus.query() or []), default=None)
+    return max((gpu.free_mib for gpu in gpuhold.reading(gpus.query)() or []), default=None)
 
 
 def fetch(
@@ -269,7 +271,9 @@ class Summaries:
         """``launcher`` and ``nvidia_smi`` (what each GPU has free: ``gpus.query``) stand in for
         llama-server and the hardware in tests. Given ``launcher`` and not ``nvidia_smi``, no GPU
         is chosen: the server sees the GPUs this process does. ``wait_for_room`` is the server's
-        setting (gpus.WAIT_FOR_ROOM, which is read where it isn't given)."""
+        setting (gpus.WAIT_FOR_ROOM, which is read where it isn't given). Where the server holds
+        a GPU, what nvidia-smi says is read with what the hold has counted as free there
+        (gpuhold.reading)."""
         self.root = Path(root)
         self.idle_s = idle_s
         self._launcher = launcher or self._launch_llama
@@ -286,6 +290,8 @@ class Summaries:
         self._lock = threading.Lock()  # one reply at a time, and the server's start and stop
         self._state_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
+        #: The room the server's hold gave the running server, on a GPU it holds (gpuhold.lend_out).
+        self._lend: gpuhold.Lend | None = None
         self._port = 0
         self._busy = False
         self._last_used = 0.0
@@ -425,6 +431,21 @@ class Summaries:
 
     # ---- The server ----
 
+    @property
+    def _nvidia_smi(self) -> Callable[[], list[gpus.Gpu] | None]:
+        """What each GPU has free, with what the server's hold has counted as free on its GPU."""
+        return gpuhold.reading(self._read_gpus)
+
+    @_nvidia_smi.setter
+    def _nvidia_smi(self, read: Callable[[], list[gpus.Gpu] | None]) -> None:
+        self._read_gpus = read
+
+    def _end_lend(self) -> None:
+        """The hold takes back the room it gave the server, once that has stopped."""
+        lend, self._lend = self._lend, None
+        if lend is not None:
+            lend.end()
+
     def _launch_llama(self, model: Path, port: int, logfile: Path) -> subprocess.Popen:
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = os.pathsep.join([str(self.server_path.parent), *cuda_libraries(), env.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
@@ -540,27 +561,33 @@ class Summaries:
         self._port = free_port()
         log.info("Starting %s%s", MODEL_NAME, f" on GPU {self.gpu.index}, which has {self.gpu.free_mib / 1024:.1f} GB free" if self.gpu else "")
         started = time.monotonic()
-        before = logfile.stat().st_size if logfile.exists() else 0
-        self._proc = self._launch(self._port, logfile)
-        self._pid_file.write_text(str(self._proc.pid))
+        everything = False
         while True:
-            if self._proc.poll() is not None:
-                said = logfile.read_bytes()[before:].decode(errors="replace") if logfile.exists() else ""
-                self._proc = None
-                raise RuntimeError(self._wont_start(said))
-            if cancelled():
-                self._stop()
-                raise Cancelled()
+            before = logfile.stat().st_size if logfile.exists() else 0
+            # On a GPU the server holds, the hold gives it its room first: until it has stopped, or
+            # has ended by itself.
+            self._lend = gpuhold.lend_out(self.gpu.cuda if self.gpu else None, MODEL_NAME, NEEDS_MIB, everything)
             try:
-                status, _ = self._get("/health", timeout=2)
-                if status == 200:
-                    break
-            except OSError:
-                pass  # not listening yet
-            if time.monotonic() - started > START_TIMEOUT_S:
-                self._stop()
-                raise RuntimeError(f"{MODEL_NAME} took too long to start")
-            time.sleep(0.25)
+                self._proc = self._launch(self._port, logfile)
+            except BaseException:
+                self._end_lend()
+                raise
+            if self._lend is not None:
+                self._lend.keep(lambda proc=self._proc: proc.poll() is None)
+            self._pid_file.write_text(str(self._proc.pid))
+            said = self._until_up(logfile, before, started, cancelled)
+            if said is None:
+                break
+            # It ended as it started. Where it ran out of memory with its room from the hold and
+            # the hold had more, once more with all of that: the hold is never what it fails for.
+            again = not everything and self._lend is not None and self._lend.left_mib > 0 and gpuhold.short_of_memory(said)
+            self._proc = None
+            self._end_lend()
+            if not again:
+                raise RuntimeError(self._wont_start(said))
+            log.warning("%s ran out of memory as it loaded, with the %.1f GB it was given of the GPU this server holds: once more, "
+                        "with all it holds there", MODEL_NAME, NEEDS_MIB / 1024)
+            everything = True
         log.info("%s is up (%.1f s)", MODEL_NAME, time.monotonic() - started)
         self.speed = self._measure()
         if self.speed is not None and self.speed < MIN_SPEED:
@@ -568,6 +595,26 @@ class Summaries:
         if self._stopper is None or not self._stopper.is_alive():
             self._stopper = threading.Thread(target=self._stop_when_idle, name="summaries-idle", daemon=True)
             self._stopper.start()
+
+    def _until_up(self, logfile: Path, before: int, started: float, cancelled: Callable[[], bool]) -> str | None:
+        """Waits until the server that was just started answers (None), or has ended: then what it
+        wrote to its log meanwhile. A cancel stops it (Cancelled), as does taking too long."""
+        while True:
+            if self._proc.poll() is not None:
+                return logfile.read_bytes()[before:].decode(errors="replace") if logfile.exists() else ""
+            if cancelled():
+                self._stop()
+                raise Cancelled()
+            try:
+                status, _ = self._get("/health", timeout=2)
+                if status == 200:
+                    return None
+            except OSError:
+                pass  # not listening yet
+            if time.monotonic() - started > START_TIMEOUT_S:
+                self._stop()
+                raise RuntimeError(f"{MODEL_NAME} took too long to start")
+            time.sleep(0.25)
 
     def _wont_start(self, said: str) -> str:
         """Why the server ended as it started, from what it wrote then: that the GPU hadn't room for
@@ -581,16 +628,19 @@ class Summaries:
 
     def _stop(self) -> None:
         proc, self._proc = self._proc, None
-        if proc is None or proc.poll() is not None:
-            return
-        self._pid_file.unlink(missing_ok=True)
-        proc.terminate()
         try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-        log.info("Stopped %s", MODEL_NAME)
+            if proc is None or proc.poll() is not None:
+                return
+            self._pid_file.unlink(missing_ok=True)
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            log.info("Stopped %s", MODEL_NAME)
+        finally:
+            self._end_lend()
 
     def _stop_when_idle(self) -> None:
         while not self._closed.wait(min(15.0, self.idle_s / 4)):

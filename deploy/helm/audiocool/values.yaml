@@ -173,6 +173,13 @@ gpu:
   # (AUDIOCOOL_GPU_WAIT_FOR_ROOM; desktop/README.md, "Waiting for room instead"). False: where no
   # GPU has room, the model goes on the one with the most free memory after 20 seconds.
   waitForRoom: false
+  # One GPU's memory kept for the server: it takes what comes free there, all but half a GB, so that
+  # other programs find that GPU full, and gives it to its own models as they load
+  # (AUDIOCOOL_GPU_HOLD; desktop/README.md, "Holding a GPU"). True: the GPU with the most free
+  # memory as the server starts. Or one GPU, by its UUID or the start of one ("GPU-1a2b", as
+  # nvidia-smi -L lists them, in small letters); a number names none. False: nothing is held. It
+  # doesn't depend on waitForRoom, and the two can be set together.
+  hold: false
 
 nodeSelector: {}
 tolerations: []

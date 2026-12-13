@@ -169,6 +169,10 @@ class Engine:
     vad_pad_ms = 500
     #: Stretches closer together than this go to the recognizer as one chunk.
     chunk_gap_s = 3.0
+    #: Whether its models are loaded in this process, with PyTorch: they are then given their room
+    #: on a GPU the server holds as they load (gpuhold.room_here). False for an engine whose models
+    #: run as programs of their own (Pandemonium, the hybrid), which are given theirs as they start.
+    loads_here = True
 
     def __init__(self, model_id: str, name: str, device: str):
         self.id = model_id
@@ -291,9 +295,9 @@ class OomSplitter:
                 if not is_oom(e) or size == 1:
                     raise
                 try:
-                    import torch
+                    from .. import gpuhold
 
-                    torch.cuda.empty_cache()
+                    gpuhold.empty_cache()
                 except Exception:
                     pass
                 self.cap = max(1, size // 2)

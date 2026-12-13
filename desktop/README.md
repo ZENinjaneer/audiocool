@@ -109,6 +109,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
 | The optional hybrid model | `"nemotronPython"`, `"seDicowPython"` and `"coherePython"` in `config.json`, or `$AUDIOCOOL_NEMOTRON_PYTHON`, `$AUDIOCOOL_SE_DICOW_PYTHON` and `$AUDIOCOOL_COHERE_PYTHON` for one run (see [The hybrid](#the-hybrid)) |
 | Never loading a model on a GPU without room for it, for a server whose GPUs other programs use too | `$AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (see "Waiting for room instead" under [Hosting it on a server](#hosting-it-on-a-server)) |
+| Keeping one GPU's memory for the server, so that other programs find it full | `$AUDIOCOOL_GPU_HOLD=1`, or one GPU by its UUID (see "Holding a GPU" under [Hosting it on a server](#hosting-it-on-a-server)) |
 | A deployment's default model, e.g. `hybrid` | `$AUDIOCOOL_DEFAULT_MODEL`, the model's name: used where Settings choose none, and on a server people sign in to for each person until they choose another (the chart's `models.default` sets it) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
@@ -299,6 +300,82 @@ the room it will need.
 The server's log says when a model begins to wait (how much it needs, and the most one GPU has
 free) and when it stops waiting, not at each look or try. Without the setting nothing waits for
 longer than the 20 seconds above.
+
+**Holding a GPU.** Between two jobs a server that shares its GPUs holds nothing of them: a speech
+model is let go of once it has been idle, the hybrid's parts and Pandemonium are programs that end
+with each recording, and what a job used is given back to the driver as it ends. Another program may
+take the GPU meanwhile, and the next job finds no room. Set `AUDIOCOOL_GPU_HOLD=1` (or `yes`,
+`true`, `on`; the chart's `gpu.hold`), and the server keeps one GPU's memory for itself: as it
+starts, it takes all that is free of the GPU with the most free memory, of those it may use, but
+half a gigabyte, and every two seconds it takes what has come free since, as another program ends or
+one of its own models is let go of. To hold another GPU, name it by its UUID or the start of one
+(`AUDIOCOOL_GPU_HOLD=GPU-1a2b`, as `nvidia-smi -L` lists them and `CUDA_VISIBLE_DEVICES` takes
+them); a number is yes or no (`0` holds nothing) and never a GPU's. What it holds counts as room for
+its own models wherever the server looks for room, and that GPU comes first for them while it has
+room, whatever another GPU has free; each is given its room from the hold as it starts: a model
+loaded in the server (Qwen3-ASR, Parakeet, the hybrid's aligner) from memory that stays the server's
+while it loads and runs, which no other program can take; a program of the server's own (the
+hybrid's parts, Pandemonium, the summary model's server) as free memory, what it needs and half a
+gigabyte more, just before it starts. Once the model is let go of, or the program has ended, however
+it ended, the hold takes the memory back: a model's a moment after PyTorch has given it to the
+driver, where any program could take it in that moment (up to 0.3 s for 12 GB on an RTX A5000), and
+a program's as it ends. What it costs other programs is that GPU: they find it full for as long as
+the server runs, whether or not it has anything to do, and one that wants memory there fails or
+waits. So it is for a GPU that is the server's to take. Its limits:
+
+- It holds one GPU. A model that doesn't fit there goes on another GPU with room, as without the
+  setting, and that GPU is shared as before.
+- While a model loaded in the server has room from the hold, or a program of the server's own
+  runs, the hold takes nothing more of that GPU, so that it can't take back what it gave: memory
+  another program lets go of meanwhile is taken once the model is let go of or the program has
+  ended. A loaded speech model, the live text's among them, keeps it so for as long as it stays
+  loaded.
+- A program's share is free memory from the moment it is given until the program has taken it,
+  and what the program doesn't use of it stays free while it runs: any program may take it. One
+  that runs out of memory with its share (a longer meeting than its figure is for, or more
+  people in it) is run once more with all the hold has, so the hold never costs a job the memory
+  the GPU has. Against another program that takes memory as it comes free (a second hold on
+  the same GPU did, once) that doesn't help: it took the share and then the rest, and the job
+  failed for want of memory. Two programs of the server's own at once (Pandemonium for a job,
+  the summary model for a phone's reply) each have their share: the second is given its own on
+  top of what the first hasn't taken yet.
+- PyTorch gives the cache of every GPU back to the driver at once. Where it has to while a model
+  loaded in the server has room on the held GPU (a program is given its share beside it; a model
+  of the server's on another GPU has been let go of), what was spare of that model's room is free
+  memory for a moment, until the hold has put it back; a program that needs more than the hold
+  has left is given that too.
+- A model loaded in the server has its figure's worth of the GPU (12 GB for Qwen3-ASR and the
+  hybrid's aligner, 7 GB for Parakeet) and the half gigabyte left free, and no more while the hold
+  has the rest: where a batch wants more, it is halved, as whenever the GPU runs out of memory.
+  Before that PyTorch makes do by itself where it can: on a meeting of 49.5 minutes Qwen3-ASR
+  ran out of memory 75 times inside PyTorch with its 12 GB, no batch was halved, and the times of
+  some words in 11 of the 777 lines the hybrid then wrote in the same server were other than
+  without the hold, by 0.56 s at most; no word and no speaker was another
+  ([docs/EVALUATION.md](../docs/EVALUATION.md#a-gpu-held-for-the-server)).
+- A model in the server that asks for one block of memory larger than any the hold gave it (the
+  largest are 4 GB) has PyTorch give what it has cached back to the driver to find room for it; the
+  rest of that model's room is then free memory too, until the model is let go of. Qwen3-ASR and
+  the hybrid's aligner asked for blocks of at most 2.2 GB on a meeting of 49.5 minutes.
+- PyTorch keeps a few megabytes of a GPU for good for each thread that runs a model there at the
+  same time (its workspace for cuBLAS, 8 MiB). Taken from a 4 GB block a model was given, they would
+  keep that block from the driver, and so from a program of the server's: so the server has PyTorch
+  make eight of them before it holds anything (180 MiB of an RTX A5000 in all), and the threads that
+  run models later use those; the server waits for that as it starts, a few seconds, and for a
+  minute and a half at the most. It has three such threads. Were there more than eight at once, each
+  further one would cost a program up to 4 GB of what the hold counts; a model in the server would
+  still have it.
+- The memory is let go of when the server stops, and by the driver if the server is killed.
+- Where PyTorch has no CUDA, nvidia-smi can't say which GPUs there are, or the setting names none
+  of the GPUs the server may use, the log says so once and nothing is held: the server starts all
+  the same.
+
+It doesn't depend on `AUDIOCOOL_GPU_WAIT_FOR_ROOM`, and the two go together: what the hold has
+counts as room for whatever waits, so a model waits only where neither the held GPU, with what it
+holds, nor any other has room for it. The log says which GPU is held as the server starts, and what
+it holds each time that changes by a gigabyte or more; the web UI's `/ui/api/info` says so too
+(`gpuHold`: the GPU's number and UUID, what it leaves free, and, for an admin only where people
+sign in, what is held in MiB and how many models and programs have room from it just now; null
+where nothing is held). The phone's API doesn't.
 
 ### In a container
 
@@ -1215,7 +1292,8 @@ far (22.51 %, against 24.56 % with rule 5 and 25.02 % without it)
 On one RTX A5000 it took about 5 minutes for each hour of meeting, every model loaded
 for each recording, and at most 11.3 GB of the GPU's memory, in the aligner. Pandemonium, where
 it runs too, adds its own time: 53 s on the first four minutes of a meeting, most of it loading
-its models (not measured on whole meetings).
+its models, and 42 to 46 s on a meeting of 49.5 minutes
+([docs/EVALUATION.md](../docs/EVALUATION.md#a-gpu-held-for-the-server)).
 
 **Limitations.** As with Pandemonium (below), this list is shown where the model is chosen, above
 every transcript it made and at the top of that transcript's exports, and kept with the transcript:
@@ -1317,7 +1395,9 @@ the hybrid runs it, 12 GB). The job says what it waits for, and waits where it i
 would have to do its first parts again. A run for the turns alone looks only for the room the
 diarizer needs. While it transcribes a
 recording, on any server, the summary model keeps off that GPU: a phone's reply goes to another
-GPU with room, or is asked again shortly.
+GPU with room, or is asked again shortly. On a server that holds the GPU ("Holding a GPU", under
+[Hosting it on a server](#hosting-it-on-a-server)), each model is given its room from the hold as
+it starts, and the hold takes it back as it ends.
 
 #### Pandemonium
 

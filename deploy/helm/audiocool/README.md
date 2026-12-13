@@ -370,6 +370,24 @@ race between separate programs but can't close it, the less so as a model's memo
 it has been loaded. What a person sees is in the desktop's README ("Waiting for room instead", under
 Hosting it on a server).
 
+**A GPU kept for the server** (`gpu.hold`, which sets `AUDIOCOOL_GPU_HOLD` in the server's
+container): between two jobs the server otherwise holds nothing of its GPUs, and another program on
+a shared GPU may take what the next job needs. With `gpu.hold: true` the server keeps one GPU's
+memory for itself: as it starts it takes all that is free of the GPU with the most free memory, but
+half a gigabyte, and every two seconds what has come free since, puts its own models there before
+any other GPU while it has room for them, and gives the memory to its own models as they load and to
+its own programs (the hybrid's parts, Pandemonium, the summary model) as they start, taking it back
+as they end. Other programs on that GPU find it full for as long as the pod runs, so it is for a GPU
+that is the server's to take. To hold another GPU than the one with the most free memory, give its
+UUID or the start of one (`gpu.hold: GPU-1a2b`, as `nvidia-smi -L` lists them); a number names none.
+It holds one GPU: with `gpu.count: 2` the other is shared as before. While a model has room from the
+hold, or a program of the server's runs, the hold takes nothing more, and what such a program
+doesn't use of its share is free to others while it runs; one that runs out of memory with its share
+is run once more with all the hold has. Where nothing can be held (no CUDA, no nvidia-smi, a GPU the
+pod doesn't have), the log says so and the server runs without. It goes with `gpu.waitForRoom`: what
+the hold has counts as room for what waits. The rest is in the desktop's README ("Holding a GPU",
+under Hosting it on a server).
+
 Without a GPU, set `app.threads` to the CPUs the pod is given: PyTorch otherwise starts a thread
 for every core of the node, whatever the pod's limit.
 

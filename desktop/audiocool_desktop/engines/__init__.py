@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .. import gpus
+from .. import gpuhold, gpus
 from .base import Cancelled, Engine, Result, _never, is_gpu_failure  # noqa: F401  (re-exported)
 
 log = logging.getLogger(__name__)
@@ -197,7 +197,9 @@ class Registry:
         no GPU is chosen: a model that runs on the GPU is made for "cuda". ``wait_for_room`` is
         the server's setting (gpus.WAIT_FOR_ROOM, which is read where it isn't given). ``there``
         says whether a model is there to run (models_cache.Installed, which the server gives it):
-        only those are offered (``offered``). None: every model is."""
+        only those are offered (``offered``). None: every model is. Where the server holds a GPU
+        (gpuhold.py), what nvidia-smi says is read with what the hold has counted as free there
+        (``_nvidia_smi``)."""
         self.specs = {s.id: s for s in specs}
         self.order = [s.id for s in specs]
         self.there = there
@@ -214,6 +216,17 @@ class Registry:
         self._last_used = time.monotonic()
 
     # -- hardware ---------------------------------------------------------------------------
+
+    @property
+    def _nvidia_smi(self) -> Callable[[], list[gpus.Gpu] | None]:
+        """What each GPU has free (``gpus.query``, or what stands in for it), with the room the
+        server's hold has counted as free on its GPU (gpuhold.reading): as nvidia-smi says
+        where nothing is held."""
+        return gpuhold.reading(self._read_gpus)
+
+    @_nvidia_smi.setter
+    def _nvidia_smi(self, read: Callable[[], list[gpus.Gpu] | None]) -> None:
+        self._read_gpus = read
 
     @property
     def cuda_available(self) -> bool:
@@ -367,7 +380,9 @@ class Registry:
             if not self._engine.loaded:
                 log.info("Loading %s on %s", spec.name, self._engine.torch_device)
                 t = time.monotonic()
-                self._engine.load()
+                # On a GPU the server holds, the hold gives the model its room as it loads.
+                with gpuhold.room_here(self._engine, need_mib or spec.gpu_mib):
+                    self._engine.load()
                 log.info("Loaded %s in %.1f s", spec.name, time.monotonic() - t)
             self._last_used = time.monotonic()
             return self._engine

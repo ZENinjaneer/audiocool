@@ -64,7 +64,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match, Mount
 
 from . import APP_ID, API_VERSION, __version__
-from . import agents, gpus, media, models_cache, naming, netinfo, people, screen, screenread, stats, talkover
+from . import agents, gpuhold, gpus, media, models_cache, naming, netinfo, people, screen, screenread, stats, talkover
 from . import sessionfmt as fmt
 from .app import App, Busy
 from .channels import mic_has_meeting
@@ -1237,6 +1237,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if space is not None and not identity_of(request).admin:
                 # Which model is loaded now says what somebody else's job or recording is using.
                 m.pop("loaded", None)
+        hold = gpuhold.describe()
+        if hold is not None and space is not None and not identity_of(request).admin:
+            # So does what the hold has just now, and how many models and programs have room from it.
+            hold = {key: hold[key] for key in ("gpu", "uuid", "leaveMib")}
         return {
             "app": APP_ID,
             "version": __version__,
@@ -1248,6 +1252,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "defaultModel": reg.default_id,
             "cuda": reg.cuda_available,
             "gpu": reg.gpu_name,
+            # The GPU this server keeps for itself, where it is set to (gpuhold.py): nvidia-smi's
+            # number for it and its UUID, what it holds there in MiB, what it leaves free, and how
+            # many of its own models and programs have been given room from it just now (those two
+            # for an admin only, where people sign in). None: none is.
+            "gpuHold": hold,
             "port": port,
             "activeJobs": app.jobs.active_count(),
             # For the Record page: recordings streaming in now, the model that writes their live

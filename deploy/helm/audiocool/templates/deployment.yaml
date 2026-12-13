@@ -150,6 +150,10 @@ spec:
             # No model is loaded on a GPU that hasn't room for it: what wants one waits for room.
             - {name: AUDIOCOOL_GPU_WAIT_FOR_ROOM, value: "yes"}
             {{- end }}
+            {{- if $v.gpu.hold }}
+            # One GPU's memory is kept for the server, and given to its own models as they load.
+            - {name: AUDIOCOOL_GPU_HOLD, value: {{ if eq (toString $v.gpu.hold) "true" }}"yes"{{ else }}{{ $v.gpu.hold | toString | quote }}{{ end }}}
+            {{- end }}
             {{- with $v.app.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

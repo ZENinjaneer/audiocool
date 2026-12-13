@@ -17,7 +17,8 @@ sys.path.insert(0, str(DEPLOY.parent / "desktop"))
 
 pytest.importorskip("fastapi")
 
-from audiocool_desktop.gpus import WAIT_FOR_ROOM, waits_for_room  # noqa: E402
+from audiocool_desktop import gpuhold  # noqa: E402
+from audiocool_desktop.gpus import HOLD, WAIT_FOR_ROOM, Gpu, waits_for_room  # noqa: E402
 from audiocool_desktop.server import fixed_address, signout_address, trusted_networks  # noqa: E402
 from audiocool_desktop.spaces import lapse_days  # noqa: E402
 
@@ -103,3 +104,37 @@ def test_waiting_for_room_as_the_chart_sets_it_is_on_for_the_server():
                          (CHART / "templates" / "deployment.yaml").read_text())
     assert rendered is not None
     assert waits_for_room({WAIT_FOR_ROOM: rendered[1]})
+
+
+class _NoGpu:
+    """A stand-in for a GPU's memory that nothing is taken of (the hold isn't started)."""
+
+    def give(self, block) -> None:
+        pass
+
+    def empty_cache(self) -> None:
+        pass
+
+
+def test_holding_a_gpu_as_the_chart_sets_it_is_read_by_the_server():
+    """gpu.hold renders the setting in forms the server reads: true as the setting that holds the
+    GPU with the most free memory, and a GPU's UUID (or the start of one), as the schema lets it
+    through, as that GPU. A number isn't let through: to the server it is yes or no."""
+    hold = SCHEMA["properties"]["gpu"]["properties"]["hold"]
+    assert {"type": "boolean"} in hold["anyOf"]
+    pattern = next(form["pattern"] for form in hold["anyOf"] if form["type"] == "string")
+    template = (CHART / "templates" / "deployment.yaml").read_text()
+    rendered = re.search(rf'name: {re.escape(HOLD)}, value: {{{{ if eq \(toString \$v.gpu.hold\) "true" }}}}"([^"]*)"', template)
+    assert rendered is not None
+    found = [Gpu(0, 0, "GPU-1a2b3c4d-0000-4000-8000-000000000000", 3_000, 24_564),
+             Gpu(2, 1, "GPU-9f8e7d6c-0000-4000-8000-000000000000", 20_000, 24_564)]
+    assert not re.fullmatch(pattern, "0") and not re.fullmatch(pattern, "2")
+    # Nor capitals, which name no GPU as nvidia-smi lists them: the server would hold nothing.
+    assert not re.fullmatch(pattern, "GPU-1A2B")
+    for value, index in ((rendered[1], 2), ("GPU-1a2b", 0), ("GPU-9f8e7d6c-0000-4000-8000-000000000000", 2)):
+        assert value == rendered[1] or re.fullmatch(pattern, value)
+        try:
+            held = gpuhold.start({HOLD: value}, memory=_NoGpu, read=lambda: found, run=False)
+            assert held is not None and held.gpu.index == index, value
+        finally:
+            gpuhold.stop()

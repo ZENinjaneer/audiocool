@@ -24,6 +24,7 @@ has no measurement on open data behind it, the page says so
 - [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)
 - [The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)
 - [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)
+- [A GPU held for the server](#a-gpu-held-for-the-server)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -2066,6 +2067,173 @@ Array1-01, 49.5 minutes, 16 kHz; CC BY 4.0, not in this repository).
 **Marks.** Agent-run, 13 December 2026. People's reference: the number of speakers, from AMI's
 annotation. Not agent-checked, not person-checked.
 
+## A GPU held for the server
+
+**Question.** Whether a server set to keep one GPU's memory for itself (`AUDIOCOOL_GPU_HOLD`,
+desktop/README.md's "Holding a GPU") does so on a real GPU with PyTorch's own allocator: that
+another program finds the GPU full, that the server's own models and programs still get their
+room there, that the hold has the memory again after each, and what it costs a job in time and
+in its transcript.
+
+**Data.** The first four minutes of IS1009a and the whole of EN2002c (49.5 minutes), both from
+the distant microphone (AMI, CC BY 4.0, not in this repository); the JFK clip
+(`desktop/tests/data/jfk.m4a`, public domain) for the recordings and imports made through a
+browser; and tensors of no content for the check of the allocator.
+
+**Method.** On one RTX A5000 (24 GB, 23,474 MiB of it free) of a shared machine, given to the
+runs by its UUID, with PyTorch 2.8.0 (CUDA 12.8) in the server's process, on 14 December 2026.
+The figures are from the code as committed unless a line says otherwise.
+
+- `desktop/tools/gpu_hold_check.py`, which is in this repository: the hold as the server makes
+  it; another program asking for a gigabyte more than the hold leaves; tensors of mixed sizes
+  in the process, as a model's; a program of the server's own that takes 3,000 MiB; one that
+  asks for a gigabyte more than it was given; a program beside a model in the process; two
+  threads' first matrix products while a model has room; and two programs given room at once.
+  The driver's free memory is read every 100 ms. Run leaving the server's own half gigabyte
+  free, and leaving 8 GB.
+- The app itself (its job queue, library and web API in one process, as the tests run it, with
+  stand-ins for live text and who-is-who's models), with the hold installed and its thread
+  running. The four minutes, imported through the phone API, were transcribed by Qwen3-ASR, by
+  the hybrid with Pandemonium, by Qwen3-ASR again and by Pandemonium alone, in that order, so
+  that each kind of model follows the other; the whole meeting by Qwen3-ASR and then the
+  hybrid. What the hold had, what the driver had free and what PyTorch had cached were sampled
+  every 250 ms, and each thing the hold did with the memory was written down.
+- The whole meeting with the GPU held and not, by turns, nothing else of these runs going on
+  beside them: through the hybrid alone (three times each way), and through Qwen3-ASR and then
+  the hybrid (six times held, in three of them with what SE-DiCoW's process did written down
+  every second, and twice not). "Not" is the same script with a hold that has nothing, being
+  told to leave more free than the GPU has. Once more with nothing held on a GPU of which
+  another program had taken all but 13.2 GB, about what a model in the server has under the
+  hold; and once, held, with the desktop's test suite running on the processor. These were run
+  before the last changes to the code (below); the other bullets' runs were made again after
+  them, the app's on the whole meeting once.
+- The summary model's own server (llama.cpp, Gemma 4 26B) started under a hold that left 6 GB
+  free, asked for one reply and stopped.
+- The server itself, started as a hosted one is (`python -m audiocool_desktop` over HTTPS, a
+  library of its own) and holding the GPU by its UUID, with the hybrid and Pandemonium,
+  Qwen3-ASR for live text and the summary model. A headless Chrome on the same machine, twice
+  over: 40 s recorded on the Record page from a fake microphone playing the clip, with live
+  text, then the clip as a file of 45 s from the Import page; the server transcribed each with
+  the hybrid and wrote each one's recap.
+
+**Result.**
+
+- The hold took the GPU from 23,264 MiB free to 554: 22,528 MiB in placeholders, and 182 MiB
+  that it has PyTorch take first (below). Another program that then asked for 1,578 MiB ran
+  out of memory.
+- A model in the server's process: 4,411 MiB of tensors in the check, and Qwen3-ASR and the
+  hybrid's aligner in the app (12 GB given to each). The driver never had more free while they
+  were loaded than before: 554 MiB in the check, where PyTorch gave none of its cache back to
+  find room for the tensors, and 522 to 554 MiB in the app, on the whole meeting as on the
+  four minutes.
+- A program of the server's own: the check's was given 4,652 MiB free for its 3,000, took them,
+  and the hold had the memory again within 0.2 s of its end, having taken nothing while it ran.
+  In the app the hybrid's parts were given 2 to 6 GB of what the hold had (the diarizer, by the
+  meeting's length), 8 GB (SE-DiCoW, Cohere Transcribe) and 12 GB (Pandemonium) the same way,
+  and the summary model's server 16 GB, on which it started in 4.6 s, wrote 103 tokens a second
+  and answered.
+- A program that asked for a gigabyte more than it was given ran out of memory, was run once
+  more with all the hold had (23,084 MiB free) and ended well; the hold then had everything
+  again. Beside a model in the process with 3,111 MiB of its room spare, a program was given
+  its room and the model still had those 3,111 MiB after. Two programs given room at once, the
+  second before the first had taken anything: 4,652 MiB free for the first, 8,748 with the
+  second's on top, and both took their 3,000.
+- After every job the hold had all it had before: 22,528 MiB after the four jobs on the four
+  minutes and after the two on the whole meeting, with 546 MiB free.
+- The server itself: every check of the browser's came out right in both rounds (the recording
+  as long as the time recorded, live text, the upload's words on its page), its eight jobs
+  ended well (four of the hybrid's, 66 to 70 s each, and four recaps), and its log has no
+  error. It held 22,528 MiB as it started and gave the GPU back as it stopped.
+- Time, on the whole meeting. The hybrid took 253 to 263 s, by its own count, in eleven runs
+  with the GPU held, the one beside the test suite and the one with the code as committed (258
+  s) among them, and 257 to 264 s in six with nothing held, the one on the part-taken GPU among
+  them: the diarizer 19 to 20 s, SE-DiCoW 107 to 115 s, Cohere Transcribe, the aligner and the
+  lines 82 to 88 s together (30 to 31 s of them Cohere Transcribe's), Pandemonium 42 to 46 s.
+  Qwen3-ASR took 99 to 104 s either way. Three more runs under the hold took 393 to 403 s, 243
+  to 257 of them SE-DiCoW's: see the caveats.
+- The transcripts. Pandemonium's of the four minutes was the one made without a hold, line for
+  line, times included ([Pandemonium's speakers for the
+  hybrid](#pandemoniums-speakers-for-the-hybrid)), and the hybrid's had the same counts (31
+  lines in four voices from 351 words, 2 of them given Pandemonium's speaker). On the whole
+  meeting the hybrid wrote 777 lines in four voices from 10,561 words (5,950 SE-DiCoW's, 4,611
+  Cohere Transcribe's, 60 given Pandemonium's speaker) every time. Run alone, its transcript
+  under the hold was the one without in every field of every line. Run after Qwen3-ASR in the
+  same process, it was that one again with nothing held, and under the hold another, the same
+  in all twelve such runs, the one with the code as committed and those with other sizes of
+  placeholder among them: no line's words or speaker differed, but some words' times in 11
+  lines did, by 0.56 s at most, and with them four lines' starts or ends; Qwen3-ASR's own
+  transcript had 511 lines for 509. By PyTorch's own count it ran out of memory 75 times during
+  Qwen3-ASR's job under the hold, in each of the five runs in which that was read, each time
+  inside itself (no batch was halved and the server's log has nothing), where the model has its
+  12 GB and the half gigabyte left free; with nothing held and 13.2 GB free, on the part-taken
+  GPU, not once, and the transcript was the one made with the whole GPU free. With the model's
+  room in one piece of 12 GB, tried once, it was 50 times and the same transcript as in pieces
+  of 4 GB: so the pieces are not what it ran short for. The likely path from there to the
+  aligner's times, read in PyTorch's source (`aten/src/ATen/native/cudnn/Conv_v8.cpp`) and not
+  shown by a run: a convolution whose workspace doesn't fit is run by another of cuDNN's plans,
+  and that plan is kept for convolutions of that shape for as long as the process lives, the
+  aligner's after it among them. Which of the two transcripts is nearer the reference was not
+  scored.
+- What the runs changed in the code. With the largest placeholders 2 GB, as first written, the
+  driver had over a gigabyte free in 152 of 421 samples while Qwen3-ASR was loaded on the whole
+  meeting (up to 4,540 MiB) and in 22 of 26 while the aligner was (up to 8,682 MiB): both ask
+  for blocks of up to 2.2 GB, PyTorch had none of that size among those it was given, and gave
+  its cache back to the driver to find one. They are 4 GB now. And PyTorch keeps a workspace of
+  8.1 MiB for cuBLAS for each thread that runs matrix products at once, from the thread's first
+  product on; taken while a model had room, it sat in a block the model was given, which the
+  driver then couldn't have back. The first runs came back a block short after any model; and
+  in the server itself, with two such blocks of 4 GB (the live text's thread and the job's),
+  the summary model's server was 0.1 GB short of its room, ran out of memory as it loaded, and
+  all four recaps of a first try failed. The server now has PyTorch make eight of them before
+  it holds anything (the 182 MiB above), which the threads that come later are given: no block
+  of a model's had anything of PyTorch's in it after, in the check, in the app or in the
+  server, and a program that needed 21,504 MiB was given it. A second agent then read the code
+  for faults in its locking and its counting, trying them against the tests' stand-in for the
+  GPU, and three things were changed for it: two programs given room at once each have their
+  own (the second had been given what was free for the first, and one of them ran out of
+  memory), which the check has as its last step now; a reading of the free memory that fails
+  once room has been given no longer leaves that room given for good, with nothing taken ever
+  after; and the server waits for the hold's first look as it starts, so that the workspaces
+  are made before anything else of it runs on a GPU.
+- What the hold does not do. As a model in the server's process is let go of, PyTorch gives its
+  memory to the driver and the hold takes it from there, and in between the driver had it free,
+  for any program to take: 12,834 MiB for 0.29 to 0.32 s, five times. And a program's share is
+  free memory while it runs, as the README says: with Pandemonium's share the driver had 12,834
+  MiB free, of which it used 10.1 GB on the whole meeting, by PyTorch's count, and 4.8 GB on
+  the four minutes.
+
+**Caveats.** One GPU model and one PyTorch version, and one GPU: what the hold does where the
+server loads a model on another GPU than the held one ran against a stand-in in the tests, not
+on two GPUs. Nobody else's program asked for the GPU during the runs above but the check's own:
+the moments in which the driver had memory free are measured, and what another program does
+with them is not. It was seen once, unplanned and not in the runs counted above: a test of the
+desktop's suite, run on the same machine with its GPUs in sight, started a second hold on the
+same GPU (the test has a stand-in for PyTorch now). Within 11 s of the first hold giving the
+hybrid's diarizer its 6 GB, the second had them and the diarizer ran out of memory as it
+loaded; run once more with the 15.6 GB the first still held, it lost those to the second as
+well, and the job failed with the message for a GPU out of memory. A program beside a model in
+the process ran with the check's tensors, not with the app's models. In three runs of Qwen3-ASR
+and then the hybrid under the hold (one with the code as it stood before the last changes
+above, one before the workspaces were made ahead, one with a placeholder of 12 GB, which the
+code doesn't have), SE-DiCoW's part took 243 to 257 s instead of 107 to 115 s and wrote the
+same segments with the same memory; the other nine such runs under the hold, and every other
+run above, did not. By the GPU's memory, sampled every half second, the time went between
+SE-DiCoW's model being loaded and its decoding: 141 to 156 s there, for 6.5 to 11.5 s in ten
+runs of the usual length. In the three runs watched every second, all of the usual length, a
+data-loading process of SE-DiCoW's own (PyTorch's) was busy there for 5 to 7 s; what it did in
+a slow run was not seen. Why was not found: SE-DiCoW's part is the processor's for most of its
+time (the GPU was under half busy in 76 to 81 of its 109 to 113 s in three runs of the usual
+length), the machine is other people's too, what else ran on it then was not recorded, and a
+run with the test suite beside it was not slowed. The same was seen without a hold ([the
+hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it): 269 s for 87 s), and all three
+here were under it: that the hold has nothing to do with it is not shown. The two transcripts
+that differ in their words' times were not scored against the reference.
+
+**Marks.** Agent-run, 14 December 2026. No reference: counts, times and readings of memory. Not
+agent-checked, not person-checked: the second agent read the code, not these figures. The check
+tool is in this repository; the scripts and outputs of the app's and the server's runs are kept
+outside it.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -2075,7 +2243,7 @@ nothing about how accurate a model is.
 |---|---|---|
 | Phone: `./gradlew testDebugUnitTest` | 186 tests on the JVM under Robolectric, the screens included | made by the tests |
 | Phone, when given the engines and files (see [DEVELOPMENT.md](DEVELOPMENT.md#tests)) | five more classes that run the real recognizer and speaker models, the model comparisons above among them | AMI, a TED talk |
-| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,230 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models and for the hybrid engine's parts | made by the tests |
+| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,300 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models and for the hybrid engine's parts | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |

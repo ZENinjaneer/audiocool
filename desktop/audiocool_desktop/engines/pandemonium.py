@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import gpus
+from .. import gpuhold, gpus
 from .base import SR, Cancelled, Engine, IsCancelled, Progress, Result, _never, _noop, coverage_quality
 from .segmenter import Word, build_segments, drop_fillers
 
@@ -145,6 +145,9 @@ def speaker_lines(words: list[tuple[str, float, float, int]], max_word_s: float 
 
 
 class PandemoniumEngine(Engine):
+    #: Its models run in a program of its own (``_run``).
+    loads_here = False
+
     def __init__(self, python: str | Path, worker: str | Path = WORKER, model_id: str = MODEL_ID, name: str = MODEL_NAME,
                  device: str = "cuda"):
         """``device`` "cuda:N" has the worker run on this process's GPU numbered N and see no other."""
@@ -203,7 +206,15 @@ class PandemoniumEngine(Engine):
         )
 
     def _run(self, wav: Path, out: Path, logfile: Path, progress: Progress, cancelled: IsCancelled) -> None:
-        """Runs the worker to its end, passing on its progress; stops it if the job is cancelled."""
+        """Runs the worker to its end, passing on its progress; stops it if the job is cancelled. On
+        a GPU the server holds, it is given its room (GPU_MIB) from the hold before it starts, and the
+        hold takes it back once it has ended, however it ended; where it runs out of memory with
+        that (a recording of more than an hour), it is run once more with all the hold has
+        (gpuhold.run_out)."""
+        gpuhold.run_out(self.device, self.gpu, self.name, GPU_MIB,
+                        lambda: self._run_worker(wav, out, logfile, progress, cancelled))
+
+    def _run_worker(self, wav: Path, out: Path, logfile: Path, progress: Progress, cancelled: IsCancelled) -> None:
         # -I: the worker's environment is its own. No PYTHONPATH from this one, no script folder.
         cmd = [self.python, "-I", str(self.worker), "--audio", str(wav), "--out", str(out)]
         # It runs on the GPU chosen for it (gpus.py), and sees no other.

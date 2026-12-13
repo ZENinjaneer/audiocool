@@ -178,9 +178,9 @@ class Qwen3Engine(Engine):
         self.aligner_processor = None
         gc.collect()
         if self.device == "cuda":
-            import torch
+            from .. import gpuhold
 
-            torch.cuda.empty_cache()
+            gpuhold.empty_cache()
 
     def _transcribe_batch(self, audios: list[np.ndarray]) -> list[str]:
         context = (self.context or "").strip()

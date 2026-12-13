@@ -20,6 +20,12 @@ with other programs can be set never to (WAIT_FOR_ROOM): what wants the model th
 until a GPU has room for it, and says so meanwhile (``RoomWait``): a job between times when it is
 put off (App._until_room), the live text once a second. Each look is a try of its own, so that no
 lock is held while it waits.
+
+A server can also be set to keep one GPU's memory for itself (HOLD): it takes what comes free
+there and gives it to its own models as they load (gpuhold.py). What it holds there counts as
+room for its own models wherever room is looked for here, as the readers of nvidia-smi it is
+given say (gpuhold.reading), and that GPU comes first for them for as long as it has room
+(``best``): another GPU with more free memory is somebody else's to use.
 """
 
 from __future__ import annotations
@@ -55,6 +61,14 @@ EVERY_S = 1.0
 #: recording goes on. What can't be cancelled (a reply for the phone, a round of live text whose
 #: model was unloaded meanwhile) is refused after WAIT_S instead. Unset, everything is as it was.
 WAIT_FOR_ROOM = "AUDIOCOOL_GPU_WAIT_FOR_ROOM"
+#: The setting for a server that keeps one GPU's memory for itself, so that other programs find
+#: that GPU full and its own models still find room there (gpuhold.py): "1" (or "yes", "true",
+#: "on") for the GPU with the most free memory as the server starts, of those it may use, or one
+#: of them named by its UUID or the start of one ("GPU-1a2b", as ``nvidia-smi -L`` lists them and
+#: CUDA_VISIBLE_DEVICES takes them: ``named``). A number is yes or no and never a GPU's: "0" holds
+#: nothing, as do "no", "false", "off", and the setting unset or empty, and everything is then as
+#: it was. It doesn't depend on WAIT_FOR_ROOM, and the two can be set together.
+HOLD = "AUDIOCOOL_GPU_HOLD"
 #: Where room comes free on a GPU after a wait, the model is loaded only after a random while of
 #: this many seconds and another look that finds the room still there: another program waiting
 #: for the same memory, another copy of AudioCool say, sees it come free as well, and of two that
@@ -115,6 +129,9 @@ class Gpu:
     total_mib: int
     #: What this process holds of its memory: CUDA's own, and a model loaded on it here.
     mine_mib: int = 0
+    #: Whether it is the GPU this server keeps for itself (HOLD), as the hold's reading says
+    #: (gpuhold.Hold.counted): the server's own models go there first (``best``).
+    kept: bool = False
 
 
 def _never() -> bool:
@@ -141,12 +158,18 @@ def usable(gpus: list[Gpu], visible: str | None) -> list[Gpu]:
         return sorted((replace(gpu, cuda=gpu.index) for gpu in gpus), key=lambda gpu: gpu.index)
     out: list[Gpu] = []
     for entry in visible.split(","):
-        entry = entry.strip()
-        named = [gpu for gpu in gpus if (entry.isdigit() and gpu.index == int(entry)) or (entry.startswith("GPU-") and gpu.uuid.startswith(entry))]
-        if len(named) != 1 or any(gpu.index == named[0].index for gpu in out):
+        found = named(gpus, entry)
+        if len(found) != 1 or any(gpu.index == found[0].index for gpu in out):
             break
-        out.append(replace(named[0], cuda=len(out)))
+        out.append(replace(found[0], cuda=len(out)))
     return out
+
+
+def named(gpus: list[Gpu], entry: str) -> list[Gpu]:
+    """The GPUs of ``gpus`` that ``entry`` names, as an entry of CUDA_VISIBLE_DEVICES does: by
+    nvidia-smi's number, or by UUID or the start of one ("GPU-" and more). One, where it names one."""
+    entry = entry.strip()
+    return [gpu for gpu in gpus if (entry.isdigit() and gpu.index == int(entry)) or (entry.startswith("GPU-") and gpu.uuid.startswith(entry))]
 
 
 def query(environ: Mapping[str, str] = os.environ, pid: int | None = None) -> list[Gpu] | None:
@@ -172,14 +195,16 @@ def query(environ: Mapping[str, str] = os.environ, pid: int | None = None) -> li
 
 def best(gpus: list[Gpu], need_mib: int, here: int | None = None, own: bool = False) -> Gpu | None:
     """The GPU for a model that takes ``need_mib`` of a GPU's memory: the one numbered ``here``
-    (where the model is loaded already) as long as that still has room for it, else the one with
-    the most free memory that has room; None if none has. With ``own``, what this process holds
-    of a GPU counts as free: the model loaded here is the one being placed."""
+    (where the model is loaded already) as long as that still has room for it, else the one the
+    server keeps for itself (``Gpu.kept``) where that has room, else the one with the most free
+    memory that has room; None if none has. With ``own``, what this process holds of a GPU counts
+    as free: the model loaded here is the one being placed."""
     def room(gpu: Gpu) -> int:
         return gpu.free_mib + (gpu.mine_mib if own else 0)
 
     fits = [gpu for gpu in gpus if room(gpu) >= need_mib]
-    return next((gpu for gpu in fits if gpu.cuda == here), None) or max(fits, key=room, default=None)
+    return (next((gpu for gpu in fits if gpu.cuda == here), None) or next((gpu for gpu in fits if gpu.kept), None)
+            or max(fits, key=room, default=None))
 
 
 def choose(read: Callable[[], list[Gpu] | None], need_mib: int, wait_s: float | None = None,
