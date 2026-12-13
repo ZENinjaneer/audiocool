@@ -12,6 +12,7 @@ has no measurement on open data behind it, the page says so
 - [The data](#the-data)
 - [Speech recognition](#speech-recognition)
 - [Who said what](#who-said-what)
+- [Talking at once](#talking-at-once)
 - [Known voices](#known-voices)
 - [Summaries, and names read from a screen](#summaries-and-names-read-from-a-screen)
 - [Slides from a screen video](#slides-from-a-screen-video)
@@ -21,6 +22,8 @@ has no measurement on open data behind it, the page says so
 - [The desktop's packages](#the-desktops-packages)
 - [Signing in, through a browser](#signing-in-through-a-browser)
 - [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)
+- [The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)
+- [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -55,7 +58,8 @@ part, and a second had to confirm a finding before it was kept.
 
 | Data | What it is | Licence | Used for |
 |---|---|---|---|
-| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2. | CC BY 4.0 | Speech recognition in meetings, who said what, known voices |
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2 (the words, and for talking at once the dialogue acts too); for talking at once also each person's headset microphone (`Headset-0` to `-3`; in EN2002c `Headset-1` to `-3`). | CC BY 4.0 | Speech recognition in meetings, who said what, talking at once, known voices |
+| [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only. | CC BY 4.0 | Talking at once |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them. | CC BY 4.0 | Word timing |
 | `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, and the one test that runs a real model |
@@ -63,8 +67,9 @@ part, and a second had to confirm a finding before it was kept.
 | [A Wikimedia community call](https://commons.wikimedia.org/wiki/File:August_2024_Future_Audiences_office_hours.webm), on Wikimedia Commons | A video call's own recording, 58 minutes, with slides and a live demo shared. | CC BY-SA 4.0 | Slides from a screen video (looked at, not scored) |
 | Made by `desktop/tools/slides_check.py` | Meetings drawn frame by frame with an invented deck shared in them (`desktop/tests/drawn_meetings.py`), in several layouts and with the hard cases of sharing. | Part of this repository | Slides from a screen video |
 
-None of the corpora is in this repository. AMI's audio and annotations come from the corpus's
-own site, and `desktop/tools/benchmark.py` fetches the TED talks it needs.
+None of the corpora is in this repository. AMI's audio and annotations, and ICSI's
+annotations, come from the corpora's own site, and `desktop/tools/benchmark.py` fetches the TED
+talks it needs.
 
 ## Speech recognition
 
@@ -100,7 +105,7 @@ nothing else.
 
 | System | Distant microphone | Headset mix (six meetings) | In the app |
 |---|---|---|---|
-| SE-DiCoW where the diarizer hears two people at once, Cohere Transcribe 2.0 elsewhere | 14.19 % | 8.60 % | not in the app |
+| SE-DiCoW where the diarizer hears two people at once, Cohere Transcribe 2.0 elsewhere | 14.19 % | 8.60 % | the optional hybrid engine ([as the app runs it](#the-hybrid-as-the-app-runs-it)) |
 | the same, when a word given to the wrong speaker is an error too | 17.70 % | 9.77 % | |
 | Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % | the optional speaker-by-speaker engine |
 | the same, when a word given to the wrong speaker is an error too | 17.31 % | 10.41 % | |
@@ -256,12 +261,12 @@ on some recordings than on 6 December, with the same output.
 
 **Speed and memory**, on the same card over the twelve meetings: the default took about 64 s of
 the GPU for each hour of audio and 13.0 GB of its memory; Cohere Transcribe 41 s (6.7 GB, and
-9.1 GB for the aligner); SE-DiCoW 95 s (13.5 GB, and 2.4 GB for the diarizer); DiCoW v3.3 large
-175 s (15.1 GB); Pandemonium, on 6 December, 24 s (10.2 GB as PyTorch counts its own
-allocations; the other figures are each process's peak, which is higher). The DiCoW models were
-decoded sixteen speakers' streams at a time, and one meeting alone would need less memory (not
-measured). The combination runs both of its engines on every meeting, about 136 s for each hour
-of audio.
+9.1 GB for the aligner); SE-DiCoW with its diarizer 95 s (13.5 GB, and 2.4 GB for the diarizer);
+DiCoW v3.3 large 175 s (15.1 GB); Pandemonium, on 6 December, 24 s (10.2 GB as PyTorch counts
+its own allocations; the other figures are each process's peak, which is higher). The DiCoW
+models were decoded sixteen speakers' streams at a time, and one meeting alone would need less
+memory (not measured). The combination runs both of its engines on every meeting, about 136 s
+for each hour of audio.
 
 **Marks.** Agent-run, 6 December 2026, on one RTX A5000. People's reference. Agent-checked in
 two ways: every figure has a second score by a method that uses no word times (a plain edit
@@ -282,6 +287,91 @@ combination's included, and with a scorer of its own, which agreed within 0.17 p
 Caveats). It also found from the files' times that the combination's setting was chosen on the
 development meetings before the held-out meetings were scored, once. Not person-checked. The
 scripts and every run's output are kept outside this repository.
+
+### The hybrid, as the app runs it
+
+**Question.** Whether the desktop's hybrid engine (`desktop/audiocool_desktop/engines/hybrid.py`),
+run as a transcription job runs it, gives the combination's figures above, and what it takes
+of a GPU and of time.
+
+**Data.** The recordings of [Meetings, on the desktop](#meetings-on-the-desktop): the four
+development meetings and the twelve held-out ones from the distant microphone, and the headset
+mix of six of the twelve (AMI, CC BY 4.0, not in this repository), as the 16 kHz samples the
+evaluation decoded.
+
+**Method.** The engine as committed in `7c89eb4` (what it computes has not changed since), made
+by its registry spec as the app makes it, transcribed each recording by itself, as a job does,
+on the same RTX A5000, shared with other work: the diarizer, SE-DiCoW and Cohere Transcribe each
+in its own environment and process, one after another, then the aligner in the desktop's own
+process, every model loaded for the recording and let go after it. Its words, with their times
+and voices, were scored by the harness of the section above, unchanged (the same references,
+normalizer and alignment), and by a copy of its speaker-attributed scorer that differs only in
+where it reads and writes. What each part wrote was compared, file by file, with what the
+evaluation's had. GPU memory is each process's, as nvidia-smi counts it (CUDA's own included),
+sampled about every 0.8 s (half a second between samples, besides nvidia-smi's own time).
+
+**Result.**
+
+| | Development (4) | Held out, distant (12) | Headset mix (6) |
+|---|---|---|---|
+| The combination, as evaluated | 19.66 % | 14.19 % | 8.60 % |
+| The app's hybrid engine | 19.61 % | 14.18 % | 8.59 % |
+| the same, when a word given to the wrong speaker is an error too: as evaluated | 25.02 % | 17.70 % | 9.77 % |
+| the app's | 24.98 % | 17.69 % | 9.75 % |
+
+- The diarizer's probabilities and turns, the chunks and Cohere Transcribe's text were the
+  evaluation's exactly, on all 22 recordings. SE-DiCoW's segments were not: 490 of the
+  evaluation's 19,766 (2.5 %) were not among the app's. The evaluation decoded sixteen speakers'
+  streams at a time, from several recordings together; the app decodes one recording's speakers
+  together, and the GPU's arithmetic (in bfloat16) differs with what is decoded together. Given
+  the evaluation's own input cut down to one recording, the same code wrote the app's segments
+  exactly (EN2002a and ES2004a: none differed, by that run's own comparison; its segments were
+  not kept), so nothing else in the app's input differs.
+- Per meeting the word error differs by at most 0.13 points, either way; counting a word given
+  to the wrong speaker as an error too, by at most 0.30 (ES2004a: 28.58 % against 28.88 %) and
+  elsewhere by at most 0.09.
+- Time: 309 s for each hour of audio over the 22 recordings (12.6 hours), all of it counted but
+  the decoding of the recording's file (the engine was given the samples the evaluation decoded;
+  a job decodes the stored file first, a few seconds): for a meeting of 40 minutes, about three
+  and a half minutes. The models' own work took 178 s of each hour (SE-DiCoW 143 s, Cohere
+  Transcribe 24 s, the diarizer 11 s); starting each part's process and loading its model for
+  each recording 56 s (about 32 s a recording); speech detection, on the CPU, 55 s; the aligner
+  and the lines 20 s. Above, SE-DiCoW and the diarizer took 95 s of each hour together, decoding
+  sixteen speakers' streams at a time; the app decodes one recording's four or five at a time.
+  One held-out meeting's SE-DiCoW decode (TS3003d) took 269 s where TS3003c's, of nearly the
+  same length, took 70 s; run again by itself, it wrote the same segments in 87 s. Counted with
+  that run, the figure is 295 s an hour. The machine is shared, and what else ran on it at the
+  time was not recorded.
+- GPU memory: at most 11.3 GB, in the aligner (the desktop's process, in batches of up to 24
+  chunks of 30 s, as for Qwen3-ASR); SE-DiCoW at most 6.6 GB, Cohere Transcribe 6.8 GB, the
+  diarizer 3.4 GB on the longest meeting (49.5 minutes), growing with length (about 4 GB for an
+  hour). The parts never run at the same time, so the engine asks for a GPU with 12 GB free.
+- Through the app itself (its job queue, library and web API in one process, as the tests run
+  it, with stand-ins for the summary model, live text and who-is-who's models), on the first
+  four minutes of IS1009a imported through the phone API: the hybrid's job wrote 33 lines in
+  four voices and kept the diarizer's 82 turns and the 9 stretches where people talk at once
+  beside them; on the next four minutes, imported as another recording, a stand-in model's
+  transcript was given its voices by the job that then runs the hybrid's diarizer alone (17 s,
+  where the whole hybrid took 64 s), which kept 102 turns in four voices and 19 such stretches.
+- Again through the app, on the same two stretches, with the fixes to a review of the engine
+  (wave 6) and the server set to wait for room on its GPUs: each of the four models looked for
+  room on the GPU before it was loaded (the diarizer for 1.7 GB, by the recording's length;
+  SE-DiCoW and Cohere Transcribe for 7.5 GB; the aligner for 12 GB), and the job for the turns
+  alone looked for the diarizer's 1.7 GB, not 12 GB. With nvidia-smi's readings made to show
+  20 GB less free than there was for 20 s from SE-DiCoW's first look, SE-DiCoW waited 23 s, the
+  job saying "Waiting for room on a GPU: 3.2 of the 7.5 GB it needs are free", and then went
+  on. The transcript, the turns and stretches kept beside it, and those of the turns alone were
+  the same as in the run before, line for line and turn for turn. This run is an agent's alone,
+  checked by no other.
+
+**Marks.** Agent-run, 13 December 2026. People's reference. Agent-checked: each part's output
+compared with the evaluation's, file by file; the scorer and its copy give the evaluation's own
+figures again from its kept hypotheses; the decode of one recording's speakers by themselves
+repeated from the evaluation's input. And by a second session (talkover-check, wave 6), 13
+December 2026: every figure scored again from the app's and E1's hypotheses, with MeetEval
+directly and with a copy of the harness's scorer; each part's files compared again with the
+evaluation's; the times and the GPU memory re-derived from the runs' logs and records. All held.
+Not person-checked. The scripts and every run's output are kept outside this repository.
 
 ### One speaker, on the desktop
 
@@ -366,6 +456,240 @@ above, the same diarizer with Pandemonium gave a speaker-attributed word error o
 person-checked. The error was computed by the agent's own code, checked on made-up cases only,
 and not by a standard scorer; three meetings are thin evidence; the scripts are not in the
 repository.
+
+## Talking at once
+
+**Question.** Where somebody starts to speak while somebody else is in the middle of speaking
+(the desktop's [Talking at once](../desktop/README.md#talking-at-once)): from one distant
+microphone, a diarizer's turns and a transcript's words, how many of those places can be found,
+how well what came of them (who stopped) is told, how well each person's counts come out, and
+how far "louder than their usual level" can be told from one microphone.
+
+**The definition** (`desktop/audiocool_desktop/talkover.py`). A voice's speech is its turns,
+pauses of up to 1 s closed. A place is where voice B starts while voice A is speaking, A having
+started at least 300 ms before and going on at least 200 ms after B's start, unless every word B
+says from there until B next pauses for more than 1 s is on a list of backchannels (31 words
+such as "yeah", "mm-hmm", "right" and "okay", many of them spellings of one sound, with
+hesitations such as "um" and "uh", and five pairs such as "all right") or B has no words there.
+Where several are speaking, A is the one who started first. What came of it: "took" where A
+stopped within 2 s and B went on at least 1 s after; "tried" where B stopped within 2 s and A
+went on at least 1 s after; "both" otherwise. B's level while both spoke is the sound's power
+less A's power over up to 3 s just before (A alone), against B's usual level when alone (the
+median of B's alone stretches of 300 ms or more, the background taken off); "louder" is 6 dB or
+more above it. No level is given for an overlap of under 300 ms, where A wasn't heard alone for
+at least 200 ms in the 3 s before, or where the sound didn't rise by 0.5 dB when B came in.
+
+**What it rests on.** Conversation analysis tells overlaps that are no bid for the floor
+(continuers such as "mm hm", terminal overlap at a sentence's last syllable or so, choral
+laughter) from those that start in the middle of somebody's turn (Schegloff 2000, Language in
+Society 29(1):1-63, which also finds most overlaps resolved within about three syllables, and a
+speaker who got louder dropping back once it is; the kinds of onset are Jefferson's, 1986, read
+here only as later papers describe them). What makes an incoming competitive is raised pitch and
+loudness together (French and Local 1983, J. Pragmatics 7(1):17-38, as Truong 2013 reports it),
+and people labelling AMI's overlaps as competitive or not agree only at an alpha of 0.30 (Truong
+2013, Interspeech); hence counts and the words, and no verdict. Two people starting within about
+300 ms of each other started together (Yang and Heeman 2007, NAACL), and 200 ms is about the
+fastest anybody reacts in speech (Heldner and Edlund 2010, J. Phonetics 38(4):555-568). The
+outcomes follow Gravano and Hirschberg's simple interruptions and butting-in (2012, Interspeech).
+No source gives a threshold in dB for "louder". A study that measures loudness in AMI's overlaps
+normalises it by each speaker's own level (Truong 2013: each speaker's intensity, with its other
+acoustic features, as z-scores over that speaker's speech; Kurtić, Brown and Wells 2010,
+Interspeech, likewise normalise speech rate and pauses by the speaker's talk out of overlap),
+which is what B against B's usual level does here.
+
+**Data.** AMI: the same four development and twelve test meetings as [Meetings, on the
+desktop](#meetings-on-the-desktop) (ES2004, IS1009, TS3003 and EN2002: the "a" meetings for
+choosing, b to d for the figures), by the distant microphone (`Array1-01`); each person's headset
+for the level only (63 files: `Headset-0` to `-3`, but for EN2002c, whose three people are on
+channels 1 to 3, `Headset-1` to `-3`; its `Headset-0` is silent); the manual annotations 1.6.2,
+words with their times and speakers and, for the ES, IS and TS meetings (EN2002 has none), the
+dialogue acts, whose `bck` marks a backchannel. ICSI: the 12 validation and 12 test meetings of
+MRDA's split as kept by [MRDA-Corpus](https://github.com/NathanDuran/MRDA-Corpus) (Shriberg et
+al. 2004's sets, with the two meetings they left out added, one to each), the words with their
+times and speakers and MRDA's labels: `%-` an act cut off, `%--` abandoned, `fg` a floor
+grabber, `b` a backchannel. ICSI's channels, its distant microphones among them, are in a
+compressed format the desktop's environment doesn't decode (only a mix of the headsets is
+offered as WAV), so ICSI was used without audio and without a model.
+
+**Method.**
+
+- *The reference*: `talkover.find`, with the app's rules and word list, on AMI's manual words,
+  each word a turn of its speaker's, with the distant microphone's level.
+- *The systems*: `talkover.find` on Nemotron 3 Diarization's segments as the turns (from the
+  run in [Meetings, on the desktop](#meetings-on-the-desktop)), with the words of (a) the first
+  row there, SE-DiCoW where the diarizer hears two people at once and Cohere Transcribe 2.0
+  elsewhere, each word with the diarizer's speaker; (b) Cohere Transcribe 2.0 alone, one stream
+  of words given to the diarizer's voices as the app gives a model's words to voices
+  (`turns.by_voice`). The diarizer's voices are mapped to AMI's speakers one to one by the most
+  speech in common. These are the outputs of the benchmark's runs, not of the app's jobs; the
+  app's own way of reading a recording's turns and words (`talkover.inputs`, given (a) in the
+  shape the `hybrid` engine gives a transcript: one voice's words to a line, the diarizer's
+  voices numbered as its lines) finds the same places in them, all 1,822 of the sixteen
+  meetings. Of those, the page counts and marks the 1,819 at which both people have words in
+  the transcript within about 3 s of the start (`talkover.marks`); the figures here are of all
+  the places found. (c) The `hybrid` engine's own jobs on the same recordings: each recording
+  imported as the desktop imports a file, its job's result kept as the job keeps it, the places
+  found as the server finds them between jobs (`App.see_to_talkover`) and counted as the page
+  counts them.
+- *Matching*: a system place is a reference place where B's starts are within 500 ms of each
+  other and B and A are the same people, one to one, nearest first ("whoever the people": the
+  starts alone).
+- *Per person*: for each person in each meeting, how often they started over somebody, were
+  started over, and "took"; the reference's counts against the system's, Pearson's r over all
+  47 people of the twelve meetings, and within meetings (each meeting's mean taken off).
+- *The word list* against AMI's `bck` acts: every stretch of B's that starts while somebody
+  else's speech is going on, whether or not it is a place, is AMI's backchannel where every word
+  of it is in a `bck` act (the nine test meetings that have acts).
+- *Level*: the same measure on B's own headset (B's power while both spoke less what of A the
+  headset heard just before, against B's usual level on that headset) is the truth for the
+  figure and for "louder", at the places with a figure from both; for a system, at the places
+  found in both, against the reference place's headset figure.
+- *ICSI*: the reference definition on ICSI's word times, set against MRDA's labels: for each
+  outcome, how often A's act (that of A's word going on at B's start) is marked cut off; and of
+  the acts marked cut off in which somebody else's speech starts between 300 ms after the act's
+  first word and its end, how many are found as a place, with the last of those people as B and
+  the act's speaker as A, within 500 ms of that start, and how many as "took". The word list
+  against `b`. A word that ICSI's alignment gave no time of its own is left out unless it lies in
+  a group of words that share one span (a word with only a start, words with none, a word with
+  only an end), and a word with only a start whose group never closes is given no length: given
+  its neighbours' times, such a word would span the whole gap to the next aligned word.
+- *Choosing on development meetings only.* The pause closed in a voice's speech, on AMI's four
+  development meetings: with the other rules as chosen, 300 ms found far fewer places than the
+  reference (282 against 436, F 36 %); 1 s, F 60 %; 2 s scored a little higher, 65 %, but makes
+  "while A was speaking" "while A was holding forth". How far A must go on past B's start, on
+  ICSI's development meetings: A's act is marked cut off at 18 to 23 % of the places where A went
+  on 200 ms to 1 s past B's start, against 9.5 % under 200 ms and 8.7 % at 2 s or more; 200 ms
+  gave F 27 % against MRDA's cut-offs (the harmonic mean of the share of "took" places whose A's
+  act is marked cut off and the share of cut-off acts found as "took"), 500 ms 19 %. The 6 dB,
+  from AMI's development headsets: a person's level over the first 300 ms of a stretch they start
+  with nobody else speaking is no more than 3 dB above their usual level three times in four
+  (74 %), and no more than 6.5 dB above it nearly nine times in ten (88 %; 283 such starts). The
+  word list from the words of the development meetings' `bck` acts, with the spellings speech
+  models write. The figures in this item are the check's (see Marks), with the rules as frozen
+  and the ICSI error below fixed; the first figures were taken with earlier rules, or with that
+  error, or weren't kept with their scripts, and led to the same choices.
+- *Frozen first.* The rules, the word list and the module's SHA-256 were written down at 03:24
+  UTC on 13 December 2026, before any test meeting was scored, and the test meetings were scored
+  once. The module grew afterwards by what the desktop needs around `find` (reading a session,
+  keeping what was found, the transcript's marks); the test meetings scored again with the
+  finished module gave the same output, line for line, for AMI and for ICSI. The test meetings'
+  level and ICSI figures were scored again after the check found two errors in the scoring
+  (EN2002c's headsets taken in the speakers' order; ICSI words with no time of their own given
+  the gap to the next word), with the rules unchanged and the module as committed.
+
+**Results**, AMI's twelve test meetings: 1,695 places in the reference.
+
+| Words, with Nemotron 3 Diarization's turns | Precision | Recall |
+|---|---|---|
+| SE-DiCoW where two speak at once, Cohere Transcribe 2.0 elsewhere | 68.6 % | 59.4 % |
+| the same, whoever the people | 76.4 % | 66.1 % |
+| Cohere Transcribe 2.0 alone, one stream given to the voices | 66.5 % | 43.4 % |
+| the same, whoever the people | 74.7 % | 48.7 % |
+
+- *What came of it*, at the places found in both: the same at 83.6 % (842 of 1,007; Cohere
+  alone 83.9 %). "Took" and "tried" were almost never swapped (3 and 5 places); most
+  disagreements were "both" against one of the others.
+- *Per person and meeting* (47 people), the combination: started over somebody r 0.97 (0.90
+  within meetings), the counts 6.0 apart on average on a mean of 36.1 (the system's mean 30.9);
+  started over r 0.96 (0.91); "took" r 0.95 (0.91), 2.5 apart on a mean of 12.2.
+- *The word list* against `bck`: precision 72.5 %, recall 93.7 % (over the places' own
+  stretches alone, 75.1 % and 93.8 %). Of what it calls a backchannel and AMI doesn't, 189 of
+  296 stretches are AMI's assessments (`ass`: "yeah, right").
+- *Level*: a figure at 64 % of the reference's places and 60 % of the combination's. Against
+  B's headset, with the reference's turns: r 0.70, "louder" right at 62 % of the places it was
+  said and said at 78 % of the places the headset had louder (1,082 places with a figure from
+  both; the headset had 24 % louder). With the combination's: r 0.69, 58 % and 68 % (627
+  places). On A's own headset, A's level while both spoke, the background taken off, was at the
+  median 0.6 dB below what it was just before, but 3 dB or more above it at 26 % of the 1,435
+  places where it could be measured: one microphone gives that to B.
+- *The reference's own times*: AMI's word times have 377 words of over 2 s in the test meetings
+  (the longest 13.2 s). With those left out, the reference has 1,631 places, and the
+  combination's precision and recall are 69.1 % and 62.2 % (the check's figures).
+- *The `hybrid` engine's own jobs*, its transcripts of these meetings in [The hybrid, as the app
+  runs it](#the-hybrid-as-the-app-runs-it), each kept as the desktop's transcription job keeps
+  it and read through `talkover.inputs`: their turns are the combination's, all 14,469, and 99.9
+  % of their words, by text and voice, so their places are too. Of the 1,468 found, 1,467 are
+  the combination's with the same figures, level and all, and the other is one at which the
+  combination's words for B were all on the list. The page counts and marks 1,465 of them (at
+  the other three, A has no words within about 3 s of B's start), and on those: precision 68.7
+  %, recall 59.4 % (whoever the people, 76.5 % and 66.1 %); what came of it the same at 83.6 %
+  (841 of 1,006); per person and meeting as for the combination, but for "took" within meetings,
+  r 0.92; "louder" 58 % and 68 % (627 places). With the level of the AAC the desktop stores the
+  recording as, instead of the WAV's, B's figures move by 0.3 dB at most and "louder" changes at
+  one place.
+
+The four development meetings (434 places): precision 67.0 %, recall 54.8 %; what came of it the
+same at 79.0 %; per person r 0.98; "louder" 64 % and 81 % (the combination's; with the
+reference's turns, 59 % and 81 %); the word list 66.7 % and 96.7 %. The `hybrid` engine's jobs:
+355 places, 354 of them the combination's, all counted and marked; precision 66.8 %, recall
+54.6 %, what came of it the same at 78.9 %, "louder" 64 % and 81 %.
+
+ICSI's twelve test meetings, the reference's turns, 2,174 places:
+
+| What came of it | Places | A's act marked cut off | A's act abandoned | B's act a floor grabber | B's act a backchannel |
+|---|---|---|---|---|---|
+| took (A stopped) | 885 | 17.7 % | 6.4 % | 9.5 % | 5.2 % |
+| tried (B stopped) | 707 | 9.8 % | 8.9 % | 4.8 % | 5.1 % |
+| both | 582 | 13.6 % | 6.9 % | 7.2 % | 5.7 % |
+
+Of the 256 acts marked cut off in which somebody else's speech starts between 300 ms after the
+act's first word and the act's end, 72.7 % are found as a place and 41.4 % as "took". The word
+list against `b`: precision 68.5 %, recall 97.3 %. On the development meetings, 19.7 % of the
+"took" places had A's act marked cut off, against 8.1 % ("tried") and 13.6 % ("both"), and
+68.8 % of the cut-off acts were found.
+
+**What it comes to.** Who started over whom is found well enough for counts per person to follow
+the reference's closely, though four in ten of the reference's places are missed, and the counts
+come out lower (31 a person against 36). With one stream of words given to voices, recall falls
+from 59 % to 43 %: the second voice's own words matter. "Took" goes with what MRDA's annotators
+mark as cut off more often than the other outcomes do (17.7 % of its places, against 9.8 % for
+"tried" and 13.6 % for "both"), but at most of the places called "took" A's act isn't marked cut
+off or abandoned (76 %): A stopping soon after B came in is not by itself A being cut off, which
+is why the page gives the words. "Louder" from one microphone is weak, right about six times in
+ten, and the page says so.
+
+**Not measured.** The app's other speaker-by-speaker engines on this: Pandemonium's transcripts,
+Qwen3-ASR with the speaker engine's turns and the phone's turns were not run, and no meeting
+whose voices somebody had named or whose lines they had corrected. ICSI with any model (its
+audio was not decoded). Level figures for a meeting recorded in a browser, which the desktop
+doesn't give. Whether readers agree with what the marks show is not a question this measures:
+the page leaves the judging to them.
+
+**Cost.** On EN2002a's distant microphone (35.7 minutes), encoded as the phone records (AAC,
+44.1 kHz, 96 kb/s, 26 MB): measuring its level, the one decode, took 2.4 s, and finding the
+places 0.03 s (232 of them, from 1,588 turns and 7,301 words), on one server's CPU with other
+work running. On the file as the desktop stores an imported recording (AAC at 16 kHz, 15.7 MB),
+the whole of it as the server does it between jobs (decoding, finding, keeping) took 0.9 s. The
+desktop does it on its worker between jobs.
+
+**In the app.** `desktop/tests/test_talkover.py` (Automated) checks the definition on turns and
+words written out by hand, what the places are found in whichever way a recording's speakers
+were told apart, the counts for each person, and a meeting through the app with a stand-in
+speaker engine and generated sound: the places kept in the sidecar with their level, the Stats
+tab's figures, the transcript's marks, and the places found again when a line is given to
+somebody else or two voices are given one name; that what the Stats tab counts is what the
+transcript marks; and that a voice the diarizer heard with no line is in no place.
+`desktop/tools/talkover_check.py` goes through the Stats tab and the marks in headless Chrome
+(muted) with an invented meeting of three people and a tone for each; it passed on 13 December
+2026 (Agent-run).
+
+**Marks.** Agent-run, 13 December 2026 (the talkover agent of wave 6). People's reference: AMI's
+words and dialogue acts, MRDA's labels; the headsets are a measurement, not people's work.
+Agent-checked, 13 December 2026 (a second agent, talkover-check: every figure re-derived with
+its own scorer from this Method, then with the talkover agent's scripts; the
+level-against-headset and ICSI figures corrected as above, the others held; the choosing figures
+and the reference's own times are its own measures). Not person-checked. No GPU was used here:
+the systems' outputs were those already made for [Meetings, on the
+desktop](#meetings-on-the-desktop) and [The hybrid, as the app runs
+it](#the-hybrid-as-the-app-runs-it). After a review of the module by another agent
+(review-talkover) found the app reading the turns otherwise than the benchmark did where a voice
+is heard with no line, a person's two voices are given one name or a line is given to somebody
+else, and counting places it couldn't mark, the sixteen meetings were scored again through
+`talkover.inputs` with the module as fixed (Agent-run, 13 December 2026): the same places,
+figures and all. The `hybrid` engine's jobs were scored by talkover-check with its own scorer
+and the module as fixed (Agent-run, 13 December 2026); in the same run its places were set one
+by one against the combination's (1,467 of the 1,468 the same), and the reference's and the
+combination's places came out as before. The scripts are not in the repository.
 
 ## Known voices
 
@@ -1576,6 +1900,42 @@ The recaps waited for the other jobs and then ran one after another. No job had 
 **Marks.** Agent-run, 12 December 2026. People's reference: the number of speakers, from AMI's
 annotation. Not agent-checked, not person-checked.
 
+**The hybrid engine, in a cluster.** The same kind of cluster with one RTX A5000, the cuda image
+built from the branch that puts the hybrid engine in the chart (`up.sh --gpu --hybrid`), Qwen3-ASR
+1.7B and its aligner as the speech models, the wait for room on, no Pandemonium and no Parakeet.
+Data: the excerpt above, and AMI's longest meeting, EN2002c (its first distant microphone,
+Array1-01, 49.5 minutes, 16 kHz; CC BY 4.0, not in this repository).
+- The models Job filled the volume with the hybrid's part in 12 minutes: its 10.8 GB of models,
+  then about three minutes for each of its three environments, 30.5 GB in all. The Job of an
+  image built again under the same tag, which `up.sh` now runs again, found it all as pinned in
+  2 minutes.
+- `check.sh` passed, and `check-gpu.sh` with the excerpt its 7 checks, twice (two images): the
+  three environments see the GPU in the pod and import what their parts need; the hybrid told
+  four voices apart, as many as the annotation has, and the transcript's lines went to all four;
+  its own transcript had 41 lines, each one voice's, with 39 pairs of lines of two voices going
+  on at once. The GPU was at most 8.4 GB in use (8,634 MiB by nvidia-smi, other programs' 1.1 GB
+  included).
+- The server's container, its memory read from its cgroup (`memory.current` and `memory.stat`
+  every half second, `memory.peak` after), with a limit of 48 GiB: at most 19.1 GiB as the cgroup
+  counts it (`memory.peak`). At the highest sample (19.1 GiB, as the hybrid finished its
+  transcript), 16.6 GiB of it was the page cache of the model files and the environments'
+  libraries the container had read, and 2.5 GiB its processes' own (anonymous) memory. The
+  anonymous memory was at its highest, 3.1 GiB, while the hybrid's diarizer told the voices apart
+  (the page cache then 15.9 GiB), at most 3.0 GiB while the hybrid transcribed the excerpt, and
+  1.4 GiB in Qwen3-ASR's job. The limit was never reached (`memory.events`: max 0).
+- With the chart's default limit, 8 GiB, EN2002c was imported, transcribed by Qwen3-ASR (94 s)
+  and its voices told apart (30 s, four voices), and the hybrid began its own transcript. Less
+  than two minutes into that, 4.4 minutes after the import began, the machine's systemd-oomd
+  killed the account's docker service, every kind node with it, for memory pressure in the
+  account's services; the machine, shared, was short of memory at the time. Until then the
+  container was at most 4.2 GiB, well under its limit: its processes' own memory at most 4.0 GiB,
+  the page cache at most 0.4 GiB (the files were in the cache already, from the run before, and
+  counted elsewhere). The rest of that transcript was not measured.
+- Only the number of voices was compared with the annotation, for the excerpt.
+
+**Marks.** Agent-run, 13 December 2026. People's reference: the number of speakers, from AMI's
+annotation. Not agent-checked, not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -1585,9 +1945,9 @@ nothing about how accurate a model is.
 |---|---|---|
 | Phone: `./gradlew testDebugUnitTest` | 186 tests on the JVM under Robolectric, the screens included | made by the tests |
 | Phone, when given the engines and files (see [DEVELOPMENT.md](DEVELOPMENT.md#tests)) | five more classes that run the real recognizer and speaker models, the model comparisons above among them | AMI, a TED talk |
-| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,130 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models | made by the tests |
+| Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,230 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models and for the hybrid engine's parts | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
-| Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome | drawn meetings, made by the tools |
+| Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
 | The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check` | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
@@ -1606,19 +1966,34 @@ Stated plainly, so that nothing above is taken for more than it is.
   the three ways of telling voices apart, and known voices. Their scripts are kept outside it.
 - **Runs were made once.** There are no repeats. Intervals were computed for the change to
   speech detection and for the newer systems of December 2026 only.
-- **The newer recognizers in the app.** Cohere Transcribe 2.0, SE-DiCoW, DiCoW v3.3 and their
-  combination were run through the benchmark's own scripts, not as the app's jobs, and no model
-  that would restore case and punctuation to the DiCoW models' text was tried.
+- **The newer recognizers in the app.** Of Cohere Transcribe 2.0, SE-DiCoW, DiCoW v3.3 and their
+  combination, only the combination is in the app (the hybrid engine) and was run as its jobs run
+  ([The hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it)); the others were run through
+  the benchmark's own scripts only. No model that would restore case and punctuation to the DiCoW
+  models' text was tried.
+- **The hybrid on meetings other than AMI's**, whose other meetings two of its three models were
+  trained on, and on a meeting of more than five people: SE-DiCoW decodes every speaker of a
+  recording together, so its memory grows with their number.
 - **Separating voices that speak at once.** No model that splits a recording into one voice
   each, or picks one known voice out of it, was run; only recognizers that write each speaker
   from a diarization ([Meetings, on the desktop](#meetings-on-the-desktop)).
+- **Talking at once with the app's other engines.** The places were measured on the `hybrid`
+  engine's jobs and on the benchmark's outputs it is built from, not on Pandemonium's,
+  Qwen3-ASR's with the speaker engine's turns, or the phone's ([Talking at
+  once](#talking-at-once)).
+- **"Louder" in a meeting recorded in a browser**: not given, so not measured.
 - **The TED-LIUM figures are older than the current speech detector.**
 - **The summaries' accuracy**, on the phone and on the desktop.
 - **The rule by which the desktop names a known voice** as it stands today.
-- **Speed and memory of the speaker-by-speaker engine and of the summary model**, on open data,
+- **Speed and memory of the Pandemonium engine and of the summary model**, on open data,
   but for one two-minute excerpt in a cluster
   ([Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)):
   a whole meeting's time and memory are not measured.
+- **The server's memory with the hybrid engine over a whole long meeting** (its GPU's is
+  measured: [The hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it)): in a cluster,
+  only the excerpt's and the first minutes of one 49.5-minute meeting
+  ([Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)).
+  Nor the hybrid with its container held at its memory limit, the kernel taking page cache back.
 - **Rooms**: several people at one tile of a recorded meeting, told apart by voice.
 - **Words by one model and voices by another**: how long the two jobs take, and how much of a
   transcript is left without a voice.

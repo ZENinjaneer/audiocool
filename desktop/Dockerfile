@@ -12,15 +12,17 @@
 #   /settings  config.json, jobs.db, people.json ($AUDIOCOOL_HOME)
 #   /models    the models, filled once by python -m audiocool_desktop.model_volume ($HF_HOME is
 #              /models/huggingface); read-only is enough, and the server doesn't download
-#   /tmp       uploads being imported, audio being worked on, numba's cache, and what
-#              Pandemonium's Triton and PyTorch compile (~/.triton, /tmp/torchinductor_*)
+#   /tmp       uploads being imported, audio being worked on, numba's cache, and what the
+#              optional engines' Triton and PyTorch compile (~/.triton, /tmp/torchinductor_*)
 # so it can run with a read-only root file system. No model is in the image.
 #
 # Left out, and carried by the models volume instead: llama.cpp, with the summary model
-# (summaries.py), and the optional Pandemonium engine's environment (6.9 GB, with PyTorch 2.14 and
-# NeMo: README.md, "Speaker by speaker"), which the volume's "pandemonium" part makes with this
-# image's Python from docker/requirements-pandemonium.lock, the one file of it in the image. Both
-# need the cuda flavour and a GPU. For Pandemonium the cuda flavour has a C compiler too (below).
+# (summaries.py), and the environments of the optional engines that run in environments of their
+# own (README.md, "Speaker by speaker"): Pandemonium's (6.9 GB, with PyTorch 2.14 and NeMo), and
+# the hybrid engine's three (NeMo's, SE-DiCoW's and Cohere Transcribe 2.0's, about 20 GB). The
+# volume's "pandemonium" and "hybrid" parts make them with this image's Python from their locks,
+# docker/requirements-{pandemonium,sedicow,cohere}.lock, the only files of them in the image. All
+# of it needs the cuda flavour and a GPU, and the cuda flavour has C and C++ compilers too (below).
 
 ARG PYTHON_IMAGE=python:3.12.14-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 
@@ -54,15 +56,18 @@ COPY --from=packages /opt/venv /opt/venv
 # gcc and the C library's headers, in the cuda flavour only (217 MB): the Pandemonium engine's
 # Triton builds its CUDA driver module, and NeMo's own Triton kernels, with a C compiler the first
 # time they are used (into /tmp). Without one, Pandemonium can't run on a GPU. libc6-dev brings
-# the C library up to its own version (from the base image's 2.41-12+deb13u4). After the
-# packages, so that their layer stays the one built before.
+# the C library up to its own version (from the base image's 2.41-12+deb13u4). g++ for the models
+# Job: one of the packages of the hybrid engine's SE-DiCoW (meeteval, a C++ extension) comes as
+# source only, and is built where its environment is made. After the packages, so that their
+# layer stays the one built before.
 RUN if [ "$FLAVOUR" = cuda ]; then \
       apt-get update \
-      && apt-get install --yes --no-install-recommends gcc=4:14.2.0-1 libc6-dev=2.41-12+deb13u6 \
+      && apt-get install --yes --no-install-recommends gcc=4:14.2.0-1 g++=4:14.2.0-1 libc6-dev=2.41-12+deb13u6 \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 COPY audiocool_desktop /opt/audiocool/desktop/audiocool_desktop
-COPY docker/requirements-pandemonium.lock /opt/audiocool/desktop/docker/requirements-pandemonium.lock
+COPY docker/requirements-pandemonium.lock docker/requirements-sedicow.lock docker/requirements-cohere.lock \
+     /opt/audiocool/desktop/docker/
 RUN /opt/venv/bin/python -m compileall -q /opt/audiocool/desktop/audiocool_desktop
 
 ENV PATH=/opt/venv/bin:$PATH \

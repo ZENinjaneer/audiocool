@@ -12,6 +12,9 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
+  # Its pod waits for the models Job (models.waitSeconds), which may take longer than the ten
+  # minutes Kubernetes gives a Deployment to make progress; then ten minutes to start.
+  progressDeadlineSeconds: {{ add $v.models.waitSeconds 600 }}
   selector:
     matchLabels:
       {{- include "audiocool.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
@@ -46,7 +49,7 @@ spec:
         - name: wait-for-models
           image: {{ include "audiocool.image" . }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
-          command: ["python", "-m", "audiocool_desktop.model_volume", "wait", "--into", "/models", "--timeout", "600"]
+          command: ["python", "-m", "audiocool_desktop.model_volume", "wait", "--into", "/models", "--timeout", {{ $v.models.waitSeconds | quote }}]
           args:
             {{- include "audiocool.modelArgs" . | nindent 12 }}
           securityContext:
@@ -128,6 +131,13 @@ spec:
             # The Pandemonium engine runs in its own environment, which the models Job made on the
             # volume; the server offers it once this Python is there.
             - {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
+            {{- end }}
+            {{- if has "hybrid" $v.models.parts }}
+            # The hybrid engine runs its three models in three environments of their own, which the
+            # models Job made on the volume; the server offers it once all three Pythons are there.
+            - {name: AUDIOCOOL_NEMOTRON_PYTHON, value: /models/nemo/venv/bin/python}
+            - {name: AUDIOCOOL_SE_DICOW_PYTHON, value: /models/sedicow/venv/bin/python}
+            - {name: AUDIOCOOL_COHERE_PYTHON, value: /models/cohere/venv/bin/python}
             {{- end }}
             {{- if $v.app.threads }}
             - {name: OMP_NUM_THREADS, value: {{ $v.app.threads | quote }}}

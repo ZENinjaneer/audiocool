@@ -236,11 +236,12 @@ wait_entrance() {
 }
 
 # The models volume's parts for up.sh: the chart's two small ones, then the summary model's
-# (--summaries) and Pandemonium's (--pandemonium) when asked for.
-model_parts() {  # summaries pandemonium (each 0 or 1)
+# (--summaries), Pandemonium's (--pandemonium) and the hybrid engine's (--hybrid) when asked for.
+model_parts() {  # summaries pandemonium hybrid (each 0 or 1; hybrid 0 if not given)
   local parts=text-reader,voiceprint
   [ "$1" = 0 ] || parts+=,summaries
   [ "$2" = 0 ] || parts+=,pandemonium
+  [ "${3:-0}" = 0 ] || parts+=,hybrid
   printf '%s\n' "$parts"
 }
 

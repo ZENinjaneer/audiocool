@@ -24,6 +24,26 @@ The same script fetches the code that runs them: Pandemonium's inference code
 (Apache-2.0, https://github.com/BUTSpeechFIT/Pandemonium) and NVIDIA NeMo
 (Apache-2.0, https://github.com/NVIDIA/NeMo).
 
+AudioCool Desktop's optional hybrid engine (desktop/README.md, "Speaker by speaker") uses four
+models, which desktop/tools/setup_hybrid.sh downloads when you set the engine up. They are not
+part of this repository, and using them means taking on their licences:
+
+- Cohere Transcribe 2.0, by Cohere Labs (https://huggingface.co/CohereLabs/cohere-transcribe-2.0).
+  Its model card states the licence as Apache-2.0.
+- SE-DiCoW, by BUT Speech@FIT, Brno University of Technology (https://huggingface.co/BUT-FIT/SE-DiCoW).
+  Its model card states the licence as Apache-2.0, and asks those who use the model to cite its
+  papers, "SE-DiCoW: Self-Enrolled Diarization-Conditioned Whisper" (ICASSP 2026) and "DiCoW:
+  Diarization-conditioned Whisper for target speaker automatic speech recognition" (Computer
+  Speech & Language, 2026).
+- Nemotron 3 Diarization, by NVIDIA Corporation, under the OpenMDW License Agreement, version 1.1,
+  as above.
+- Qwen3-ForcedAligner 0.6B, by the Qwen team, Alibaba (https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf),
+  Apache-2.0: the aligner of the desktop's default engine, at a fixed revision.
+
+The same script fetches the code that runs SE-DiCoW: TS-ASR-Whisper (Apache-2.0,
+https://github.com/BUTSpeechFIT/TS-ASR-Whisper), with a patch to it and decoding settings from
+Pandemonium's repository (Apache-2.0); the diarizer runs with NVIDIA NeMo, as above.
+
 AudioCool Desktop's "Who is who" (desktop/README.md) downloads three models on first use, none
 of them part of this repository:
 

@@ -454,13 +454,15 @@ class SharedLive(RerunLive):
 
     def choice(self) -> str:
         """The model live text uses now: the one asked for, else the default one, if it can do
-        live text; and without a GPU, the model that runs on the CPU."""
+        live text; and without a GPU, the model that runs on the CPU. Of the models on offer
+        (Registry.offered): one that isn't there to run is never loaded for it."""
         registry = self.registry
+        offered = registry.offered
         if not registry.cuda_available:
-            for model_id in registry.order:
+            for model_id in offered:
                 if registry.specs[model_id].device == "cpu" and self._can(model_id):
                     return model_id
-        return next((m for m in (self._wanted(), registry.default_id, *registry.order) if self._can(m)), registry.default_id)
+        return next((m for m in (self._wanted(), registry.default_id, *offered) if m in offered and self._can(m)), registry.default_id)
 
     @property
     def model_id(self) -> str:

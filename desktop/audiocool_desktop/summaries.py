@@ -477,23 +477,24 @@ class Summaries:
                 time.sleep(0.1)
         self._pid_file.unlink(missing_ok=True)
 
-    def _away_from(self, beside: tuple[str, int | None]) -> gpus.Gpu | None:
+    def _away_from(self, beside: tuple[str, int | None] | list[tuple[str, int | None]]) -> gpus.Gpu | None:
         """The GPU to start on that isn't the one an engine in use is on (``beside``: its device
-        and GPU), with room for the model; None to start as usual (that engine is on the CPU).
-        Raises NoRoom where there is none, or the GPUs can't be told apart, or the model is
-        running already on that GPU (or on one that can't be told from it)."""
-        device, gpu = beside
-        if device != "cuda":
+        and GPU, or a list of those of several), with room for the model; None to start as usual
+        (none of them is on a GPU). Raises NoRoom where there is none, or the GPUs can't be told
+        apart, or the model is running already on such a GPU (or on one that can't be told from
+        it)."""
+        away = [gpu for device, gpu in ([beside] if isinstance(beside, tuple) else beside) if device == "cuda"]
+        if not away:
             return None
         running = self._proc is not None and self._proc.poll() is None
         if running:
-            if gpu is None or self.gpu is None or self.gpu.cuda == gpu:
+            if None in away or self.gpu is None or self.gpu.cuda in away:
                 raise NoRoom(f"{MODEL_NAME} is running on the GPU it is to keep off")
             return self.gpu
         found = self._nvidia_smi()
-        if gpu is None or not found:
+        if None in away or not found:
             raise NoRoom(f"{MODEL_NAME} can't be kept off the GPU in use: which GPU is which can't be told")
-        chosen = gpus.best([g for g in found if g.cuda != gpu], NEEDS_MIB)
+        chosen = gpus.best([g for g in found if g.cuda not in away], NEEDS_MIB)
         if chosen is None:
             raise NoRoom(f"No other GPU has the {NEEDS_MIB / 1024:.1f} GB {MODEL_NAME} needs just now")
         return chosen
@@ -626,17 +627,18 @@ class Summaries:
                 if free is not None and free < NEEDS_MIB else " It doesn't seem to be running on the GPU.")
         raise TooSlow(f"{MODEL_NAME} is writing {speed:.1f} tokens a second, far too slow to be of use: with all of it on the GPU it writes about a hundred.{room}")
 
-    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None,
-              room: gpus.RoomWait | None = None) -> None:
+    def start(self, fast: bool = False, cancelled: Callable[[], bool] = _never,
+              beside: tuple[str, int | None] | list[tuple[str, int | None]] | None = None, room: gpus.RoomWait | None = None) -> None:
         """Starts the model's server if it isn't running, which takes a while. With [fast], a
         model that then writes too slowly to be of use (it isn't all on the GPU) is stopped
         again, and TooSlow says so. Once [cancelled] says so the server is stopped and
         Cancelled raised, without waiting for it to be up. [beside] is an engine in use that
-        the model is to keep off, as (device, GPU): a recording's live text, on a server people
-        sign in to. It then starts on another GPU with room, or NoRoom says it can't now. Where
-        the server waits for room, with [room] (gpus.RoomWait) this looks once for a GPU with room
-        for it, and gpus.NoRoomYet says when to look again (a recap is put off meanwhile, App);
-        without, it looks again for WAIT_S, and NoRoom then."""
+        the model is to keep off, as (device, GPU), or a list of those: a recording's live text,
+        on a server people sign in to; a recording the hybrid engine is transcribing
+        (gpus.holding). It then starts on another GPU with room, or NoRoom says it can't now.
+        Where the server waits for room, with [room] (gpus.RoomWait) this looks once for a GPU
+        with room for it, and gpus.NoRoomYet says when to look again (a recap is put off
+        meanwhile, App); without, it looks again for WAIT_S, and NoRoom then."""
         if not self.ready:
             raise RuntimeError(f"{MODEL_NAME} isn't downloaded")
         if self.wait_for_room and room is None:
@@ -674,7 +676,7 @@ class Summaries:
 
     # ---- Replies ----
 
-    def reply(self, prompt: str, max_tokens: int, beside: tuple[str, int | None] | None = None) -> str:
+    def reply(self, prompt: str, max_tokens: int, beside: tuple[str, int | None] | list[tuple[str, int | None]] | None = None) -> str:
         """What the model says to [prompt] (as the phone's model would be asked it), in at most
         [max_tokens] tokens. Starts the server if it isn't running: away from [beside] where
         that is given, as ``start`` has it (NoRoom where it can't be now). Where the server
@@ -699,7 +701,7 @@ class Summaries:
             raise CutShort(f"{MODEL_NAME}'s reply wasn't the JSON asked for") from None
 
     def _complete(self, prompt: str, max_tokens: int, schema: dict | None = None, temperature: float = 0.3, fast: bool = False,
-                  cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | None = None,
+                  cancelled: Callable[[], bool] = _never, beside: tuple[str, int | None] | list[tuple[str, int | None]] | None = None,
                   room: gpus.RoomWait | None = None) -> tuple[str, str | None]:
         """The model's reply and why it ended ("stop", or "length" when it ran out of tokens)."""
         if not self.ready:

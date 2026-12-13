@@ -183,6 +183,19 @@ class Config:
         return os.path.expanduser(value.strip()) if isinstance(value, str) and value.strip() else None
 
     @property
+    def hybrid_pythons(self) -> tuple[str | None, str | None, str | None]:
+        """The Pythons of the three environments that run the optional hybrid engine: its diarizer's,
+        SE-DiCoW's and Cohere Transcribe 2.0's ("nemotronPython", "seDicowPython" and "coherePython"
+        in config.json, or ``$AUDIOCOOL_NEMOTRON_PYTHON``, ``$AUDIOCOOL_SE_DICOW_PYTHON`` and
+        ``$AUDIOCOOL_COHERE_PYTHON`` for one run). Unless all three are set, the engine isn't on offer."""
+        out = []
+        for key, variable in (("nemotronPython", "AUDIOCOOL_NEMOTRON_PYTHON"), ("seDicowPython", "AUDIOCOOL_SE_DICOW_PYTHON"),
+                              ("coherePython", "AUDIOCOOL_COHERE_PYTHON")):
+            value = os.environ.get(variable) or self._data.get(key)
+            out.append(os.path.expanduser(value.strip()) if isinstance(value, str) and value.strip() else None)
+        return out[0], out[1], out[2]
+
+    @property
     def default_model(self) -> str | None:
         value = self._data.get("defaultModel")
         return value if isinstance(value, str) and value else None
@@ -280,6 +293,10 @@ class PersonConfig(Config):
     @property
     def pandemonium_python(self) -> str | None:
         return self.system.pandemonium_python
+
+    @property
+    def hybrid_pythons(self) -> tuple[str | None, str | None, str | None]:
+        return self.system.hybrid_pythons
 
     @property
     def library_overridden(self) -> bool:

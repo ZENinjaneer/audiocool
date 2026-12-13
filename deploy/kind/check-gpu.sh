@@ -4,7 +4,11 @@
 # a GPU, and the summary model answers on the other GPU if the models volume has it
 # (up.sh --gpu --summaries). gpu/check_in_pod.py is what runs in the pod. Where the volume has
 # the Pandemonium engine (up.sh --gpu --pandemonium), its environment's PyTorch sees CUDA in the
-# pod, and, given a meeting, the engine tells its voices apart (check.py --meeting):
+# pod; where it has the hybrid engine (up.sh --gpu --hybrid), each of its three environments'
+# does, with what its model needs (NeMo; TS-ASR-Whisper and meeteval; Transformers 5.27). Given a
+# meeting, the engine the server offers for telling voices apart (the hybrid where it is there,
+# else Pandemonium) tells them apart, and the hybrid writes a transcript of its own, speaker by
+# speaker (check.py --meeting):
 #
 #   deploy/kind/check-gpu.sh [MEETING.wav [N]]
 #
@@ -51,19 +55,52 @@ out="$(k -n "$NAMESPACE" exec "$pod" -c server -- python /tmp/check_in_pod.py /t
 grep -E '^(ok|FAIL|     |\{)' <<<"$out" || true
 case "$(tail -1 <<<"$out")" in *'"failed": 0'*) ;; *) failed=1; tail -5 <<<"$out" ;; esac
 
-say "Speaker by speaker (Pandemonium)"
-python="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="AUDIOCOOL_PANDEMONIUM_PYTHON")].value}')"
-if [ -z "$python" ]; then
-  echo "skip the volume has no Pandemonium (up.sh --gpu --pandemonium)"
-else
+# An environment of an engine's own, in the pod: its PyTorch sees CUDA, and it has what its model
+# needs (the Python code given, which prints after the PyTorch line and asserts what it can't
+# print). Only a run to its end counts, with an exit status of 0: a failed import or assertion
+# ends it before its last line, where what it printed could still look right. Gives 1 only where
+# the server has no such environment.
+environment() {  # what, the env variable naming its Python, Python code
+  local python out status
+  python="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$2\")].value}")"
+  [ -n "$python" ] || return 1
   out="$(k -n "$NAMESPACE" exec "$pod" -c server -- "$python" -I -c \
-    'import torch; print("PyTorch", torch.__version__, "CUDA", torch.version.cuda, torch.cuda.is_available(), torch.cuda.device_count())' 2>&1 || true)"
-  case "$out" in *" True "[1-9]*) ok "Pandemonium's environment in the pod ($python): $out" ;; *) bad "Pandemonium's environment in the pod ($python): $out" ;; esac
+    "import torch; print('PyTorch', torch.__version__, 'CUDA', torch.version.cuda, torch.cuda.is_available(), torch.cuda.device_count(), end=' '); $3; print('environment ok')" 2>&1)" \
+    && status=0 || status=$?
+  case "$status:$out" in
+    0:*" True "[1-9]*"environment ok"*) ok "$1 in the pod ($python): ${out/$'\n'environment ok/}" ;;
+    *) bad "$1 in the pod ($python), exit status $status: $out" ;;
+  esac
+}
+
+say "Speaker by speaker (Pandemonium)"
+speaker=""
+if environment "Pandemonium's environment" AUDIOCOOL_PANDEMONIUM_PYTHON "print()"; then
+  speaker=pandemonium
+else
+  echo "skip the volume has no Pandemonium (up.sh --gpu --pandemonium)"
+fi
+
+say "Speaker by speaker, where people talk at once too (the hybrid engine)"
+if environment "NeMo's environment (Nemotron 3 Diarization)" AUDIOCOOL_NEMOTRON_PYTHON \
+     "import nemo; print('NeMo', nemo.__version__)"; then
+  environment "SE-DiCoW's environment" AUDIOCOOL_SE_DICOW_PYTHON \
+    "import sys, lhotse, meeteval, transformers; src = [p for p in sys.path if p.endswith('/src') and '/TS-ASR-Whisper-' in p]; assert src, 'TS-ASR-Whisper is not on its path'; print('Transformers', transformers.__version__, 'TS-ASR-Whisper', src[0])" \
+    || bad "the hybrid engine has no SE-DiCoW environment"
+  environment "Cohere Transcribe 2.0's environment" AUDIOCOOL_COHERE_PYTHON \
+    "import transformers; print('Transformers', transformers.__version__)" \
+    || bad "the hybrid engine has no Cohere Transcribe 2.0 environment"
+  speaker=hybrid  # the model that tells voices apart where both are there
+else
+  echo "skip the volume has no hybrid engine (up.sh --gpu --hybrid)"
+fi
+
+if [ -n "$speaker" ]; then
   if [ -z "$meeting" ]; then
-    echo "skip Pandemonium on a meeting: none given (check-gpu.sh MEETING.wav, a recording of several people that may be used)"
+    echo "skip $speaker on a meeting: none given (check-gpu.sh MEETING.wav, a recording of several people that may be used)"
   else
     python3 -I "$KIND_DIR/check.py" --state "$STATE" --app "http://$APP_HOST:$APP_PORT" --issuer "$ISSUER" \
-      --meeting "$meeting" ${people:+--speakers "$people"} || failed=1
+      --meeting "$meeting" ${people:+--speakers "$people"} --speaker-model "$speaker" || failed=1
   fi
 fi
 

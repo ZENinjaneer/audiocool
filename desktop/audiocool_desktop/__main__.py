@@ -188,7 +188,10 @@ def main(argv: list[str] | None = None) -> int:
     # Signed in, the glossary is each person's: their job gives it to the engine (App._glossary),
     # and an engine is made with none.
     registry = Registry(default_specs(glossary=(lambda: config.glossary) if verifier is None else None,
-                                      pandemonium_python=config.pandemonium_python))
+                                      pandemonium_python=config.pandemonium_python, hybrid_pythons=config.hybrid_pythons))
+    # Only the models that are there to run are offered: those on the models volume, or in this
+    # server's own cache, and the default model where the server fetches it (models_cache.Installed).
+    registry.there = models_cache.Installed()
     if registry.wait_for_room:
         logging.getLogger("audiocool_desktop.gpus").info(
             "No model is loaded on a GPU without room for it: what wants one waits for a GPU to have room (AUDIOCOOL_GPU_WAIT_FOR_ROOM)")
@@ -202,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         Spaces.of_app(app)
         app.jobs.start()
     default = registry.get(registry.default_id)
+    logging.getLogger("audiocool_desktop.engines").info("Models on offer, from %s: %s", registry.there.describe(),
+                                                        ", ".join(registry.offered) or "none")
     if not args.no_prefetch and default is not None:
         models_cache.prefetch_in_background(default.repos)
 

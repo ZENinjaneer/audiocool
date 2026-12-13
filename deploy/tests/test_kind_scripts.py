@@ -249,14 +249,17 @@ def test_check_py_wants_a_meeting_that_is_there(tmp_path):
 
 class Server:
     """The routes check.py's --meeting uses, as the server answers them: a meeting sent is
-    transcribed, and then (``automatic``) its voices are told apart by Pandemonium, three of them;
-    each look at the meeting moves its jobs on a step."""
+    transcribed, and then (``automatic``) its voices are told apart by the model that does that
+    (``speaker``: Pandemonium, or the hybrid engine), three of them; each look at the meeting
+    moves its jobs on a step. The hybrid engine transcribes it too when asked: lines of three
+    voices, two of them at the same time (``together``)."""
 
-    def __init__(self, offered: bool = True, automatic: bool = True):
+    def __init__(self, offered: bool = True, automatic: bool = True, speaker: str = "pandemonium", together: bool = True):
         import http.server
         import threading
 
         self.offered, self.automatic, self.calls, self.jobs, self.sessions = offered, automatic, [], [], set()
+        self.speaker, self.together, self.lines = speaker, together, []
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -286,15 +289,18 @@ class Server:
         self.url = f"http://127.0.0.1:{self.http.server_port}"
 
     def route(self, method: str, path: str):
-        models = [{"id": "qwen3-asr", "device": "cuda"}] + ([{"id": "pandemonium", "device": "cuda"}] if self.offered else [])
+        models = [{"id": "qwen3-asr", "device": "cuda"}] + ([{"id": self.speaker, "device": "cuda"}] if self.offered else [])
         if path == "/ui/api/info":
-            return 200, {"models": models, "speakerModel": "pandemonium" if self.offered else None}
+            return 200, {"models": models, "speakerModel": self.speaker if self.offered else None}
         if path == "/ui/api/import/media" and method == "POST":
             self.sessions.add("s1")
             self.jobs = [{"id": "j1", "kind": "transcribe", "model": "qwen3-asr", "status": "queued"}]
             return 201, {"id": "s1", "created": True, "jobs": self.jobs}
         if path == "/ui/api/sessions/s1/speakers" and method == "POST":
-            self.jobs.append({"id": "j2", "kind": "speakers", "model": "pandemonium", "status": "queued"})
+            self.jobs.append({"id": "j2", "kind": "speakers", "model": self.speaker, "status": "queued"})
+            return 200, {"jobs": self.jobs[-1:]}
+        if path == "/ui/api/sessions/s1/transcribe" and method == "POST":
+            self.jobs.append({"id": "j3", "kind": "transcribe", "model": "hybrid", "status": "queued"})
             return 200, {"jobs": self.jobs[-1:]}
         if path == "/ui/api/sessions/s1" and method == "DELETE":
             self.sessions.discard("s1")
@@ -305,13 +311,20 @@ class Server:
                     job["status"] = {"queued": "running", "running": "done"}[job["status"]]
                     if job["status"] == "done" and job["kind"] == "speakers":
                         job["info"] = "3 voices heard."
-                    if job["status"] == "done" and job["kind"] == "transcribe" and self.automatic:
-                        self.jobs.append({"id": "j2", "kind": "speakers", "model": "pandemonium", "status": "queued"})
+                    if job["status"] == "done" and job["kind"] == "transcribe" and job["id"] == "j1" and self.automatic:
+                        self.jobs.append({"id": "j2", "kind": "speakers", "model": self.speaker, "status": "queued"})
+                    if job["status"] == "done" and job["model"] == "hybrid":
+                        # Its own lines: the second and third at once where two people talk together.
+                        self.lines = [{"s": 0, "e": 2000, "t": "so i think", "w": [0, 400, 800]},
+                                      {"s": 2100, "e": 4000, "t": "yes", "w": [0]},
+                                      {"s": 3000 if self.together else 4100, "e": 5000, "t": "no wait", "w": [0, 300]},
+                                      {"s": 6000, "e": 7000, "t": "okay", "w": [0]}]
                     break
             told = any(j["kind"] == "speakers" and j["status"] == "done" for j in self.jobs)
             return 200, {"jobs": self.jobs,
-                         "speakers": {"r1": [0, 1, 2, 1, 0]} if told else {},
-                         "who": {"turns": {"r1": {"model": "pandemonium", "voices": 3}} if told else {},
+                         "session": {"recordings": [{"id": "r1", "transcript": self.lines or [{"s": 0, "e": 1000, "t": "hello"}] * 5}]},
+                         "speakers": {"r1": [0, 1, 2, 0] if self.lines else [0, 1, 2, 1, 0]} if told else {},
+                         "who": {"turns": {"r1": {"model": self.speaker, "voices": 3}} if told else {},
                                  "voices": {"0": {"speechMs": 61000}, "1": {"speechMs": 37000}, "2": {"speechMs": 30000}} if told else {}}}
         return 404, {}
 
@@ -343,6 +356,29 @@ def test_check_py_meeting_has_pandemonium_tell_the_voices_apart(tmp_path, monkey
     assert server.sessions == set()  # all went well: the meeting is deleted
 
 
+@pytest.mark.parametrize("together", [True, False])
+def test_check_py_meeting_has_the_hybrid_engine_tell_voices_apart_and_transcribe_it(tmp_path, monkeypatch, capsys, together):
+    check = load_check(monkeypatch)
+    server = Server(speaker="hybrid", together=together)
+    (tmp_path / "meeting.wav").write_bytes(b"RIFF" + bytes(1000))
+    check.told_apart(server.url, lambda: "token-of-ada", tmp_path / "meeting.wav", 4, "hybrid")
+    out = capsys.readouterr().out
+    assert [ok for ok, _ in check.RESULTS] == [True] * 6 + ([] if together else [False]) + ([True] if together else []), out
+    assert "the server offers the hybrid engine as the model that tells voices apart, on the GPU" in out
+    assert "The hybrid engine tells 3 voices apart in meeting.wav, of the 4 people who speak in it" in out
+    assert "the meeting is transcribed again, by the hybrid engine" in out
+    assert "its transcript has 4 lines, each one voice's, of 3 voices, 4 of them with their words' times" in out
+    assert ("lines of two voices go on at the same time (1 pairs)" in out) is together
+    assert ("POST", "/ui/api/sessions/s1/transcribe") in [c[:2] for c in server.calls]
+    # All went well: the meeting is deleted; else it is left for a look.
+    assert (server.sessions == set()) is together
+
+
+def test_check_py_takes_the_engine_that_tells_voices_apart():
+    assert "--speaker-model" in check_py("--help").stdout
+    assert "invalid choice: 'parakeet'" in check_py("--meeting", "x.wav", "--speaker-model", "parakeet").stderr
+
+
 def test_check_py_meeting_without_pandemonium_sends_nothing(tmp_path, monkeypatch, capsys):
     check = load_check(monkeypatch)
     server = Server(offered=False)
@@ -351,6 +387,71 @@ def test_check_py_meeting_without_pandemonium_sends_nothing(tmp_path, monkeypatc
     assert [ok for ok, _ in check.RESULTS] == [True, False]
     assert "FAIL the server offers Pandemonium" in capsys.readouterr().out
     assert [c[:2] for c in server.calls] == [("GET", "/ui/api/info")]
+
+
+#: A PyTorch of the tests' own, which sees one GPU.
+TORCH = '__version__ = "2.13.0+cu130"\nclass version:\n    cuda = "13.0"\nclass cuda:\n' \
+        '    is_available = staticmethod(lambda: True)\n    device_count = staticmethod(lambda: 1)\n'
+#: What check-gpu.sh has each of the hybrid engine's environments run, as it is in the script.
+HYBRID_CODE = {var: code for var, code in re.findall(r'environment "[^"]*" (AUDIOCOOL_\w+_PYTHON) \\\n\s+"([^"]*)"',
+                                                     (KIND / "check-gpu.sh").read_text())}
+
+
+def environment_check(tmp: Path, var: str, code: str, packages: dict[str, str], paths: tuple[str, ...] = (),
+                      has: str | None = None) -> list[str]:
+    """What check-gpu.sh's environment() says of the pod's Python of ``var``, which has only these
+    packages (name: its __init__.py) and folders on its path beside the standard library, and what
+    it gives. kubectl stands in, and so does that Python; the server's Deployment names it as the
+    variable ``has`` (``var`` unless another is given)."""
+    for name, source in packages.items():
+        (tmp / "env" / name).mkdir(parents=True)
+        (tmp / "env" / name / "__init__.py").write_text(source)
+    python = tmp / "python"
+    path = ":".join([str(tmp / "env"), *paths])
+    python.write_text(f"""#!/bin/sh
+[ "$1" = -I ] && [ "$2" = -c ] || exit 9
+exec "{sys.executable}" -I -S -c 'import sys; sys.path[:0] = sys.argv[1].split(":"); code = sys.argv[2]; del sys.argv[1:3]; exec(compile(code, "<string>", "exec"))' "{path}" "$3"
+""")
+    python.chmod(0o755)
+    script = (KIND / "check-gpu.sh").read_text()
+    function = script[script.index("\nenvironment() {") + 1:script.index("\n}\n", script.index("\nenvironment() {")) + 3]
+    done = subprocess.run(["bash", "-c", f"""set -euo pipefail
+NAMESPACE=audiocool RELEASE=audiocool pod=audiocool-0 failed=0
+ok() {{ echo "ok   $*"; }}
+bad() {{ echo "FAIL $*"; failed=1; }}
+k() {{  # "get deploy" names the Python of $2's variable, "exec" runs the rest
+  if [ "$3" = get ]; then case "$*" in *'"{has or var}"'*) echo "{python}" ;; esac; return; fi
+  while [ "$1" != -- ]; do shift; done; shift; "$@"
+}}
+{function}
+environment "the environment" "$1" "$2" && echo "gave 0" || echo "gave $?"
+echo "failed=$failed"
+""", "check", var, code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.splitlines()
+
+
+def test_check_gpu_counts_an_environment_only_when_its_code_runs_to_its_end(tmp_path):
+    # (The review of wave 6: an environment whose PyTorch saw the GPU passed with an import that
+    # failed after it, and SE-DiCoW's passed with TS-ASR-Whisper missing from its path, which it
+    # printed as False.)
+    nemo, sedicow = HYBRID_CODE["AUDIOCOOL_NEMOTRON_PYTHON"], HYBRID_CODE["AUDIOCOOL_SE_DICOW_PYTHON"]
+    said = environment_check(tmp_path / "1", "AUDIOCOOL_NEMOTRON_PYTHON", nemo, {"torch": TORCH})
+    assert said[0].startswith("FAIL the environment in the pod") and "No module named 'nemo'" in "\n".join(said)
+    assert said[-2:] == ["gave 0", "failed=1"]
+    packages = {"torch": TORCH, "lhotse": "", "meeteval": "", "transformers": '__version__ = "4.55.0"'}
+    said = environment_check(tmp_path / "2", "AUDIOCOOL_SE_DICOW_PYTHON", sedicow, packages)
+    assert said[0].startswith("FAIL") and "TS-ASR-Whisper is not on its path" in "\n".join(said) and said[-1] == "failed=1"
+    src = str(tmp_path / "TS-ASR-Whisper-0966c5a964f5a6f83955bd26882bb9b8edbda695" / "src")
+    said = environment_check(tmp_path / "3", "AUDIOCOOL_SE_DICOW_PYTHON", sedicow, packages, (src,))
+    assert said == [f"ok   the environment in the pod ({tmp_path / '3' / 'python'}): PyTorch 2.13.0+cu130 CUDA 13.0 True 1 "
+                    f"Transformers 4.55.0 TS-ASR-Whisper {src}", "gave 0", "failed=0"]
+    # What it printed counts only with an exit status of 0.
+    said = environment_check(tmp_path / "4", "AUDIOCOOL_COHERE_PYTHON", "print('environment ok'); raise SystemExit(3)", {"torch": TORCH})
+    assert said[0].startswith("FAIL the environment in the pod") and "exit status 3" in said[0] and said[-1] == "failed=1"
+    # A server without that environment: nothing to check, and the engine isn't there.
+    assert environment_check(tmp_path / "5", "AUDIOCOOL_NEMOTRON_PYTHON", nemo, {"torch": TORCH},
+                             has="AUDIOCOOL_PANDEMONIUM_PYTHON") == ["gave 1", "failed=0"]
 
 
 def check_ids(tmp: Path, subuid: str, subgid: str, *more: str) -> str:
@@ -452,17 +553,20 @@ def test_wait_entrance_gives_up_and_says_where_to_look(tmp_path):
 
 
 def test_up_sh_s_options_name_the_models_volume_s_parts(tmp_path):
-    done = bash("model_parts 0 0; model_parts 1 0; model_parts 0 1; model_parts 1 1", tmp_path)
+    done = bash("model_parts 0 0; model_parts 1 0; model_parts 0 1; model_parts 1 1; model_parts 1 0 1; model_parts 0 0 1; "
+                "model_parts 1 1 1", tmp_path)
     assert done.stdout.split() == ["text-reader,voiceprint", "text-reader,voiceprint,summaries",
-                                   "text-reader,voiceprint,pandemonium", "text-reader,voiceprint,summaries,pandemonium"]
+                                   "text-reader,voiceprint,pandemonium", "text-reader,voiceprint,summaries,pandemonium",
+                                   "text-reader,voiceprint,summaries,hybrid", "text-reader,voiceprint,hybrid",
+                                   "text-reader,voiceprint,summaries,pandemonium,hybrid"]
     # What up.sh starts from is what its values files name.
     for values in ("values.yaml", "values-gpu.yaml"):
         assert yaml.safe_load((KIND / values).read_text())["models"]["parts"] == ["text-reader", "voiceprint"]
     up = (KIND / "up.sh").read_text()
-    assert '--set "models.parts={$(model_parts $summaries $pandemonium)}"' in up
+    assert '--set "models.parts={$(model_parts $summaries $pandemonium $hybrid)}"' in up
 
 
-@pytest.mark.parametrize("option", ["--pandemonium", "--summaries"])
+@pytest.mark.parametrize("option", ["--pandemonium", "--summaries", "--hybrid"])
 def test_up_sh_wants_the_gpus_for_what_runs_on_one(tmp_path, option):
     full = {**{k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_"))},
             "AUDIOCOOL_KIND_STATE": str(tmp_path / "state"), "KIND": "/bin/false", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
@@ -479,7 +583,7 @@ def test_every_up_sh_option_named_is_one_it_takes():
     # option up.sh doesn't have and would hand on to helm. carry-bundle.sh is the way.)
     up = (KIND / "up.sh").read_text()
     taken = set(re.findall(r"^\s*(--[a-z-]+)\)", up, re.M))
-    assert taken == {"--gpu", "--summaries", "--pandemonium"}
+    assert taken == {"--gpu", "--summaries", "--pandemonium", "--hybrid"}
     root = KIND.parents[1]
     named = {}
     for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", root / "docs" / "EVALUATION.md"]:

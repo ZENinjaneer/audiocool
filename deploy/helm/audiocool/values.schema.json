@@ -94,7 +94,7 @@
         "allowNoSpeech": {"type": "boolean", "description": "Fill the volume without a speech model, which nothing can then transcribe with (a test of the filling)."},
         "parts": {
           "type": "array", "uniqueItems": true,
-          "items": {"enum": ["text-reader", "voiceprint", "summaries", "pandemonium"]}
+          "items": {"enum": ["text-reader", "voiceprint", "summaries", "pandemonium", "hybrid"]}
         },
         "speech": {
           "type": "array",
@@ -128,10 +128,12 @@
             "backoffLimit": {"type": "integer", "minimum": 0},
             "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
             "ttlSecondsAfterFinished": {"type": "integer", "minimum": 0},
-            "resources": {"$ref": "#/$defs/resources"}
+            "resources": {"$ref": "#/$defs/resources"},
+            "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
           }
         },
-        "verifyOnStart": {"type": "boolean"}
+        "verifyOnStart": {"type": "boolean"},
+        "waitSeconds": {"type": "integer", "minimum": 60}
       }
     },
     "summaries": {

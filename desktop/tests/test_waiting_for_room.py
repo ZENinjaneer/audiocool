@@ -279,6 +279,33 @@ def test_a_cancel_ends_the_wait_and_nothing_is_loaded(caplog):
     assert len(lines) == 2 and lines[-1].startswith("Best no longer waits for a GPU with room, after ")
 
 
+def test_a_part_loaded_on_the_gpu_its_model_was_given_waits_for_room_there_alone():
+    """Registry.wait_on, for a model whose parts are loaded one after another on the GPU it was
+    given (the hybrid's): room on another GPU is no use to it, so it waits, saying so, until its
+    own has room, for as long as it takes, or a cancel. Where nvidia-smi can't say what is free it
+    goes ahead, as a model's placing does; a part larger than that GPU can ever have free fails at
+    once. (A review of the hybrid engine, 1.)"""
+    read = Readings([Gpu(0, 0, "GPU-a0", SHORT, 24_564), Gpu(1, 1, "GPU-b1", ROOM, 24_564)])
+    reg, lines = registry(read, []), []
+    thread, out = in_thread(lambda: reg.wait_on(0, "SE-DiCoW", 12 * GB, lines.append))
+    assert wait_for(lambda: read.looks >= 3) and thread.is_alive() and set(lines) == {WAITING}
+    read.now = [Gpu(0, 0, "GPU-a0", ROOM, 24_564), Gpu(1, 1, "GPU-b1", SHORT, 24_564)]
+    thread.join(5)
+    assert out == {"value": None}
+    stop = threading.Event()
+    read.now = one(SHORT)
+    thread, out = in_thread(lambda: reg.wait_on(0, "SE-DiCoW", 12 * GB, cancelled=stop.is_set))
+    assert wait_for(lambda: read.looks >= 3)
+    stop.set()
+    thread.join(5)
+    assert isinstance(out.get("error"), Cancelled)
+    read.now = None
+    assert reg.wait_on(0, "SE-DiCoW", 12 * GB) is None
+    read.now = one(ROOM)
+    with pytest.raises(gpus.TooLarge):
+        reg.wait_on(0, "SE-DiCoW", 24 * GB)
+
+
 def test_what_cant_be_cancelled_is_refused_after_the_usual_wait_not_loaded():
     """A round of live text, say: it has nothing that would end a wait, so it doesn't wait for long."""
     log, read = [], Readings(one(SHORT))

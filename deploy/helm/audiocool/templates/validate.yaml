@@ -158,6 +158,13 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- $errors = append $errors (printf "models.speech: %s needs a revision that is a commit's 40 hex digits, not %q" (toString .repo) (toString .revision)) -}}
 {{- end -}}
 {{- end -}}
+{{- $speech := list -}}
+{{- range $v.models.speech -}}{{- $speech = append $speech (toString .repo) -}}{{- end -}}
+{{- range $speech -}}
+{{- if and (hasPrefix "Qwen/Qwen3-ASR-" .) (not (has "Qwen/Qwen3-ForcedAligner-0.6B-hf" $speech)) -}}
+{{- $errors = append $errors (printf "models.speech has %s without its aligner, Qwen/Qwen3-ForcedAligner-0.6B-hf: Qwen3-ASR loads both by their names (the hybrid part's copy of the aligner is at the hybrid's own revision, which a model loaded by its name doesn't find)" .) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (eq $v.models.fill.source "bundle") $v.models.fill.bundle.url (not $v.models.fill.bundle.sha256) -}}
 {{- $errors = append $errors "models.fill.bundle.sha256 is required with bundle.url: the bundle's SHA-256 (its .sha256 file)" -}}
 {{- end -}}
@@ -171,6 +178,9 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- end -}}
 {{- if and (has "pandemonium" $v.models.parts) (not $v.gpu.enabled) -}}
 {{- $errors = append $errors "\"pandemonium\" in models.parts needs gpu.enabled: the Pandemonium engine runs on a GPU only" -}}
+{{- end -}}
+{{- if and (has "hybrid" $v.models.parts) (not $v.gpu.enabled) -}}
+{{- $errors = append $errors "\"hybrid\" in models.parts needs gpu.enabled: the hybrid engine runs on a GPU only" -}}
 {{- end -}}
 {{- if and $v.gpu.enabled (contains "-cpu" (toString $v.image.tag)) -}}
 {{- $errors = append $errors (printf "gpu.enabled with image.tag %q: a GPU needs the cuda flavour of the image" (toString $v.image.tag)) -}}

@@ -5,5 +5,7 @@
 !docker/requirements-cpu.lock
 !docker/requirements-cuda.lock
 !docker/requirements-pandemonium.lock
+!docker/requirements-sedicow.lock
+!docker/requirements-cohere.lock
 **/__pycache__
 **/*.pyc

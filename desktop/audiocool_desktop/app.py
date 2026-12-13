@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, turns
+from . import DESKTOP_DIR, audio, channels, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, talkover, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure, share_threads
@@ -68,14 +68,23 @@ class PersonRegistry:
 
     @property
     def default_id(self) -> str:
+        """Their own default model, where it is one the server knows and, on a server that
+        doesn't fetch models, one that is there to run (Registry.default_id); else the server's."""
         registry = self.__dict__["_registry"]
-        return self.preferred_default if self.preferred_default in registry.specs else registry.default_id
+        chosen = self.preferred_default
+        if chosen in registry.specs and (registry.fetches or registry.there(registry.specs[chosen])):
+            return chosen
+        return registry.default_id
+
+    @property
+    def offered(self) -> list[str]:
+        return self._registry.offered_with(self.default_id)
 
     def models(self) -> list[dict]:
-        return [{**m, "default": m["id"] == self.default_id} for m in self._registry.models()]
+        return self._registry.models(self.default_id)
 
     def describe(self) -> list[dict]:
-        return [{**m, "default": m["id"] == self.default_id} for m in self._registry.describe()]
+        return self._registry.describe(self.default_id)
 
 
 def _clear_stale_tracks() -> None:
@@ -149,6 +158,10 @@ class App:
         self._due_lock = threading.Lock()
         self._pictures_lock = threading.RLock()  # keep_pictures, one session at a time
         self._going_through = threading.Lock()  # keep_all_pictures, one at a time
+        # Sessions where somebody starting while somebody else spoke is to be found again once
+        # their jobs are over (queue_talkover), as their pictures are.
+        self._talkover_due: dict[str, int] = {}  # session -> how many times asked
+        self._talkover_turn = 0  # whose turn it is among this App and the spaces (_between_jobs)
         # On a server people sign in to, each person's space has an App of its own that shares
         # this one's models, queue and streams (``for_person``): by the space's key. This one's
         # own key is "", the single-user app's, whose jobs are nobody's in particular.
@@ -182,7 +195,7 @@ class App:
             held=self._held_owners,
             parked=lambda: {""} if self.signed_in else (),
             between=self._between_jobs,
-            waiting=lambda: any(bool(each._pictures_due) for each in (self, *self._spaces.values())),
+            waiting=lambda: any(bool(each._pictures_due) or bool(each._talkover_due) for each in (self, *self._spaces.values())),
         )
         # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
         # stream that ends queues its recording for the default model, like an import, and the
@@ -233,7 +246,7 @@ class App:
             _root=self, _spaces={}, owner=owner, config=config, registry=PersonRegistry(self.registry, config),
             people=people.People(config.home / people.FILE),
             library=Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen, owner=who),
-            _pictures_due={}, _due_lock=threading.Lock(), _pictures_lock=threading.RLock(), _going_through=threading.Lock(),
+            _pictures_due={}, _talkover_due={}, _due_lock=threading.Lock(), _pictures_lock=threading.RLock(), _going_through=threading.Lock(),
             jobs=self.jobs.scoped(owner),
         )
         view.streams = OwnStreams(self.streams, owner, view.library, view._queue_stream, lambda: config.keep_screen)
@@ -273,12 +286,24 @@ class App:
         return owners | {""} if self.signed_in else owners
 
     def _between_jobs(self) -> None:
-        """On the worker, between jobs: the pictures that are due, here and in every space, but
-        for those of anybody whose recording is streaming in (their jobs wait too)."""
+        """On the worker, between jobs: the pictures that are due, here and in every space, and
+        the places where somebody started while somebody else was speaking of one session that
+        is due, here or in a space, each in turn; but for those of anybody whose recording is
+        streaming in (their jobs wait too). Finding those takes the sound of every recording of
+        the session, and many may be due at once (a page or an agent reading many meetings), so
+        the next job doesn't wait for them all: the others are seen to between the jobs after,
+        and at once while there are none, the worker being told to look again."""
         streaming = self.streams.owners()
-        for each in (self, *list(self._spaces.values())):
-            if each.owner not in streaming:
-                each._keep_due_pictures()
+        apps = [each for each in (self, *list(self._spaces.values())) if each.owner not in streaming]
+        for each in apps:
+            each._keep_due_pictures()
+        self._talkover_turn += 1
+        first = self._talkover_turn % len(apps) if apps else 0
+        for each in apps[first:] + apps[:first]:
+            if each._see_to_due_talkover():
+                if any(other._talkover_due for other in apps):
+                    self.jobs.nudge()
+                break
 
     # -- jobs beside somebody else's recording ------------------------------------------------
 
@@ -321,22 +346,23 @@ class App:
             return device, engine.gpu
         return device, None
 
-    def _engine_apart(self, spec, cancelled, device: str | None = None):
+    def _engine_apart(self, spec, cancelled, device: str | None = None, need_mib: int | None = None):
         """An engine of a job's own for ``spec``, loaded where it shares nothing with the live
         text (Registry.place_apart), or on ``device``; the job unloads it when it is done.
         Where there is no such place now, the job is put off (jobs.PutOff), and the jobs after
         it go on meanwhile. It says nothing to the job's owner as it loads: the job's phases
         are those it would have with nobody recording (the caller's), or the loading would
-        say that somebody is."""
+        say that somebody is. ``need_mib``: what the job needs of a GPU, where that is less than
+        the model's (Registry.engine)."""
         away, gpu = self._live_place()
-        where = device or self.registry.place_apart(spec, away, gpu)
+        where = device or self.registry.place_apart(spec, away, gpu, need_mib)
         if where is None or (device == "cpu" and spec.gpu_only):
             raise PutOff(f"{spec.name} has no GPU of its own just now", seconds=APART_RETRY_S)
         if cancelled():
             raise PutOff("cancelled", seconds=0)
         if where == "cpu" and away == "cpu":
             self._share_processor()  # beside the live text, on the same processor
-        engine = spec.factory(where)
+        engine = self._parts_wait_for_room(spec.factory(where))
         log.info("Loading %s on %s for a job of its own", spec.name, engine.torch_device)
         engine.load()
         return engine
@@ -462,15 +488,28 @@ class App:
                 if found is None or found["status"] not in ("queued", "running"):
                     self._leave_room_wait(key, job_id)
 
-    def _registry_engine(self, job: dict, spec, progress, cancelled, then: str):
+    def _registry_engine(self, job: dict, spec, progress, cancelled, then: str, need_mib: int | None = None):
         """The registry's engine for a job's model as the job starts (Registry.engine); where the
         server waits for room, once a GPU has room for it (``_until_room``), the summary model let
-        go of again at each look: a reply for the phone may have kept it, or started it, since."""
+        go of again at each look: a reply for the phone may have kept it, or started it, since.
+        ``need_mib``: what the job needs of the GPU, where that is less than the model's."""
         if not self.registry.wait_for_room:
-            return self.registry.engine(spec.id, starting=True, cancelled=cancelled)
-        return self._until_room(job, spec.name, spec.gpu_mib,
-                                lambda wait: self.registry.engine(spec.id, starting=True, cancelled=cancelled, room=wait),
-                                progress, cancelled, then, on_look=self.summaries.release)
+            return self.registry.engine(spec.id, starting=True, cancelled=cancelled, need_mib=need_mib)
+        return self._parts_wait_for_room(self._until_room(
+            job, spec.name, need_mib or spec.gpu_mib,
+            lambda wait: self.registry.engine(spec.id, starting=True, cancelled=cancelled, room=wait, need_mib=need_mib),
+            progress, cancelled, then, on_look=self.summaries.release))
+
+    def _parts_wait_for_room(self, engine):
+        """Where the server waits for room: an engine whose models are loaded one after another on
+        its GPU, each once the one before has let go of it (the hybrid's, which has ``room``), has
+        each of them wait before it is loaded until the GPU has room for it (Registry.wait_on),
+        the summary model let go of at each look, as at the job's own look (``_registry_engine``).
+        The job waits where it is, saying so: put off, it would have to do its first parts again."""
+        if self.registry.wait_for_room and hasattr(engine, "room"):
+            engine.room = lambda gpu, what, need_mib, tell, cancelled: self.registry.wait_on(
+                gpu, what, need_mib, tell, cancelled, on_look=self.summaries.release)
+        return engine
 
     @contextlib.contextmanager
     def _glossary(self, engine):
@@ -621,6 +660,7 @@ class App:
         except Exception:  # noqa: BLE001 - the job itself is done: it doesn't fail for this
             log.exception("The recap of session %s could not be queued", job["sessionId"])
         self.queue_pictures(job["sessionId"])
+        self.queue_talkover(job["sessionId"])
         return outcome
 
     #: The jobs a session's pictures wait for: those that may change who its voices are (not the
@@ -653,6 +693,75 @@ class App:
             with self._due_lock:
                 if self._pictures_due.get(session_id) == asked:
                     del self._pictures_due[session_id]
+
+    #: The jobs that finding where somebody started while somebody else was speaking waits for:
+    #: those that may change a session's transcripts or their speaker turns.
+    TALKOVER_WAITS_FOR = (TRANSCRIBE, SCREEN, SPEAKERS)
+
+    def queue_talkover(self, session_id: str) -> None:
+        """Has the places in a session's recordings where somebody started while somebody else
+        was speaking found again where they are not what its recordings are now
+        (``see_to_talkover``), on the worker, once none of the session's jobs that may change
+        its transcripts or their speakers is queued or running. As the pictures (``queue_pictures``),
+        not a job of its own, and lost if the server stops first: meanwhile, they are found
+        without the level of the sound where they are shown (Entry.talkover_events), and the
+        page asks for them again."""
+        with self._due_lock:
+            self._talkover_due[session_id] = self._talkover_due.get(session_id, 0) + 1
+        self.jobs.nudge()
+
+    def _see_to_due_talkover(self) -> bool:
+        """On the worker, between jobs: the places of one session that is due and whose jobs are
+        over, the one asked for first (``_between_jobs`` sees to the others). Asked for again
+        meanwhile, it stays due. Returns whether there was one."""
+        with self._due_lock:
+            due = dict(self._talkover_due)
+        for session_id, asked in due.items():
+            if self.jobs.active_for(session_id, self.TALKOVER_WAITS_FOR):
+                continue
+            try:
+                self.see_to_talkover(session_id)
+            except Exception:  # noqa: BLE001 - the others are seen to all the same
+                log.exception("Where people started over each other in session %s could not be found", session_id)
+            with self._due_lock:
+                if self._talkover_due.get(session_id) == asked:
+                    del self._talkover_due[session_id]
+            return True
+        return False
+
+    def see_to_talkover(self, session_id: str) -> int:
+        """Finds where somebody started while somebody else was speaking in each recording of a
+        session (talkover.py) whose speaker turns or words are others than those of what the
+        sidecar keeps for it, with the level of its sound where that can be measured
+        (Entry.talkover_inputs), and keeps it; forgets it for a recording that has no speakers
+        told apart any more. Returns how many recordings it found them in."""
+        entry = self.library.get(session_id)
+        if entry is None:
+            return 0
+        done = 0
+        for rec in entry.session.get("recordings", []):
+            found = entry.talkover_inputs(rec["id"])
+            kept = entry.sidecar.get("talkover", {}).get(rec["id"])
+            if found is None:
+                if kept is not None:
+                    self.library.set_talkover(session_id, rec["id"], None)
+                    entry = self.library.require(session_id)
+                continue
+            turns_found, words, sound, _ = found
+            key = talkover.key(*found)
+            if isinstance(kept, dict) and kept.get("key") == key:
+                continue
+            level = None
+            if sound is not None:
+                try:
+                    level = talkover.mono(self._levels_of(entry.audio_file(rec)))
+                except Exception as e:  # noqa: BLE001 - the places are found all the same, without how loud
+                    log.warning("The level of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
+            events = talkover.find(turns_found, words, level)
+            self.library.set_talkover(session_id, rec["id"], {"at": fmt.now_ms(), "key": key, "levels": level is not None, "events": events})
+            entry = self.library.require(session_id)
+            done += 1
+        return done
 
     def _run_job(self, job: dict, progress, cancelled) -> dict:
         if job.get("kind", TRANSCRIBE) == SCREEN:
@@ -823,29 +932,45 @@ class App:
         if spec is None or not spec.speakers:
             raise RuntimeError(f"{job['model']} is not a model that tells speakers apart")
         self.summaries.release()  # as for a transcription: the GPU is needed
+        # A model that finds the turns with less of the GPU than it transcribes with (the hybrid's
+        # diarizer, by the recording's length) needs only that.
+        seconds = entry.audio_duration_ms(rec) / 1000
+        need = spec.turns_gpu_mib(seconds) if spec.turns_gpu_mib is not None and seconds > 0 else None
         # Beside somebody else's recording, with an engine of its own (as a transcription has).
         # (One that goes on beside a recording that starts meanwhile is unloaded by run_job.)
         apart = self._apart
-        engine = self._engine_apart(spec, cancelled) if apart else self._registry_engine(job, spec, progress, cancelled, f"Loading {spec.name}")
+        engine = (self._engine_apart(spec, cancelled, need_mib=need) if apart
+                  else self._registry_engine(job, spec, progress, cancelled, f"Loading {spec.name}", need_mib=need))
         try:
             with self.file_for_models(entry, rec) as (given, made_of):
-                result = engine.transcribe_file(given, progress, cancelled)
+                # An engine that hears who speaks when apart from the words (the hybrid's diarizer)
+                # is asked for that alone; any other writes its words too, which are left aside.
+                heard_only = getattr(engine, "turns_file", None)
+                result = (heard_only or engine.transcribe_file)(given, progress, cancelled)
         finally:
             if apart:
                 engine.unload()
         self.registry.touch()
-        if result.line_voices is None or not result.segments:
+        if not (result.turns if result.turns is not None else result.line_voices is not None and result.segments):
             self.library.set_audio_turns(entry.id, rec["id"], None)
             return {"device": result.device, "info": "No speech was found, so no speakers."}
-        heard = turns.from_lines(result.segments, result.line_voices)
-        self.library.set_audio_turns(entry.id, rec["id"], {
-            "model": spec.id, "modelName": spec.name, "at": fmt.now_ms(), "audioDurationMs": result.duration_ms,
-            "voices": len(set(result.line_voices)), "turns": heard,
-            # What of a two-channel recording the turns were found in (track_for_models), where it was made for them.
-            **({"heard": made_of} if made_of else {})})
+        heard = self._heard_turns(spec, result, made_of)
+        self.library.set_audio_turns(entry.id, rec["id"], heard)
         said = self.apply_speakers(entry.id, rec["id"])
         self.queue_voices(entry.id, rec["id"])
-        return {"device": result.device, "info": f"{len(set(result.line_voices))} voices heard. {said}".strip()}
+        return {"device": result.device, "info": f"{heard['voices']} voices heard. {said}".strip()}
+
+    @staticmethod
+    def _heard_turns(spec, result, made_of: str | None) -> dict:
+        """What a model that tells voices apart found of who speaks when, as a recording keeps it
+        (``Entry.audio_turns``): the turns its engine heard apart from its words where it has them
+        (``Result.turns``, with the stretches where people talk at once), else its lines' own."""
+        heard = result.turns if result.turns is not None else turns.from_lines(result.segments, result.line_voices)
+        return {"model": spec.id, "modelName": spec.name, "at": fmt.now_ms(), "audioDurationMs": result.duration_ms,
+                "voices": len({voice for *_, voice in heard} | set(result.line_voices or ())), "turns": heard,
+                **({"overlaps": result.overlaps} if result.overlaps is not None else {}),
+                # What of a two-channel recording the turns were found in (track_for_models), where it was made for them.
+                **({"heard": made_of} if made_of else {})}
 
     def name_voices(self, session_id: str, rec_id: str, voices: bool = True) -> list[dict]:
         """A recording's transcript is new, or its speaker turns are: finds out who is who in
@@ -962,15 +1087,7 @@ class App:
             return None
         try:
             stat = path.stat()
-            key = (str(path), stat.st_size, stat.st_mtime_ns)
-            with self._levels_lock:
-                db = self._levels.get(key)
-            if db is None:
-                db = channels.levels(path)
-                with self._levels_lock:
-                    self._levels[key] = db
-                    while len(self._levels) > LEVELS_KEPT:
-                        del self._levels[next(iter(self._levels))]
+            db = self._levels_of(path)
             if db.shape[0] != 2:
                 return None
             kept = entry.channel_lag(rec["id"])
@@ -988,6 +1105,21 @@ class App:
             log.warning("The channels of %s/%s can't be measured (%s)", entry.folder.name, rec["file"], e)
             return None
         return roles, db, kept["ms"]
+
+    def _levels_of(self, path: Path) -> np.ndarray:
+        """The levels of an audio file's channels (channels.levels), those of the last few files
+        kept, so that a recording is decoded once for all that measures them."""
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        with self._levels_lock:
+            db = self._levels.get(key)
+        if db is None:
+            db = channels.levels(path)
+            with self._levels_lock:
+                self._levels[key] = db
+                while len(self._levels) > LEVELS_KEPT:
+                    del self._levels[next(iter(self._levels))]
+        return db
 
     @staticmethod
     def _copied(entry, rec: dict, db: np.ndarray, roles: list[str]) -> float | None:
@@ -1347,6 +1479,7 @@ class App:
             log.exception("Who is who in session %s couldn't be worked out again after a correction", session_id)
             jobs = []
         self.queue_pictures(session_id)  # whose tile a voice speaks at may have changed with the line
+        self.queue_talkover(session_id)  # and who started while somebody else was speaking
         return jobs
 
     @staticmethod
@@ -1737,6 +1870,9 @@ class App:
         spec = self.registry.get(job["model"])
         if spec is None:
             raise RuntimeError(f"Unknown model {job['model']}")
+        if not self.registry.fetches and not self.registry.there(spec):
+            # Queued before it was taken off the models volume, say: it can't be fetched.
+            raise RuntimeError(f"{spec.name} isn't on this server, which downloads no model")
         if not self.may_load(spec):
             raise RuntimeError(f"{spec.name} isn't on this server: an admin of the server can put it there")
 
@@ -1843,6 +1979,11 @@ class App:
                 chunks=result.chunks,
                 quality=result.quality,
             )
+            if result.turns is not None and line_voices is not None:
+                # An engine that hears who speaks when apart from the words it writes (the hybrid's
+                # diarizer) keeps those turns where the model that tells voices apart keeps its own;
+                # where it heard nobody, none, as its turns alone keep none (``find_speakers``).
+                self.library.set_audio_turns(entry.id, rec["id"], self._heard_turns(spec, result, made_of) if result.turns else None)
             # Now find out who is who in it, where there is a way to.
             self.name_voices(entry.id, rec["id"])
         warnings = [w["message"] for w in result.quality.get("warnings", []) if w.get("message")]

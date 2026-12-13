@@ -36,6 +36,14 @@ How each is counted:
   the sum of its people, who are listed under it. The tile's time on screen is the room's.
 - **Not in the recording** is somebody the screen shows speaking and the recording didn't hear
   (``naming.missed``): a row with the tile's time and no speech.
+- **Starting while somebody else speaks** (``talkOver``, from the places talkover.py finds that
+  the transcript marks, Entry.talkover_events): how often the person started while somebody
+  else was in the middle of speaking (a "yeah" or "mm-hmm" left out); of those, how often the
+  other stopped and they went on (``took``), how often they stopped and the other went on
+  (``stopped``), and how often they were louder than their own usual level (``louder``, of the
+  times it could be measured, ``measured``); and how often somebody else started while they
+  were speaking (``overThem``). Two voices of one person starting over each other is one person
+  speaking on, and not counted.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from typing import Any
 
-from . import naming, screenread, turns
+from . import naming, screenread, talkover, turns
 from . import sessionfmt as fmt
 
 PERSON, ROOM, MISSED, UNATTRIBUTED = "person", "room", "missed", "unattributed"
@@ -131,30 +139,15 @@ def _heard_for(rec: dict, lines: list[dict], heard: dict | None, tiles: list | N
     voice or tile and -1 where there was nobody. It is worked out again as it was then, and is
     None where it can't be (the turns or the timeline are gone, or no longer fit the lines)."""
     source = rec.get("speakersFrom")
-    try:
-        if source == naming.SCREEN and tiles:
+    if source == naming.SCREEN and tiles:
+        try:
             made = screenread.speakers(tiles, lines)
-        elif isinstance(source, str) and heard and heard.get("model") == source:
-            made = turns.by_voice(heard.get("turns") or [], lines)
-        else:
+        except (KeyError, IndexError, TypeError, ValueError):  # a sidecar that was edited by hand
             return None
-    except (KeyError, IndexError, TypeError, ValueError):  # a sidecar that was edited by hand
-        return None
-    return made[1] if made is not None and len(made[0]) == len(lines) else None
-
-
-def _without(stretch: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """A stretch of time with ``holes`` taken out of it."""
-    out, (start, end) = [], stretch
-    for a, b in sorted(holes):
-        if b <= start or a >= end:
-            continue
-        if a > start:
-            out.append((start, a))
-        start = max(start, b)
-    if end > start:
-        out.append((start, end))
-    return out
+        return made[1] if made is not None and len(made[0]) == len(lines) else None
+    if isinstance(source, str) and heard and heard.get("model") == source:
+        return turns.heard_lines(heard.get("turns"), lines)  # as talkover.py reads them too
+    return None
 
 
 def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dict | None, tiles: list | None,
@@ -201,17 +194,14 @@ def _recording(rec: dict, person_of: dict[int, Any], named: set[int], heard: dic
     # What a model heard in the sound, for the voices that have lines; a voice it heard that has
     # none is somebody speaking all the same, each a source of its own.
     if who is not None and heard and rec.get("speakersFrom") == heard.get("model"):
-        owner: dict[int, Any] = {}
-        for i, (number, key) in enumerate(zip(who, keys)):
-            if number >= 0 and key is not None and i not in corrected:
-                owner.setdefault(number, key)
+        owner = turns.heard_as(who, [None if i in corrected else key for i, key in enumerate(keys)])  # as talkover.py has them
         # A line a person gave to somebody else is not the time of the voice the model heard then.
         given: dict[int, list] = {}
         for i in corrected:
             if i < len(who) and who[i] >= 0 and keys[i] != owner.get(who[i]):
                 given.setdefault(who[i], []).append((lines[i]["s"], lines[i]["e"]))
         for s, e, number in fmt.speaker_turns({"speakers": heard.get("turns")}):
-            speech.setdefault(owner.get(number, ("heard", number)), []).extend(_without((s, e), given.get(number, [])))
+            speech.setdefault(owner.get(number, ("heard", number)), []).extend(turns.without((s, e), given.get(number, [])))
     speech = {key: _merged(stretches, turns.JOIN_MS) for key, stretches in speech.items()}
     # Everybody else's speech, for each: a pause is the speaker's only while nobody else speaks.
     others = {key: _merged([stretch for other, stretches in speech.items() if other != key for stretch in stretches]) for key in speech}
@@ -247,6 +237,34 @@ def _tiles(screen: dict) -> dict[str, tuple[str, int]]:
     return out
 
 
+TALK_OVER = ("started", "took", "stopped", "louder", "measured", "overThem")
+
+
+def _talk_over(found: dict[str, list[dict]], person_of: dict[int, Any]) -> tuple[dict[Any, dict[str, int]], int, int]:
+    """For each person, how often they started while somebody else was speaking and what came
+    of it, and how often somebody else started while they were (``TALK_OVER``); with how many
+    such places there are in all, and at how many of them the level could be measured."""
+    out: dict[Any, dict[str, int]] = {}
+    count = measured = 0
+    for events in found.values():
+        for event in events:
+            by, over = person_of.get(event["by"]), person_of.get(event["over"])
+            if by is None or over is None or by == over:
+                continue  # a voice that is no longer the session's, or one person heard as two voices
+            count += 1
+            mine = out.setdefault(by, dict.fromkeys(TALK_OVER, 0))
+            mine["started"] += 1
+            mine["took"] += event["outcome"] == "took"
+            mine["stopped"] += event["outcome"] == "tried"
+            loud = talkover.louder(event)
+            if loud is not None:
+                measured += 1
+                mine["measured"] += 1
+                mine["louder"] += loud
+            out.setdefault(over, dict.fromkeys(TALK_OVER, 0))["overThem"] += 1
+    return out, count, measured
+
+
 def _row(kind: str, name: str | None, voices: list[int], ms: int = 0, words: int = 0, took: int | None = None, longest: int | None = None,
          marked: int | None = None) -> dict:
     return {"kind": kind, "name": name, "voices": sorted(voices), "speechMs": ms, "share": 0.0, "words": words, "wordShare": 0.0,
@@ -254,7 +272,8 @@ def _row(kind: str, name: str | None, voices: list[int], ms: int = 0, words: int
 
 
 def session_statistics(session: dict, durations: dict[str, int] | None = None, heard: dict[str, dict] | None = None,
-                       screens: dict[str, dict] | None = None, corrected: dict[str, set[int]] | None = None) -> dict:
+                       screens: dict[str, dict] | None = None, corrected: dict[str, set[int]] | None = None,
+                       talk_over: dict[str, list[dict]] | None = None) -> dict:
     """The figures of a session (see the module's own description of each)::
 
         {"rows": [{"kind": "person", "name": "Ada Lovelace", "named": True, "voices": [1000], "speechMs": 600000, "share": 0.41,
@@ -263,7 +282,7 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
                   {"kind": "missed", "name": "Alan Turing", "voices": [], "speechMs": 0, ..., "markedMs": 224000, "silentMs": 216000},
                   {"kind": "unattributed", "name": None, "voices": [1003], "shownAs": ["Speaker 4"], ...}],
          "totals": {"lengthMs", "speechMs", "silenceMs", "overlapMs", "spokenMs", "words"},
-         "onScreen": True}
+         "onScreen": True, "talkOver": {"places": 31, "measured": 20, "louderDb": 6.0}}
 
     Most speech first, a room's people under it; then whom the recording didn't hear, then what
     is nobody's. ``rows`` is empty for a session with no speakers told apart. ``spokenMs`` is all
@@ -277,6 +296,13 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
     recording with a picture ``{"tiles": the timeline read off it, "measured": the screen's
     evidence about its voices}``, and ``corrected`` for each recording the lines a person said
     somebody else said (``Entry.corrected_lines``).
+
+    ``talk_over`` gives, for each recording with speakers told apart, the places where somebody
+    started while somebody else was speaking (``Entry.talkover_events``): each person's row then
+    has ``talkOver``, ``{"started", "took", "stopped", "louder", "measured", "overThem"}``, and
+    the session's ``talkOver`` says how many places there are, at how many the level could be
+    measured, and how far above their usual a person is louder (``louderDb``). Without it,
+    neither is there.
     """
     recs = [r for r in session.get("recordings", []) if isinstance(r, dict)]
     person_of, found = people(session)
@@ -332,6 +358,7 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
             return _name_key(person["name"])
         return next((claimed[voice] for voice in person["voices"] if voice in claimed), None)
 
+    over, places, measured = _talk_over(talk_over, person_of) if talk_over is not None else ({}, 0, 0)
     rows: list[dict] = []
     in_room: dict[str, list[dict]] = {}
     taken: set[str] = set()
@@ -342,6 +369,8 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
         row = _row(PERSON, person["name"], person["voices"], ms.get(key, 0), words.get(key, 0), took.get(key, 0), longest.get(key, 0),
                    marked[tile][1] if tile in marked else None)
         row["named"] = person["named"]
+        if talk_over is not None:
+            row["talkOver"] = over.get(key, dict.fromkeys(TALK_OVER, 0))
         if tile is not None:
             taken.add(tile)
         if person["room"]:
@@ -360,6 +389,8 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
                     sum(m["words"] for m in members), sum(m["turns"] for m in members), max(m["longestTurnMs"] for m in members),
                     marked[key][1] if key in marked else None)
         room["people"] = members
+        if talk_over is not None:
+            room["talkOver"] = {what: sum(m["talkOver"][what] for m in members) for what in TALK_OVER}
         rows.append(room)
     rows.sort(key=lambda row: (-row["speechMs"], row["name"]))
     if rows:
@@ -378,4 +409,7 @@ def session_statistics(session: dict, durations: dict[str, int] | None = None, h
         for one in [row] + row.get("people", []):
             one["share"] = round(one["speechMs"] / totals["spokenMs"], 4) if totals["spokenMs"] else 0.0
             one["wordShare"] = round(one["words"] / totals["words"], 4) if totals["words"] else 0.0
-    return {"rows": rows, "totals": totals, "onScreen": bool(marked)}
+    found = {"rows": rows, "totals": totals, "onScreen": bool(marked)}
+    if talk_over is not None:
+        found["talkOver"] = {"places": places, "measured": measured, "louderDb": talkover.RULES.louder_db}
+    return found

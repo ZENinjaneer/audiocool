@@ -57,6 +57,7 @@
     right: '<svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>',
     up: '<svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>',
     slide: '<svg viewBox="0 0 24 24"><path d="M3 4h18M4.5 4v10a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V4M12 15.5V19m-3.5 2L12 19l3.5 2"/><path d="M8 8.5h8M8 11.5h5"/></svg>',
+    overlap: '<svg viewBox="0 0 24 24"><path d="M3.5 4.5h11v8h-6l-3.5 3v-3H3.5z"/><path d="M14.5 8.5h6v8.5H19v3l-3.5-3H10v-4.5"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -2177,7 +2178,36 @@
           <dt>At once</dt><dd title="The time more than one person was speaking">${fmtSpan(t.overlapMs)}</dd></dl>
         <div class="stats-key"><span><i></i>share of the speaking time</span><span><i class="two"></i>share of the words</span></div>
         ${rows}
-        <p class="stat-foot small muted">A pause of up to a second in someone’s speech counts as theirs.${t.overlapMs ? ' Where people speak at once the time counts for each of them, so the shares are of all the speaking.' : ''}</p>`);
+        <p class="stat-foot small muted">A pause of up to a second in someone’s speech counts as theirs.${t.overlapMs ? ' Where people speak at once the time counts for each of them, so the shares are of all the speaking.' : ''}</p>
+        ${overStats(st, slots)}`);
+    }
+    /** For each person: how often they started while someone else was in the middle of speaking,
+     * what came of it and how loud they were, and how often someone else started while they were
+     * (the server's figures, stats.py). Figures and nothing else: whether it was called for, the
+     * words say, and each place is marked in the transcript with both people's. */
+    function overStats(st, slots) {
+      const to = data.statistics && data.statistics.talkOver;
+      if (!to) return '';
+      const people = st.people.filter((p) => p.talkOver);
+      const louder = (o) => (o.measured ? `${o.louder} of ${o.measured}` : '–');
+      const table = html`<table class="over-table">
+        <thead><tr><th scope="col"><span class="sr-only">Who</span></th><th scope="col" title="Started while someone else was in the middle of speaking">Came in</th>
+          <th scope="col" title="Of those, the one speaking stopped within 2 s and they went on">Other stopped</th>
+          <th scope="col" title="Of those, they stopped within 2 s and the one speaking went on">They stopped</th>
+          <th scope="col" title="Of those whose level could be measured, how often they were ${to.louderDb} dB or more above their own usual level">Louder</th>
+          <th scope="col" title="Someone else started while they were in the middle of speaking">Came in on them</th></tr></thead>
+        <tbody>${people.map((p) => html`<tr style="${colour(slots[p.voices[0]])}"><th scope="row"><span class="swatch"></span><span>${p.name}</span></th>
+          <td>${p.talkOver.started}</td><td>${p.talkOver.took}</td><td>${p.talkOver.stopped}</td><td>${louder(p.talkOver)}</td><td>${p.talkOver.overThem}</td></tr>`)}</tbody></table>`;
+      return html`<div class="over-stats" id="over-stats">
+        <div class="panel-head"><h3>Starting while someone else speaks</h3>${to.places ? html`<span class="muted small" title="${plural(to.places, 'place')} in the transcript">${to.places}</span>` : ''}</div>
+        ${to.places ? table : html`<p class="small muted">${st.totals.overlapMs ? 'Nobody started while someone else was in the middle of speaking.'
+          : 'Nobody speaks at once in the speaker turns of this session, so where someone started while someone else was speaking can’t be told.'}</p>`}
+        <p class="stat-foot small muted">Came in: started while someone else was in the middle of speaking, after they had begun and before
+          the end of what they were saying; a “yeah” or “mm-hmm” isn’t counted. Each place is marked in the transcript with what both said.${
+          to.places && !st.totals.overlapMs ? ' Nobody speaks at once in the speaker turns of this session, so only those who came in during a pause of under a second are counted.' : ''}
+          Louder: ${to.louderDb} dB or more above their own usual level. That is measured from the one microphone, which hears both at once:
+          it can’t tell someone coming in louder from the other getting louder too, and on open test meetings it was right about six times in ten.${
+          to.pending ? ' The levels of this session are still being measured.' : ''}</p></div>`;
     }
 
     // -- details: what stands behind the page -------------------------------------------
@@ -2356,6 +2386,12 @@
           return;
         }
         if (b.dataset.nameVoice) { if (!editing) openNaming(Number(b.dataset.nameVoice), b.closest('#transcript') ? b : null); return; }
+        if (b.classList.contains('over-mark')) {
+          const k = Number(b.dataset.over), info = recInfo();
+          if (overOpen && overOpen.k === k && overOpen.rec === info.id) closeOverPop();
+          else { overOpen = { rec: info.id, k }; drawOverPop(); }
+          return;
+        }
         if ('cancel' in b.dataset) { closeNaming(); return; }
         if (b.dataset.clear) { if (await changeWho('DELETE', `/voices/${b.dataset.clear}`)) toast('Name cleared'); return; }
         if (b.dataset.accept) {
@@ -2436,9 +2472,11 @@
       const path = e.composedPath();
       if (naming != null && namingAt && !path.some((n) => n instanceof Element && n.matches('.name-pop, [data-name-voice]'))) closeNaming();
       if (linePop && !path.some((n) => n instanceof Element && n.matches('.line-pop, .edit-btn'))) closeLineMenu();
+      if (overOpen && !path.some((n) => n instanceof Element && n.matches('.over-pop, .over-mark'))) closeOverPop();
     };
     const onEscape = (e) => {
-      if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); }
+      if (e.key === 'Escape' && overOpen) { e.preventDefault(); closeOverPop(); }
+      else if (e.key === 'Escape' && naming != null && !editing) { e.preventDefault(); closeNaming(); }
       else if (e.key === 'Escape' && hand >= 0 && !editing && !linePop) setHand(-1); // the pencil shown on a touch screen put away
     };
     // (On the view and the document, which outlive this page: taken off again when the page is left.)
@@ -2529,6 +2567,9 @@
       }
       // Who spoke each line, where the recording has speaker turns: once a turn, not on every line.
       const voices = (data.speakers && data.speakers[info.id]) || [];
+      // Where someone came in while someone else was speaking: a mark before the line they came in with.
+      const cameIn = new Map();
+      overMarks().forEach((m, k) => { if (!cameIn.has(m.line)) cameIn.set(m.line, []); cameIn.get(m.line).push(k); });
       const fixed = (data.corrected && data.corrected[info.id]) || {}; // the lines a person gave to somebody else
       const names = data.voiceNames || {};
       const { slots } = voiceColours();
@@ -2561,6 +2602,7 @@
         }
         const was = String(i) in fixed ? fixed[String(i)] : undefined;
         const said = was === undefined ? fmtTime(seg.s) : `${fmtTime(seg.s)} · ${v != null ? plainName(v) : 'nobody'}, as you said (the machine had ${was != null ? plainName(was) : 'nobody'})`;
+        for (const k of cameIn.get(i) || []) parts.push(overMark(k));
         parts.push(html`<span class="line ${i === hand ? 'hand' : ''} ${was === undefined ? '' : 'said'}" data-i="${i}" title="${said}"><span class="line-text">${seg.t}</span><button class="edit-btn" type="button" title="Correct this line, or who said it" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button></span> `);
         paraLines += 1;
         lastEnd = seg.e;
@@ -2588,6 +2630,69 @@
       };
       bindTranscribe();
       markActive(audio.currentTime * 1000, true);
+      if (overOpen) drawOverPop();
+    }
+
+    // -- where someone came in while someone else was speaking (talkover.py on the server) ----
+    let overOpen = null; // the place whose words are shown: {rec, k}
+    /** The places of the recording shown, each with both people's words (the server's ``talkover``). */
+    const overMarks = () => { const info = recInfo(); return (info && (data.talkover || {})[info.id]) || []; };
+    const secs = (ms) => (ms < 9950 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
+    /** The mark before the line someone came in with: whom they came in on. */
+    function overMark(k) {
+      const m = overMarks()[k];
+      return html`<button class="over-mark" type="button" data-over="${k}" aria-haspopup="dialog" aria-expanded="false"
+        title="${fmtTime(m.s)} · ${plainName(m.by)} started while ${plainName(m.over)} was speaking: what both said">${icon('overlap')}<span>while ${plainName(m.over)} spoke</span></button>`;
+    }
+    /** What came of it, in words: who stopped, and how soon. */
+    function overOutcome(m) {
+      const by = plainName(m.by), over = plainName(m.over);
+      if (m.outcome === 'took') return `${over} stopped ${secs(m.aEnd - m.s)} after ${by} came in, and ${by} went on.`;
+      if (m.outcome === 'tried') return `${by} stopped ${secs(m.bEnd - m.s)} after coming in, and ${over} went on.`;
+      return Math.min(m.aEnd, m.bEnd) - m.s > 2000 ? `Both went on speaking for more than 2 s.` : 'Both stopped within a second of each other.';
+    }
+    /** How loud the one who came in was, against their own usual level. */
+    function overLevel(m) {
+      if (m.usualDb == null) return '';
+      const by = plainName(m.by), db = Math.round(Math.abs(m.usualDb));
+      return db === 0 ? ` ${by} spoke at their usual level.` : ` ${by} spoke ${db} dB ${m.usualDb > 0 ? 'above' : 'below'} their usual level.`;
+    }
+    function overPop(m) {
+      const { slots } = voiceColours();
+      return html`<div class="line-pop over-pop" role="dialog" aria-label="${plainName(m.by)} started while ${plainName(m.over)} was speaking">
+        <div class="pop-head">${fmtTime(m.s)} · ${plainName(m.by)} started while ${plainName(m.over)} was speaking</div>
+        <div class="over-said" style="${colour(slots[m.over])}"><span class="over-who"><span class="swatch"></span>${plainName(m.over)}</span>
+          <span class="over-words">…${m.overBefore} ${raw('<span class="came-in" title="Here the other came in"></span>')} ${m.overAfter}…</span></div>
+        <div class="over-said" style="${colour(slots[m.by])}"><span class="over-who"><span class="swatch"></span>${plainName(m.by)}</span>
+          <span class="over-words">${m.byWords}…</span></div>
+        <p class="over-what">${overOutcome(m)}${overLevel(m)}</p>
+        <button type="button" data-seek="${Math.max(0, m.s - 2000)}" data-rec="${recInfo().id}">${icon('play')}<span>Play from just before</span></button>
+      </div>`;
+    }
+    function drawOverPop() {
+      $$('.over-pop', el).forEach((p) => p.remove());
+      $$('#transcript .over-mark[aria-expanded="true"]', el).forEach((x) => x.setAttribute('aria-expanded', 'false'));
+      const info = recInfo();
+      const b = overOpen && info && overOpen.rec === info.id ? $(`#transcript .over-mark[data-over="${overOpen.k}"]`, el) : null;
+      const turn = b && b.closest('.turn'), m = b && overMarks()[overOpen.k];
+      if (!turn || !m) { overOpen = null; return; }
+      const made = document.createElement('div');
+      made.innerHTML = out(overPop(m));
+      const pop = made.firstElementChild;
+      turn.appendChild(pop);
+      b.setAttribute('aria-expanded', 'true');
+      const r = b.getBoundingClientRect(), t = turn.getBoundingClientRect();
+      pop.style.top = `${Math.round(r.bottom - t.top + 4)}px`;
+      pop.style.left = `${Math.round(Math.min(Math.max(0, r.left - t.left), Math.max(0, t.width - pop.offsetWidth)))}px`;
+      pop.style.right = 'auto';
+      pop.scrollIntoView({ block: 'nearest' });
+    }
+    function closeOverPop() {
+      if (!overOpen) return false;
+      overOpen = null;
+      $$('.over-pop', el).forEach((p) => p.remove());
+      $$('#transcript .over-mark[aria-expanded="true"]', el).forEach((x) => x.setAttribute('aria-expanded', 'false'));
+      return true;
     }
 
     /** Takes a line's words apart, so the one being said can be marked, or puts them back together. */
@@ -3748,12 +3853,15 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     const savedOf = (x) => ({ name: x.name, yourName: x.yourName || '', defaultModel: x.defaultModel, library: x.library, liveModel: x.liveModel || '',
       ...(hasGlossary ? { glossary: x.glossary || '' } : {}) });
     let saved = savedOf(s);
+    // The default model the form has. With none to pick (no model on the server) it is the saved
+    // one, so that saving the rest doesn't send an empty one, which the server refuses.
+    const pickedModel = (select, before) => (select.options.length ? select.value : before);
     $('#sign-out', el)?.addEventListener('click', (e) => { e.preventDefault(); signOut(e.currentTarget.getAttribute('href')); });
     $('#form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       // Send only what changed: saving the library folder also rescans it (and makes a
       // --library folder given for this run the saved one).
-      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: $('#model', el).value, library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value,
+      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: pickedModel($('#model', el), saved.defaultModel), library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value,
         ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) };
       const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k]));
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }

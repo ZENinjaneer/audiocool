@@ -29,6 +29,10 @@ spec:
 metadata:
   labels:
     {{- include "audiocool.labels" (dict "root" . "component" "models") | nindent 4 }}
+  {{- with $f.podAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   restartPolicy: Never
   serviceAccountName: {{ include "audiocool.serviceAccountName" . }}

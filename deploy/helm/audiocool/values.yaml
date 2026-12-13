@@ -56,6 +56,10 @@ app:
       cpu: 500m
       memory: 2Gi
     limits:
+      # With the hybrid engine ("hybrid" in models.parts) its workers run in this container too,
+      # and the page cache of the files they read counts towards this: 24Gi holds what was
+      # measured, 4.0 GiB of their own at most and 16.6 GiB of page cache (README.md, "Speaker by
+      # speaker, where people talk at once").
       memory: 8Gi
   podAnnotations: {}
   podLabels: {}
@@ -78,7 +82,8 @@ persistence:
     existingClaim: ""
     storageClass: ""
     accessModes: [ReadWriteOnce]
-    # The speech models and the small parts; add 15Gi for summaries and 15Gi for pandemonium.
+    # The speech models and the small parts; add 15Gi for summaries, 15Gi for pandemonium and
+    # 40Gi for hybrid.
     size: 20Gi
 # Uploads being imported and audio being worked on: an emptyDir of this size at most.
 tmp:
@@ -90,7 +95,11 @@ models:
   # a meeting's screen), voiceprint (the voice library), summaries (the summary model and
   # llama.cpp, 14.6 GB: GPU only), pandemonium (the optional Pandemonium engine, meetings speaker
   # by speaker: its two models and its own Python environment, which the Job makes with the
-  # image's Python, 9.9 GB, and 4.5 GB more while it is made: GPU only).
+  # image's Python, 9.9 GB, and 4.5 GB more while it is made: GPU only), hybrid (the optional
+  # hybrid engine, meetings speaker by speaker where people talk at once too: Cohere Transcribe
+  # 2.0, SE-DiCoW, Nemotron 3 Diarization and the Qwen3 aligner, with three Python environments
+  # of their own that the Job makes the same way, 30.6 GB, and 4.5 GB more while each is made:
+  # GPU only; nothing of Parakeet's or Pandemonium's).
   parts: [text-reader, voiceprint]
   # Speech models: a Hugging Face repository at a commit (40 hex digits). The server loads a
   # speech model by its name, so these must be the models it knows (desktop/README.md,
@@ -124,8 +133,17 @@ models:
         memory: 512Mi
       limits:
         memory: 2Gi
+    # On the Job's pod, so another value is another Job (README.md, "The models"): something that
+    # changes with each build of the image (its digest), here and in app.podAnnotations, runs the
+    # Job again for an image built again under the same tag, as kind's up.sh does with its ID.
+    podAnnotations: {}
   # Check every file's SHA-256 each time the server starts (an init container), not only once.
   verifyOnStart: false
+  # How long the server's pod waits for the models Job to have filled the volume (its init
+  # container) before it gives up and waits again; the Deployment has that and ten minutes more
+  # to start before Kubernetes counts it as stalled (by default ten minutes in all, less than
+  # filling the volume with the hybrid engine's part takes: 12 minutes on a kind cluster).
+  waitSeconds: 3600
 
 # The summary model on the server's GPU (needs gpu.enabled, the cuda image and "summaries" in
 # models.parts). These are the names summaries.py looks for in its folder.

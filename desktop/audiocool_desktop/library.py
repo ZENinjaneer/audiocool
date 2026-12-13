@@ -58,7 +58,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import media, naming, recap, screen, stats
+from . import media, naming, recap, screen, stats, talkover
 from . import sessionfmt as fmt
 from .config import atomic_write_text
 from .sessionfmt import AUDIO_NAME, PHOTO_NAME, BadInput
@@ -107,7 +107,7 @@ def clean_sidecar(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return out
     for key, value in raw.items():
-        if key not in ("transcripts", "audio", "title", "import", "names", "screen", "turns", "slides"):
+        if key not in ("transcripts", "audio", "title", "import", "names", "screen", "turns", "slides", "talkover"):
             out[key] = value
     transcripts = raw.get("transcripts")
     if isinstance(transcripts, dict):
@@ -153,6 +153,11 @@ def clean_sidecar(raw: Any) -> dict:
         kept = {str(rec_id): found for rec_id, found in raw["slides"].items() if isinstance(found, dict)}
         if kept:
             out["slides"] = kept
+    if isinstance(raw.get("talkover"), dict):
+        # As the slides: checked where it is read (Entry.talkover_events).
+        kept = {str(rec_id): found for rec_id, found in raw["talkover"].items() if isinstance(found, dict)}
+        if kept:
+            out["talkover"] = kept
     _tidy_corrections(out)
     _restore_made_names(out)
     return out
@@ -410,7 +415,9 @@ class Entry:
     _search: list | None = field(default=None, repr=False)
     _photos: list | None = field(default=None, repr=False)
     _statistics: dict | None = field(default=None, repr=False)
+    _plain_statistics: dict | None = field(default=None, repr=False)
     _participants: dict | None = field(default=None, repr=False)
+    _talkover: dict | None = field(default=None, repr=False)
 
     def recording(self, rec_id: str) -> dict | None:
         return fmt.recording(self.session, rec_id)
@@ -541,6 +548,63 @@ class Entry:
         apart from any transcript: ``{"model", "modelName", "turns": [[start, end, voice], ...]}``."""
         return self.sidecar.get("turns", {}).get(rec_id)
 
+    def one_voice_each(self) -> dict[int, int]:
+        """For each voice of a person with several (voices given one name: stats.people), the
+        voice the person's places are found as, their lowest. Voices that are a person by
+        themselves aren't in it."""
+        _, people = stats.people(self.session)
+        return {voice: min(person["voices"]) for person in people.values() for voice in person["voices"] if voice != min(person["voices"])}
+
+    def talkover_inputs(self, rec_id: str) -> tuple[list, list, str | None, dict[int, int]] | None:
+        """What the places in a recording where somebody started while somebody else was
+        speaking are found in (talkover.inputs: its turns and its words, each person's voices as
+        one, ``one_voice_each``), the sound whose level is measured for them (its file and size,
+        where its audio is here and is one sound), and which voices were taken for one. No sound
+        for a meeting recorded from a browser, whose two channels are not one room's sound (the
+        meeting app evens out everybody's level), nor for a recording still streaming in. None
+        for a recording with no speakers told apart."""
+        rec = self.recording(rec_id)
+        if rec is None:
+            return None
+        same = self.one_voice_each()
+        found = talkover.inputs(rec, self.desktop_transcript(rec_id), self.audio_turns(rec_id), self.corrected_lines(rec_id), same)
+        if found is None:
+            return None
+        path = self.audio_file(rec)
+        sound = None
+        if path is not None and self.channel_roles(rec_id) is None and (self.stream_info(rec_id) or {}).get("state") != "live":
+            try:
+                sound = f"{path.name}:{path.stat().st_size}"
+            except OSError:
+                sound = None
+        return found[0], found[1], sound, same
+
+    def talkover_events(self, rec_id: str) -> tuple[list[dict], bool] | None:
+        """The places in a recording where somebody started while somebody else was speaking,
+        as the page counts and marks them, and whether they are what the sidecar keeps for the
+        recording as it is now. They are what talkover.find found, kept in the sidecar, or else
+        found here and now without the level of the sound, which takes the audio (the server
+        finds them with it, between jobs: App.see_to_talkover); of those, the ones the
+        transcript can mark, each with what both people said then (talkover.marks): a place
+        where either has no words near it is neither counted nor marked. Worked out once for
+        the Entry, so that a page polled again doesn't. None for a recording with no speakers
+        told apart."""
+        if self._talkover is None:
+            self._talkover = {}
+        if rec_id not in self._talkover:
+            found = self.talkover_inputs(rec_id)
+            if found is None:
+                self._talkover[rec_id] = None
+            else:
+                kept = self.sidecar.get("talkover", {}).get(rec_id)
+                fresh = isinstance(kept, dict) and kept.get("key") == talkover.key(*found)
+                events = talkover.clean(kept.get("events")) if fresh else talkover.find(found[0], found[1])
+                rec = self.recording(rec_id)
+                same = found[3]
+                voice_of = [same.get(voice, voice) if voice is not None else None for voice in fmt.line_voices(rec)]
+                self._talkover[rec_id] = (talkover.marks(rec.get("transcript") or [], voice_of, events), fresh)
+        return self._talkover[rec_id]
+
     def corrected_lines(self, rec_id: str) -> dict[int, int | None]:
         """The lines of a recording's transcript that a person said somebody else said (by their
         number), each with the voice the machine has for it (None: nobody). Only those whose
@@ -581,24 +645,44 @@ class Entry:
             self._participants = {"names": [person["name"] for person in found.values() if person["named"]], "count": len(found), "toConfirm": asked}
         return self._participants
 
-    def statistics(self) -> dict:
+    def statistics(self, talk_over: bool = True) -> dict:
         """Who spoke how much in this session (stats.py): worked out once for the session as it
-        is, from its transcripts and speaker turns, the turns a model heard in the sound and
-        what was read off a meeting's screen."""
-        if self._statistics is None:
+        is, from its transcripts and speaker turns, the turns a model heard in the sound, what
+        was read off a meeting's screen, and the places where somebody started while somebody
+        else was speaking (``talkover_events``; its ``talkOver`` says ``pending`` while those of
+        a recording are still to be found with the level of the sound). ``talk_over=False``
+        leaves those out, which take the most working out: notes.md and the exports, which
+        don't show them, are written from that."""
+        if (self._statistics if talk_over else self._plain_statistics) is None:
             recs = self.session.get("recordings", [])
             evidence = naming.section(self.sidecar)["evidence"]
             screens = {r["id"]: {"tiles": self.screen_read(r["id"])["tiles"], "measured": evidence.get(r["id"], {}).get(naming.SCREEN)}
                        for r in recs if self.screen_read(r["id"]) is not None}
             try:
-                self._statistics = stats.session_statistics(
+                over = {}
+                for r in recs if talk_over else []:
+                    try:
+                        found = self.talkover_events(r["id"])
+                    except Exception:  # noqa: BLE001 - the other figures stand without these
+                        log.exception("Where people started over each other in %s/%s could not be found", self.id, r["id"])
+                        found = None
+                    if found is not None:
+                        over[r["id"]] = found
+                figures = stats.session_statistics(
                     self.session, durations={r["id"]: self.audio_duration_ms(r) for r in recs},
                     heard={r["id"]: self.audio_turns(r["id"]) for r in recs if self.audio_turns(r["id"])}, screens=screens,
-                    corrected={r["id"]: set(self.corrected_lines(r["id"])) for r in recs})
+                    corrected={r["id"]: set(self.corrected_lines(r["id"])) for r in recs},
+                    talk_over={rid: events for rid, (events, _) in over.items()} if over else None)
+                if over:
+                    figures["talkOver"]["pending"] = not all(fresh for _, fresh in over.values())
             except Exception:  # noqa: BLE001 - the figures are an extra: a session is saved and shown without them
                 log.exception("The statistics of session %s could not be worked out", self.id)
-                self._statistics = stats.session_statistics({})
-        return self._statistics
+                figures = stats.session_statistics({})
+            if talk_over:
+                self._statistics = figures
+            else:
+                self._plain_statistics = figures
+        return self._statistics if talk_over else self._plain_statistics
 
     def audio_file(self, rec: dict) -> Path | None:
         """The recording's audio on disk. While a renamed file (.aac -> .m4a) is still on its way,
@@ -1163,7 +1247,7 @@ class Library:
         entry = Entry(id=base["id"], folder=folder, session=effective, sidecar=sidecar)
         # Render first, so a problem shows up before anything is half-written.
         md = fmt.session_markdown(effective, include_transcript=True, model_names=entry.model_names(), limitations=entry.limitations(),
-                                  statistics=entry.statistics())
+                                  statistics=entry.statistics(talk_over=False))
         folder.mkdir(parents=True, exist_ok=True)
         if sidecar_changed or not (folder / SIDECAR).exists():
             self._write_sidecar(folder, sidecar)
@@ -1260,6 +1344,8 @@ class Library:
             sidecar["transcripts"].pop(rec["id"], None)
             if isinstance(sidecar.get("turns"), dict):
                 sidecar["turns"].pop(rec["id"], None)  # the speaker turns heard in the old audio
+            if isinstance(sidecar.get("talkover"), dict):
+                sidecar["talkover"].pop(rec["id"], None)  # and what was found in them
 
     def commit_audio(self, session_id: str, name: str, tmp: Path) -> None:
         """Moves a fully received upload into place (atomically) and tidies up after it."""
@@ -1826,6 +1912,27 @@ class Library:
                 sidecar.pop("turns", None)
             self._write(entry.folder, self._base(entry), sidecar)
 
+    def set_talkover(self, session_id: str, rec_id: str, found: dict | None) -> None:
+        """Keeps the places in a recording where somebody started while somebody else was
+        speaking, ``{"at", "key", "levels", "events"}`` (App.see_to_talkover; ``None``: forgets
+        them). ``key`` stands for what they were found in (talkover.key): once the recording's
+        turns or words are others, they are found again."""
+        with self._lock:
+            entry = self.require(session_id)
+            if entry.recording(rec_id) is None:
+                raise NotFound(f"no recording {rec_id} in session {session_id}")
+            sidecar = copy.deepcopy(entry.sidecar)
+            kept = sidecar.get("talkover") if isinstance(sidecar.get("talkover"), dict) else {}
+            if found is None:
+                kept.pop(rec_id, None)
+            else:
+                kept[rec_id] = copy.deepcopy(found)
+            if kept:
+                sidecar["talkover"] = kept
+            else:
+                sidecar.pop("talkover", None)
+            self._write(entry.folder, self._base(entry), sidecar)
+
     def set_screen_read(self, session_id: str, rec_id: str, read: dict) -> None:
         """Keeps what was read off a recording's picture (screenread.read)."""
         with self._lock:
@@ -2062,6 +2169,8 @@ class Library:
                 return False
             sidecar.get("transcripts", {}).pop(rec_id, None)
             sidecar.get("audio", {}).pop(rec["file"], None)
+            if isinstance(sidecar.get("talkover"), dict):
+                sidecar["talkover"].pop(rec_id, None)
             # Its slides, were there any, go with it, pictures and all.
             found = sidecar.get("slides") if isinstance(sidecar.get("slides"), dict) else {}
             pictures = slide_pictures({"slides": {rec_id: found.pop(rec_id)}}) if rec_id in found else set()

@@ -27,14 +27,20 @@ library, so the desktop can be used without the phone, on this computer or
   NVIDIA Parakeet TDT 0.6B v3 (fast) or Parakeet on the CPU; sentence-level lines with accurate
   start and end times.
 - **Meetings speaker by speaker** (optional; see [Speaker by speaker](#speaker-by-speaker-optional)):
-  BUT's Pandemonium with NVIDIA's Nemotron 3 Diarization transcribes each speaker separately, so
-  words said while someone else is talking are kept and every line says who spoke. It has
-  limitations of its own, which are shown wherever it is used, and runs in its own Python environment.
+  the hybrid has Cohere Transcribe 2.0 write a meeting's words, BUT's SE-DiCoW write them where
+  people talk at once and NVIDIA's Nemotron 3 Diarization say who spoke each one; BUT's
+  Pandemonium, with the same diarizer, transcribes each speaker separately. Either way words said
+  while someone else is talking are kept and every line says who spoke. Each has limitations of
+  its own, which are shown wherever it is used, and runs in Python environments of its own.
 - **Who is who** (see [Who is who](#who-is-who)): the voices of a recording get names from you,
   from the names a recorded meeting shows on its screen, from your microphone in a meeting you
   record on the Record page, and from voices you asked to have remembered. An imported video of a video call is read without asking and ends up with named
   speakers, also on a transcript by a model that doesn't tell voices apart. A name a machine gave
   is marked as such, with what it rests on, and is yours to change.
+- **Talking at once** ([Talking at once](#talking-at-once)): where somebody started while
+  somebody else was in the middle of speaking, counted for each person (and what came of it,
+  and whether they were louder than their usual), and marked in the transcript with what both
+  said, for the reader to judge.
 - **Summaries for the phone** (optional; Settings › Summaries for the phone): Google's Gemma 4
   26B, run by llama.cpp on the GPU, writes the phone's chapter and session summaries and answers
   its questions whenever the phone can reach this computer. The 14.6 GB download (llama.cpp's
@@ -101,6 +107,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
+| The optional hybrid model | `"nemotronPython"`, `"seDicowPython"` and `"coherePython"` in `config.json`, or `$AUDIOCOOL_NEMOTRON_PYTHON`, `$AUDIOCOOL_SE_DICOW_PYTHON` and `$AUDIOCOOL_COHERE_PYTHON` for one run (see [The hybrid](#the-hybrid)) |
 | Never loading a model on a GPU without room for it, for a server whose GPUs other programs use too | `$AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (see "Waiting for room instead" under [Hosting it on a server](#hosting-it-on-a-server)) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
@@ -248,7 +255,8 @@ a GPU has room. What wants a model waits instead, and has the first GPU to have 
   while it is queued: "Waiting for room on a GPU: 9.1 of the 12.0 GB it needs are free" (the most
   that one GPU has free; no GPU or anybody's work is named). Cancelling the job ends the wait.
   Before a speech job looks, the summary model is stopped unless it is writing a reply: a reply
-  for the phone may have kept it, or started it, since the job began.
+  for the phone may have kept it, or started it, since the job began. The hybrid engine's models
+  after its first wait where they are instead ("On a GPU it shares", under [The hybrid](#the-hybrid)).
 - With the setting, a model whose budget no GPU here can hold doesn't run on the GPUs at all: a
   job for it fails at once and says so. Some of a GPU's memory is never free (what the driver
   keeps, and the server's own CUDA context: about half a gigabyte is allowed for them), so a GPU
@@ -347,6 +355,25 @@ environment's Python is:
 docker run --rm -e HF_HUB_OFFLINE=0 -v audiocool-models:/models audiocool-desktop:1.1.0-cuda \
   python -m audiocool_desktop.model_volume fetch --into /models pandemonium
 docker run ... -e AUDIOCOOL_PANDEMONIUM_PYTHON=/models/pandemonium/venv/bin/python audiocool-desktop:1.1.0-cuda
+```
+
+The optional hybrid engine's three environments (NeMo's, SE-DiCoW's and Cohere Transcribe 2.0's,
+about 20 GB: each another PyTorch and Transformers than the image's) are carried the same way,
+with its four models, by the volume's `hybrid` part: made with the image's Python from
+`docker/requirements-pandemonium.lock` (NeMo's, without Pandemonium's code),
+`docker/requirements-sedicow.lock` and `docker/requirements-cohere.lock`, and SE-DiCoW's inference
+code (TS-ASR-Whisper, with BUT Speech@FIT's patch and decoding settings) put together beside its
+environment, every file checked by its SHA-256. One of SE-DiCoW's packages, meeteval, is built
+from source in C++ where its environment is made, so the `cuda` image has Debian's g++ as well.
+The part has nothing of Parakeet's or Pandemonium's. The server is told where the three Pythons
+are:
+
+```sh
+docker run --rm -e HF_HUB_OFFLINE=0 -v audiocool-models:/models audiocool-desktop:1.1.0-cuda \
+  python -m audiocool_desktop.model_volume fetch --into /models hybrid
+docker run ... -e AUDIOCOOL_NEMOTRON_PYTHON=/models/nemo/venv/bin/python \
+  -e AUDIOCOOL_SE_DICOW_PYTHON=/models/sedicow/venv/bin/python \
+  -e AUDIOCOOL_COHERE_PYTHON=/models/cohere/venv/bin/python audiocool-desktop:1.1.0-cuda
 ```
 
 `deploy/helm/audiocool` runs the image in Kubernetes, for several people behind a sign-in; its
@@ -672,10 +699,12 @@ would say something of somebody else's. Signed in, the jobs left in the server's
 for good and its unfinished streams aren't picked up: that library is nobody's.
 
 **Models.** The speech models and the summary model are the server's. A person chooses among
-those the server has (`status` "ready" in `/ui/api/info`'s models): naming one it hasn't, to
-transcribe with or as their default model, is refused, and a job doesn't download one. An
-admin's asking for one in the web UI lets the server fetch it, and is kept in its settings
-(`modelsAsked` in `config.json`) through a restart. Only an admin sees whether a model
+those the server has, which are the only ones it offers ([What is offered](#models)): naming one
+it hasn't through the API, to transcribe with or as their default model, is refused, and a job
+doesn't download one. On a models volume, a person's default model that isn't on it (taken off,
+say) gives way to the server's. An admin's naming one lets the server fetch it, where it can
+fetch models at all (on a models volume it is refused to an admin too), and is kept in its
+settings (`modelsAsked` in `config.json`) through a restart. Only an admin sees whether a model
 is loaded now (`loaded`), and whether the summary model is running and how long and how fast it
 last replied (`running`, `lastSeconds`, `tokensPerSecond` in `/ui/api/summaries`): those come of
 other people's work. Nor does anybody learn from what is theirs that somebody else is recording:
@@ -938,11 +967,49 @@ What was tried, on which open data, how it was scored and who or what checked ea
 | `qwen3-asr-1.7b` (default) | [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) + [Qwen3-ForcedAligner 0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf) | Punctuated text and forced word alignment | GPU (bf16), else CPU |
 | `parakeet-tdt-0.6b-v3` | [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Fast recognition and native word timing | GPU (bf16), else CPU |
 | `parakeet-tdt-0.6b-v3-cpu` | the same Parakeet | Keeps the GPU free; the default when there's no GPU | CPU (fp32) |
+| `hybrid` (optional) | [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) + [SE-DiCoW](https://huggingface.co/BUT-FIT/SE-DiCoW) + [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization), and the Qwen3 forced aligner | Meetings: punctuated text with speaker labels, lowercase without punctuation where people talk at once. Only there once [set up](#the-hybrid) | GPU only (bf16), in three environments of its own |
 | `pandemonium` (optional) | [Pandemonium](https://huggingface.co/BUT-FIT/Pandemonium) + [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) | Meetings: each speaker transcribed separately, with speaker labels; lowercase text without punctuation. Only there once [set up](#speaker-by-speaker-optional) | GPU only (bf16), in its own environment |
 
 The first three run through Hugging Face Transformers 5.18 (no NeMo, no system ffmpeg). Qwen3-ASR
 writes punctuated, cased text but no times, so the Qwen3 forced aligner places every word (80 ms
 resolution); Parakeet's transducer gives token times itself.
+
+**What is offered.** The server offers only the models that are there to run: `/api/v1/ping`,
+the web UI's model pickers and Settings list those and no others, so that nobody picks a model
+the server would first have to download, or can't have at all.
+
+- **On a models volume** (in a container or a cluster: `$HF_HOME` is the volume's `huggingface/`
+  folder, with the volume's manifest, `audiocool-models.json`, beside it; [In a
+  container](#in-a-container)), the models whose every repository the manifest lists as a speech
+  model the volume was filled with. A volume with Qwen3-ASR and its aligner and without Parakeet
+  offers Qwen3-ASR and neither Parakeet. A part's repositories don't count: they are at the
+  revisions the server pins for what loads them, and a speech model is loaded by its name, so
+  the hybrid engine's copy of the aligner doesn't make Qwen3-ASR there without the aligner as a
+  speech model too. Such a server never downloads a model.
+- **On a computer of its own**, the models whose files are in its model cache
+  (`desktop/.cache/huggingface`, or `$HF_HOME`), however they got there, and its default model,
+  which it downloads as it starts (with `--no-prefetch`, at its first transcription). So a fresh
+  install offers its default model alone, Qwen3-ASR where there is a GPU and the CPU Parakeet where
+  there isn't, and another once its files are in the cache. With `HF_HUB_OFFLINE=1` it downloads
+  nothing, and offers only what its cache holds.
+- **An optional engine with environments of its own** (Pandemonium, the hybrid engine) is offered
+  wherever those environments are set up, as before: its workers fetch their own models on first
+  use, and in a cluster its environments are on the volume only with its part.
+
+The default model is one of those offered, while any is: the one chosen in Settings, if it is
+offered, else the first that runs on the GPU where there is one, on the CPU where there isn't. A
+model that tells speakers apart (the hybrid engine, Pandemonium) is the default only if it is
+chosen, or nothing else is offered. A model that isn't offered can still be named through the API:
+the single-user app downloads it for that job, as it did; on a server people sign in to only an
+admin's asking lets it be fetched ([Each person's space](#each-persons-space)). A server that
+downloads no model (on a models volume, or offline) refuses it to anybody, with a 400 that says it
+isn't on the server, in `transcribe` and in Settings alike; a default chosen before it was taken
+off gives way to the first offered, and a job queued for it then ends with that error. Where
+nothing is offered (a volume filled without a speech model), a default is still named, which isn't
+there: a transcription asked for without a model is refused the same way, and saving Settings
+leaves the default as it was. To add one to a single-user install, make it the default
+(`"defaultModel"` in `config.json`, say `"parakeet-tdt-0.6b-v3"`) and start the server again: it
+is downloaded as the server starts, and offered from then on, whichever model is the default.
 
 **Pipeline.** PyAV (bundled FFmpeg) decodes the AAC (ADTS or MP4) to 16 kHz mono (a stereo
 recording is mixed down here; the stored file keeps its channels) → Silero VAD
@@ -1066,6 +1133,161 @@ real time (11 s clip in 9 s). Reproduce with `./run.sh benchmark --rows 0 1 2`
 (`pip install whisper-normalizer` adds the second WER column).
 
 ### Speaker by speaker (optional)
+
+Two optional models are for meetings, `hybrid` and `pandemonium`. An ordinary recognizer writes
+one stream of words, so where two people talk at once it loses most of what the second one says.
+Both are told who speaks when by
+[Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (NVIDIA), keep
+words said under another voice, and give every line its speaker. Qwen3-ASR stays the default.
+Where both are set up, the hybrid is the one that tells the voices apart in other models'
+transcripts ([Words by one model, voices by another](#words-by-one-model-voices-by-another)).
+
+#### The hybrid
+
+`hybrid` puts three models' work together.
+[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Cohere Labs)
+writes the words, in Qwen3-ASR's place in the desktop's own pipeline: the same speech detection,
+chunks of at most 30 s, English, verbatim (as spoken), greedy decoding, and the Qwen3 forced
+aligner's word times. The diarizer says who speaks when, with the setting Pandemonium's engine
+uses. [SE-DiCoW](https://huggingface.co/BUT-FIT/SE-DiCoW) (BUT Speech@FIT), a Whisper model that
+is told where each speaker talks, writes every speaker separately, decoded as its publishers'
+benchmark decodes it. The two transcripts are joined by four rules (`engines/hybrid_join.py`):
+
+1. Two or more people are talking at once wherever the diarizer gives two or more speakers a
+   probability of at least 0.5 in the same 10 ms frame; two such stretches less than 0.5 s
+   apart are one.
+2. Every SE-DiCoW segment that touches such a stretch is kept whole, as its speaker's, with its
+   words spread over it by their length. SE-DiCoW's other segments are left out.
+3. Cohere's words whose middle falls inside a kept segment are dropped. Each of the others goes
+   to the speaker the diarizer finds likeliest over the word.
+4. The words are put in the order they start.
+
+Cohere Transcribe makes the fewest errors on words said alone of any model measured here, and
+SE-DiCoW loses far fewer of those said under another voice, so each writes where it does better.
+SE-DiCoW isn't run on a recording where nobody talks at once.
+
+**Measured.** Word error on twelve AMI meetings recorded by one distant microphone (72,857
+words) and on the headset mix of six of them (34,201 words), where every word of every speaker
+counts, those said while someone else was talking included:
+
+| | Distant microphone | Headset mix |
+|---|---|---|
+| Qwen3-ASR 1.7B (the default) | 19.35 % | 11.05 % |
+| Cohere Transcribe 2.0 alone, in the same pipeline | 16.84 % | 11.30 % |
+| Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % |
+| the hybrid | 14.19 % | 8.60 % |
+| the same, when a word given to the wrong speaker counts as an error | 17.70 % | 9.77 % |
+| the hybrid as the desktop runs it | 14.18 % | 8.59 % |
+| the same, when a word given to the wrong speaker counts as an error | 17.69 % | 9.75 % |
+
+Of the hybrid's words said alone 9.5 % were wrong (Qwen3-ASR's 10.5 %), and of those said under
+another voice 27.9 % (44.6 %). These are the figures of the evaluation that chose the join's
+setting on four other meetings ([docs/EVALUATION.md](../docs/EVALUATION.md#meetings-on-the-desktop)).
+The desktop's engine, run on the same recordings one at a time as its jobs run them, differs
+from it only in some of SE-DiCoW's words, because the evaluation decoded several recordings'
+speakers together ([docs/EVALUATION.md](../docs/EVALUATION.md#the-hybrid-as-the-app-runs-it)).
+On one RTX A5000 it took about 5 minutes for each hour of meeting, every model loaded
+for each recording, and at most 11.3 GB of the GPU's memory, in the aligner.
+
+**Limitations.** As with Pandemonium (below), this list is shown where the model is chosen, above
+every transcript it made and at the top of that transcript's exports, and kept with the transcript:
+
+- Where two or more people talk at once the words are SE-DiCoW's, and so are those of each
+  stretch of one person's speech around such a moment (in AMI's meetings, nearly half of all the
+  words): lowercase, with no punctuation. Everywhere else they are Cohere Transcribe 2.0's, with
+  capitals and punctuation.
+- It takes no glossary: names and uncommon terms can't be spelled out for it, as they can for
+  Qwen3-ASR.
+- At most eight speakers. One person can be split into two or two merged into one, and the
+  words of anyone it misses are given to someone else.
+- Speaker labels are machine guesses, least reliable where people talk at once. Words spoken over
+  someone else, and short interjections such as "yeah", are also the words it gets wrong most.
+- English only.
+- Its measured accuracy (14.18% word error on AMI's held-out meetings, against Qwen3-ASR's
+  19.35%) may flatter it: SE-DiCoW and the diarizer were trained on other AMI meetings, so
+  recordings from elsewhere may score worse.
+- It needs an NVIDIA GPU with about 12 GB free, and three Python environments of its own. Each
+  of its three models has as long as the recording lasts, and ten minutes more, to do its part;
+  one that takes longer is stopped, and the job fails.
+
+The figures are from the evaluation above; the rest is from the models' cards, which say more,
+or was measured on AMI. Of the 19,762 segments SE-DiCoW wrote in the desktop's run on AMI (22
+recordings), one had a capital letter (an "I"), three an apostrophe, and none a full stop, comma
+or question mark. Cohere Transcribe takes no prompt or list of terms, and
+SE-DiCoW is given none. The diarizer's card says it handles up to eight speakers; a word it
+heard nobody say goes to the speaker it finds likeliest. On the held-out meetings, words of a
+short acknowledgement ("yeah", "okay", "right", up to three words) were wrong 40 % of the time,
+other words said under another voice 24 % and the rest 6.5 % (deleted or replaced; insertions
+aside). SE-DiCoW's card lists AMI among its training data, and the
+diarizer was trained on AMI's training and development meetings. Cohere Transcribe is made for
+14 languages, but SE-DiCoW's training data are English, and the hybrid asks both for English.
+
+**Lines and speakers.** As Pandemonium's (below): each speaker's words are cut into lines
+separately from the other speakers', so a line never mixes two people, and where people talk at
+once their lines overlap in time. Cohere's words keep their capitals and punctuation, so a line
+can change style in the middle. The words' times are the aligner's, and SE-DiCoW's are spread
+over each of its segments by length. Voices are numbered in the order their lines start.
+
+`audiocool-desktop.json` keeps a speaker turn for each line and the voices, as it does for
+Pandemonium's transcripts, and, beside the transcript, what the diarizer heard (`turns`, in [In
+the files](#in-the-files)): its own turns, `[start ms, end ms, voice]` in the order they start,
+in the voices the lines have, two voices' turns that overlap kept as they are; and the stretches
+where two or more people talk at once, `"overlaps": [[1200, 1500, [0, 1]], ...]` (start, end and
+the voices speaking there). A voice can have turns and no lines. In the hybrid's own transcripts
+those turns are what the places where somebody starts while somebody else is speaking are found
+in ([Talking at once](#talking-at-once)); the voice library and the speaking times go by the
+lines. Where another model wrote the words, the turns give its lines their speakers ([Words by
+one model, voices by another](#words-by-one-model-voices-by-another)). Where the diarizer hears
+nobody, no turns are kept, by the transcription or by a run for the turns alone, and every line
+is one voice's.
+
+**Setting it up.** `run.sh` doesn't install it. Its three models need three different versions of
+PyTorch and Transformers, none of them the desktop's, so each gets an environment of its own and
+the desktop runs a worker there (`audiocool_desktop/engines/hybrid_worker.py`) as a separate
+process, for each part of each recording in turn; the aligner runs in the desktop's own process,
+once Cohere's worker has ended:
+
+```sh
+cd desktop
+tools/setup_hybrid.sh        # into desktop/.cache/hybrid, or name another folder
+```
+
+That makes three Python 3.12 environments, each installed from a lock that gives every package's
+file with its SHA-256 (pip's `--require-hashes`, as the models volume installs them): `nemo` for
+the diarizer (6 GB, Pandemonium's packages, `docker/requirements-pandemonium.lock`), `sedicow`
+(3.4 GB, the 108 packages of `tools/sedicow-requirements.txt`: those BUT run SE-DiCoW with, at
+their versions, with PyTorch 2.13 for CUDA 13.0) and `cohere` (6.5 GB, the 55 of
+`tools/cohere-requirements.txt`: Transformers 5.27.1 and PyTorch 2.8 for CUDA 12.8). These are
+the hybrid's only packages; the desktop's own environment gets none. It fetches TS-ASR-Whisper,
+BUT's code that runs SE-DiCoW, at a fixed commit, with BUT's patch and decoding settings, each
+checked by its SHA-256, and downloads the four models (10.8 GB, fixed revisions) into the model
+cache. The workers download nothing: they run offline, every library in them told so before it
+is loaded, and one whose model files aren't in the cache says so (running the script again
+fetches them). They check every model file's SHA-256 each time they load it, load the models
+from those files and nothing else, and load checkpoints as data only. It needs curl, patch, a C++
+compiler (meeteval, which SE-DiCoW's code imports, is built from source) and uv or Python 3.12,
+on Linux with an NVIDIA driver recent enough for CUDA 13 (it was run with 595, and has not been
+tried under WSL). Then add the three lines the script prints to `config.json`,
+`"nemotronPython"`, `"seDicowPython"` and `"coherePython"`, or set `$AUDIOCOOL_NEMOTRON_PYTHON`,
+`$AUDIOCOOL_SE_DICOW_PYTHON` and `$AUDIOCOOL_COHERE_PYTHON` for one run, and start the desktop
+again. It is on offer only when all three are set and there: then it is in `/api/v1/ping`, in
+the model picker and in Settings, and it is the default only if you make it so. If the GPU runs
+out of memory the job fails and says so: this model isn't retried on the CPU. Using the models
+means taking on their licences, Apache-2.0 for Cohere Transcribe, SE-DiCoW and the aligner, and
+the OpenMDW License Agreement 1.1 for the diarizer (see [NOTICE](../NOTICE)).
+
+**On a GPU it shares.** Each of its models lets go of the GPU when it is done, and another
+program may take the GPU before the next one is loaded. On a server set to wait for room
+("Waiting for room instead", under [Hosting it on a server](#hosting-it-on-a-server)), each of
+the three models and the aligner waits, before it is loaded, until the GPU has room for it
+(about 7.5 GB for SE-DiCoW and for Cohere Transcribe, 12 GB for the aligner, and for the
+diarizer 1.5 GB and 1 MB for each second of the recording, 5 GB for an hour). The job says what
+it waits for, and waits where it is: put off, it would have to do its first parts again. A run
+for the turns alone looks only for the room the diarizer needs. While it transcribes a
+recording, on any server, the summary model keeps off that GPU: a phone's reply goes to another
+GPU with room, or is asked again shortly.
+
+#### Pandemonium
 
 `pandemonium` is for meetings. An ordinary recognizer writes one stream of words, so where two
 people talk at once it loses most of what the second one says.
@@ -1267,10 +1489,11 @@ corrected turns, is dropped by it too, and found again when who is who is worked
 
 Qwen3-ASR's text has capitals, punctuation and the glossary's terms, and doesn't say who spoke.
 The optional speaker engine ([Speaker by speaker](#speaker-by-speaker-optional)) tells the voices
-apart and writes lowercase text without punctuation. So when that engine is set up, a recording
-gets both: the default model's transcript, and then the engine run on the same audio for its
-speaker turns alone, a job of its own ("Telling voices apart") that is queued by itself when a
-transcription ends. That goes for any recording that a model which doesn't tell speakers apart
+apart and writes lowercase text without punctuation (Pandemonium all of it, the hybrid where
+people talk at once). So when that engine is set up, a recording gets both: the default model's
+transcript, and then the engine run on the same audio for its speaker turns alone, a job of its
+own ("Telling voices apart") that is queued by itself when a transcription ends. Of the hybrid
+only the diarizer is run for it. That goes for any recording that a model which doesn't tell speakers apart
 has just transcribed and that has no speaker turns, or only a screen's: an imported audio or
 video file, what the phone sent, a recording made on the Record page. No picture is needed.
 
@@ -1293,8 +1516,8 @@ video file, what the phone sent, a recording made on the Record page. No picture
   done here and whether it has been: `{"possible", "done", "automatic", "recordings":
   {"<id>": {"possible", "done", "why"}}}`. It takes the recording's audio and a transcript
   made on the desktop by a model that doesn't tell speakers apart: a recording with only the
-  phone's own transcript is transcribed here first, and a transcript Pandemonium wrote has
-  its own speakers. `"autoTellVoices": false` in `config.json` (or `PUT /ui/api/settings`)
+  phone's own transcript is transcribed here first, and a transcript Pandemonium or the hybrid
+  wrote has its own speakers. `"autoTellVoices": false` in `config.json` (or `PUT /ui/api/settings`)
   stops the job being queued by itself; asking still works.
 - **The phone** is told of transcriptions only, and takes its transcript when that job ends,
   which is before the lines are cut by voice.
@@ -1693,7 +1916,10 @@ recording, and a match's `pieces` how like the stored voice each ten-second piec
 is. The thresholds are applied when the page is shown (`naming.py`), not when the evidence is
 kept. The top-level `turns` is what the speaker engine heard in a recording when it was run
 for its turns alone, the voices as it numbers them: it stays when the transcript is replaced,
-and is dropped with the transcript when the recording's audio is replaced by other audio.
+and is dropped with the transcript when the recording's audio is replaced by other audio. The
+hybrid writes it with its own transcripts too, its diarizer's turns in the voices of its lines,
+and adds `"overlaps": [[1200, 1500, [0, 1]], ...]`, the stretches where two or more people talk
+at once and the voices speaking there ([The hybrid](#the-hybrid)).
 
 In `session.json`, a voice named by a machine carries where the name came from, `{"id": 1000,
 "name": "Ada Lovelace", "nameSource": "screen"}` (`microphone`, `voiceprint`, `screen`, or
@@ -1701,7 +1927,7 @@ several that agree joined by `+`, as `voiceprint+screen` or `microphone+voicepri
 that is one of several at a tile carries the tile's name,
 `{"id": 1001, "room": "Ada Lovelace"}`. A recording whose speakers didn't come from the model
 that wrote its transcript says what told them apart: `"speakersFrom": "screen"`, or the id of
-the model whose turns they are (`"pandemonium"`). Its `speakers` then has a turn for each line
+the model whose turns they are (`"pandemonium"`, `"hybrid"`). Its `speakers` then has a turn for each line
 that is somebody's, in the lines' order, and none for a line that is nobody's. The app ignores
 the three fields, and a name without the mark is a person's.
 
@@ -1717,6 +1943,104 @@ session, in use or not: none of those numbers is made again.
 Reading a screen, telling voices apart and matching voices are jobs like transcriptions, in the
 same queue (shown on the Jobs page and the session page); the phone is told of transcriptions
 only. So is finding the slides ([Slides](#slides)).
+
+## Talking at once
+
+People in a meeting talk at once all the time, and most of it is nothing: "mm-hmm" while
+somebody speaks, two people starting together after a silence, somebody coming in on the last
+word of a sentence. What is left is somebody starting while somebody else is in the middle of
+speaking. Sometimes that is called for (a mistake caught in time, an answer somebody was
+waiting for) and sometimes it isn't, and which it was is in the words and the room. So the
+session page gives the facts and leaves the judging to the reader: in the Stats tab, how often
+each person started while somebody else was speaking and what came of it; in the transcript, a
+mark at each place, with what both of them said.
+
+**What counts.** It needs speaker turns in which two people can speak at once: the speaker
+engine's ([Speaker by speaker](#speaker-by-speaker-optional), and [Words by one model, voices by
+another](#words-by-one-model-voices-by-another)), or the phone's. In turns where nobody does (one
+stream of words given to voices by a meeting's screen alone, say), the only places found are
+those where somebody came in during a pause of somebody else's, and the Stats tab says so. A
+place is where somebody (B) starts to speak while somebody else (A) is speaking, a pause of up
+to a second not counting as a stop, and:
+
+- A started at least 0.3 s before. Two people who start within that of each other started
+  together, and neither came in over the other.
+- A goes on for at least 0.2 s after B starts. Coming in on somebody's last word is not
+  starting while they speak.
+- B says something other than "yeah", "mm-hmm", "right", "okay" and the like, which say "go on"
+  and don't ask for the floor. Sound with no words in the transcript (a laugh, a cough) is not
+  counted either, nor is a voice the speaker engine heard that has no line in the transcript:
+  it neither comes in on anybody nor is come in on.
+- Where several people are speaking, A is the one who has been speaking longest. Voices given
+  one name are one person: one person heard as two voices is one person speaking on, and
+  neither comes in on themselves nor stops for themselves.
+
+What came of it: A stopped within 2 s and B went on for at least another second; B stopped
+within 2 s and A went on; or neither, when both went on speaking or both stopped together.
+
+**How loud.** B's level while both spoke is compared with B's own usual level when speaking
+alone in the same recording, and "louder" is 6 dB or more above it: on AMI's headset
+microphones, a person starting to speak with nobody else speaking was no more than 6.5 dB above
+their usual level nearly nine times in ten. One microphone hears both people together, so B's
+level is what the sound rose by when B came in: where A got louder too, that counts as B's, and
+where the overlap is too short or the sound didn't rise there is no figure (at about four places
+in ten). B is compared with B and not with A, because somebody sitting nearer the microphone
+sounds louder than somebody further away who speaks as loud. A meeting recorded on the Record
+page has no level figures: its two channels are your microphone and the meeting app's sound, in
+which the app has evened out everybody's level.
+
+**On the page.** The Stats tab has a row for each person: *Came in*, how often they started
+while somebody else was speaking; *Other stopped* and *They stopped*, of those; *Louder*, of
+those whose level could be measured, how often they were louder than usual; and *Came in on
+them*, how often somebody else started while they were speaking. In the transcript, the line
+somebody came in with begins with a mark, "while Ada spoke". Clicking it shows what Ada was
+saying for a few seconds either side of the moment (a bar where the other came in), the first
+words of the one who came in, who stopped and how soon, and their level; "Play from just
+before" plays from 2 s before. The Stats tab counts the places the transcript marks: one where
+either of the two has no words in the transcript within about 3 s of the moment is neither
+counted nor marked (3 of the 1,822 places found in AMI's sixteen meetings).
+
+**When it is worked out.** After a transcription, telling voices apart or reading a screen, and
+after a line is given to somebody else, its words are corrected or the phone sends the session
+again: on the worker, between jobs, once none of the session's own is waiting or running, one
+session between one job and the next. It takes the recording's sound, decoded once for the
+levels. Until it is done, the page works the places out from the transcript as it is, without
+levels, says that the levels are still being measured, and asks for them; so it does too when
+two voices are given one name, which makes them one person's.
+
+**Measured.** On twelve AMI test meetings by their distant microphone, with Nemotron 3
+Diarization's turns and the words of Cohere Transcribe 2.0 and SE-DiCoW together (the first row
+of [Meetings, on the desktop](../docs/EVALUATION.md#meetings-on-the-desktop)), against the same
+rules applied to AMI's own word-by-word transcript: 69 % of the places found were places there,
+and 59 % of its places were found. What came of it agreed at 84 % of the places found in both,
+and each person's counts in a meeting followed the transcript's closely (a correlation of 0.97).
+The hybrid engine's own jobs on those meetings found the same places but for one, with the same
+figures. Against each person's own headset microphone, "louder" was right at 58 % of the places it was
+said, and said at 68 % of the places where the headset had them louder (of the places with a
+figure from both). On ICSI's meetings (the rules applied to their own word times), whose
+annotators marked each sentence that was cut off, A's sentence was marked so at 18 % of the
+places where A stopped and B went on, against 10 and 14 % of the others. The thresholds were
+chosen on other meetings of the two corpora before the test meetings were scored. The method,
+who checked what, and the research the rules rest on (conversation analysis on overlapping
+talk, and interruptions in meeting corpora) are in
+[docs/EVALUATION.md](../docs/EVALUATION.md#talking-at-once).
+
+**In the files.** `audiocool-desktop.json` keeps what was found in each recording:
+
+```
+"talkover": {"<recording id>": {"at": 1790000000000, "key": "3f9c0a1b2c3d4e5f", "levels": true,
+             "events": [{"s": 61200, "e": 62400, "by": 1001, "over": 1000, "aEnd": 62400, "bEnd": 70100,
+                         "outcome": "took", "usualDb": 7.2, "otherDb": -1.5}]}}
+```
+
+`s` is where B (`by`) started while A (`over`) was speaking, `e` where the first of them
+stopped, `aEnd` and `bEnd` where each stopped; `outcome` is `took` (A stopped), `tried` (B
+stopped) or `both`; `usualDb` is B's level against B's usual level and `otherDb` against A's
+just before, null where it can't be told; `levels` says whether the sound's level was measured.
+`key` stands for the speaker turns, the words and the sound they were found in, with the
+rules: when any of those changes the places are found again, and what is kept for another key
+is not used. `session.json` doesn't have them and the phone isn't told; the voices are the
+session's, so the names are whatever the voices are called now.
 
 ## The recap
 
@@ -1992,8 +2316,10 @@ adapters, the one with the default route first.
  "streams": {"formats": ["pcm_s16le"], "max": 4}}
 ```
 
-`summaries` is `null` until the summary model is downloaded (Settings). `models` has a fourth
-entry, `pandemonium`, once that optional model is [set up](#speaker-by-speaker-optional).
+`summaries` is `null` until the summary model is downloaded (Settings). `models` lists the models
+on offer, which are those there to run ([What is offered](#models)): on a fresh install, its
+default model alone. It has another entry, `hybrid` or `pandemonium`, for each of those optional
+models that is [set up](#speaker-by-speaker-optional).
 `streams` says that a recording can be sent as it is made (below), in which formats, and how
 many at once.
 
@@ -2075,8 +2401,8 @@ for desktop transcripts and is whatever the phone sent for its own.
 Transcript segments are `{"s": <ms>, "e": <ms>, "t": "<text>"}`, from the start of the
 recording's file, 2–20 s long, punctuated and cased.
 
-A transcript by the optional `pandemonium` model differs: its segments are lowercase without
-punctuation, one speaker each, as short as one word, in the order they start, and those of people
+A transcript by the optional `pandemonium` or `hybrid` model differs: its segments are lowercase
+without punctuation (the hybrid's only where people talk at once), one speaker each, as short as one word, in the order they start, and those of people
 talking at once overlap in time. Its recording carries `"speakers": [[<start ms>, <end ms>, <voice id>], ...]`,
 one turn for each segment in the same order, and the session carries `"voices": [{"id": 1000}, ...]`
 after any voices the phone sent: the fields the app writes for its own "who said what".
@@ -2226,7 +2552,12 @@ None in request/response shapes or status codes. Choices the contract left open:
   has room for the model just now).
 - Addition: `POST /api/v1/imports` (any audio or video file as a new session).
 - Addition: `voices` on the session and `speakers` on a recording in `GET /api/v1/sessions/{id}`,
-  for transcripts by the optional `pandemonium` model, which is then also listed in `ping`.
+  for transcripts by the optional `pandemonium` and `hybrid` models, which are then also listed
+  in `ping`.
+- `models` in `ping` lists only the models that are there to run ([What is offered](#models)),
+  not every model the server knows. A model that isn't listed can still be named in
+  `transcribe`, as before, except on a server that downloads no model (on a models volume),
+  which answers 400 with an `error` saying it isn't on the server.
 - Addition: `nameSource` on a voice whose name a machine gave, and `speakersFrom` on a recording
   whose speaker turns were made from a meeting's screen ([Who is who](#who-is-who)). Voices named
   on the desktop carry their `name`, as the app writes it.
@@ -2346,7 +2677,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   tabs: **Summary** and **Actions** ([The recap](#the-recap)); **Speakers**, each voice with its
   name, where the name came from, its share of the speaking, the names waiting to be confirmed and
   the screen's evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words,
-  turns, words a minute); **Notes**, where the session has notes, with their moments, photos of
+  turns, words a minute) and who started while somebody else was speaking ([Talking at
+  once](#talking-at-once)); **Notes**, where the session has notes, with their moments, photos of
   slides and the text read from them; and **Details**, about the transcript, the screen and the
   recording. What to know about a transcript (the model's limitations, stretches with sound but no
   words, somebody not in the recording) is a line each above it, and each can be put away. The
@@ -2404,7 +2736,11 @@ stand-in for its worker process, who is who (names given, what they outlive and 
 a voice; the resolver's rules, conflicts included; a meeting drawn frame by frame, its tiles,
 marks and labels found and read by a stand-in reader, speech measured against the marks,
 speakers told apart by the marks alone, an imported video ending up named; the voice library
-with tones for voices and a stand-in for the voiceprint model), the recap (an invented meeting
+with tones for voices and a stand-in for the voiceprint model), talking at once (the places and
+what came of them on turns and words written out by hand, what they are found in whichever way
+the speakers were told apart, the counts for each person, and a meeting through the app: its
+places kept with their level, counted, marked in the transcript, and found again when a line is
+given to somebody else), the recap (an invented meeting
 and a stand-in for the summary model: what is asked, a quote that isn't in the transcript, an
 owner who didn't say it, a time that doesn't exist, due dates, a long meeting read in parts,
 the phone's shape, the exports, an action item marked as done and still done when the recap is
@@ -2481,6 +2817,14 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   it), and the Jobs page's group for
   each meeting. `--shots DIR` saves screenshots. Needs Chrome or Chromium; Chrome is started
   muted.
+- `tools/talkover_check.py`: who started while somebody else was speaking
+  ([Talking at once](#talking-at-once)) on a session's page in headless Chrome (muted), against
+  a server with stand-in models and an invented meeting of three people, a tone for each: the
+  Stats tab's rows against the server's figures, a mark before each line somebody came in with
+  and none for a "yeah", a mark's card (both people's words, who stopped, the level, playing
+  from just before; put away by its mark, Escape and a click elsewhere), a line given to
+  somebody else and back, a narrow window, the dark theme, and a meeting from the phone whose
+  turns never overlap. `--shots DIR` saves screenshots. Needs Chrome or Chromium.
 - `tools/meeting_check.py`: records a meeting through the Record page in headless Chrome, sharing
   a tab that shows a drawn video call: the choice and what the page says, a share without sound,
   a meeting recorded with its sound (who is on which channel and when, the picture kept and read,
@@ -2536,6 +2880,12 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   `docker/requirements-pandemonium.lock`, which the models volume's `pandemonium` part installs
   in the image (NeMo from GitHub's archive of its commit, checked by its SHA-256 as well); run it
   again when the requirements change (it needs uv).
+- `tools/setup_hybrid.sh`: builds the three environments of the optional hybrid model and
+  fetches its code and models ([The hybrid](#the-hybrid)); `tools/sedicow-requirements.txt` and
+  `tools/cohere-requirements.txt` pin two of them (the third is Pandemonium's).
+  `docker/hybrid-lock.sh` writes the same pins, each package with its SHA-256, as
+  `docker/requirements-sedicow.lock` and `docker/requirements-cohere.lock`, each for Python 3.12
+  and with each package's index; run it again when the requirements change (it needs uv).
 
 ## Code map
 
@@ -2545,9 +2895,10 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/agents.py` | agents (MCP): the JSON-RPC messages at `/mcp` and the tools |
 | `audiocool_desktop/library.py` | library folders, merging desktop data into sessions, imports |
 | `audiocool_desktop/jobs.py` | SQLite job queue and the worker thread |
-| `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`; the optional `pandemonium.py` and the worker it runs in another environment, `pandemonium_worker.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
+| `audiocool_desktop/engines/` | models (`qwen3.py`, `parakeet.py`; the optional `pandemonium.py` and the worker it runs in another environment, `pandemonium_worker.py`; the optional `hybrid.py`, its worker `hybrid_worker.py` and its join, `hybrid_join.py`), VAD and chunking (`vad.py`), lines (`segmenter.py`) |
 | `audiocool_desktop/sessionfmt.py` | session.json validation, voices and speaker turns, Markdown/SRT/TXT exports |
 | `audiocool_desktop/naming.py` | who is who: what each source's evidence comes to, and which name a voice goes by |
+| `audiocool_desktop/talkover.py` | talking at once: where somebody starts while somebody else is speaking, what came of it and how loud, what a recording's places are found in, and their marks in the transcript |
 | `audiocool_desktop/recap.py` | a session's recap: what the summary model is asked, the checks on what it answers, the days of due dates, the recap as the phone's `summary` |
 | `audiocool_desktop/summaries.py` | the summary model: its download, llama.cpp's server and its life, replies as text (for the phone) or held to a JSON schema |
 | `audiocool_desktop/gpus.py` | which GPU a model goes on: the GPUs as nvidia-smi has them, the one with the most free memory that has room, waiting for one to have room (and, set so, for as long as it takes), and what a program started on it is told |

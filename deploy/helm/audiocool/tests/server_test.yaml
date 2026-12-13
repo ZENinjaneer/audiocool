@@ -43,6 +43,20 @@ tests:
           path: "spec.template.spec.initContainers[0].args"
           value: [text-reader, voiceprint, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
 
+  - it: waits an hour for the models Job, and isn't counted as stalled while it does
+    asserts:
+      - equal:
+          path: "spec.template.spec.initContainers[0].command"
+          value: [python, -m, audiocool_desktop.model_volume, wait, --into, /models, --timeout, "3600"]
+      - equal: {path: "spec.progressDeadlineSeconds", value: 4200}
+
+  - it: waits as long for the models Job as models.waitSeconds says
+    set:
+      models.waitSeconds: 7200
+    asserts:
+      - equal: {path: "spec.template.spec.initContainers[0].command[7]", value: "7200"}
+      - equal: {path: "spec.progressDeadlineSeconds", value: 7800}
+
   - it: is told how to verify a sign-in, and to take only the proxy's tokens
     set:
       auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
@@ -270,6 +284,37 @@ tests:
             - {name: tmp, mountPath: /tmp}
       - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
 
+  - it: runs the hybrid engine with the three environments the models Job made, and not Pandemonium
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, hybrid]
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_NEMOTRON_PYTHON, value: /models/nemo/venv/bin/python}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_SE_DICOW_PYTHON, value: /models/sedicow/venv/bin/python}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_COHERE_PYTHON, value: /models/cohere/venv/bin/python}
+      # Pandemonium isn't offered: its Python isn't named, nor is it on the volume.
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
+      # The server waits for the part, and its environments as this image's locks have them.
+      - equal:
+          path: "spec.template.spec.initContainers[0].args"
+          value: [text-reader, voiceprint, hybrid, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+      - equal:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          value:
+            - {name: library, mountPath: /library}
+            - {name: settings, mountPath: /settings}
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+
   - it: leaves the Pandemonium engine out when the volume hasn't it
     set:
       image.tag: 1.1.0-cuda
@@ -278,6 +323,9 @@ tests:
       - notContains:
           path: "spec.template.spec.containers[0].env"
           content: {name: AUDIOCOOL_PANDEMONIUM_PYTHON, value: /models/pandemonium/venv/bin/python}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: AUDIOCOOL_COHERE_PYTHON, value: /models/cohere/venv/bin/python}
 
   - it: tells the Pair page the address people open it by
     asserts:

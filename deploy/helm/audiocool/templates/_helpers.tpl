@@ -127,9 +127,11 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | replace 
 
 {{/* The models Job is named by a hash of its pod as rendered (templates/models-job.yaml) and of
      its own settings, so that anything that changes its pod, the image too, makes another Job (a
-     Job's pod can't be changed) and the same values on an upgrade leave the one that ran alone. */}}
+     Job's pod can't be changed) and the same values on an upgrade leave the one that ran alone.
+     Its pod's annotations count as its pod has them, so the settings are hashed without them: a
+     release without any keeps the name it had before there were any. */}}
 {{- define "audiocool.modelsJobName" -}}
-{{- $what := dict "args" (include "audiocool.modelArgs" .) "fill" .Values.models.fill "pod" (include "audiocool.modelsPod" .) -}}
+{{- $what := dict "args" (include "audiocool.modelArgs" .) "fill" (omit .Values.models.fill "podAnnotations") "pod" (include "audiocool.modelsPod" .) -}}
 {{- printf "%s-models-%s" (include "audiocool.fullname" . | trunc 45 | trimSuffix "-") (toJson $what | sha256sum | trunc 8) -}}
 {{- end -}}
 

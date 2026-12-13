@@ -49,6 +49,18 @@ tests:
       - notEqual: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
       - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-models-[0-9a-f]{8}$"}
 
+  # The server counts a part only at the revisions its image pins (model_volume.lacking), and an
+  # image built again under the same tag leaves the pod as it was: something that changes with each
+  # build on the pod (kind's up.sh puts the image's ID there) runs the Job again.
+  - it: is another Job for other annotations on its pod, which it carries
+    set:
+      models.fill.podAnnotations:
+        audiocool.test/image: "sha256:0123"
+    asserts:
+      - notEqual: {path: metadata.name, value: ac-audiocool-models-9b1a187d}
+      - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-models-[0-9a-f]{8}$"}
+      - equal: {path: spec.template.metadata.annotations, value: {audiocool.test/image: "sha256:0123"}}
+
   # Pandemonium's environment is made by the Job with the image's Python and lock: another image
   # is another Job already (above), which makes it again if the lock or the Python differ.
   - it: makes Pandemonium's environment when the part is named
@@ -60,6 +72,18 @@ tests:
       - equal:
           path: "spec.template.spec.containers[0].args"
           value: [text-reader, voiceprint, pandemonium, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+
+  # The hybrid engine's three environments, the same way, from the image's three locks.
+  - it: makes the hybrid engine's environments when the part is named
+    set:
+      image.tag: 1.1.0-cuda
+      gpu.enabled: true
+      models.parts: [text-reader, voiceprint, summaries, hybrid]
+    asserts:
+      - equal:
+          path: "spec.template.spec.containers[0].args"
+          value: [text-reader, voiceprint, summaries, hybrid, --speech, "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b"]
       - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
 
   - it: uses a mirror and a token when given them

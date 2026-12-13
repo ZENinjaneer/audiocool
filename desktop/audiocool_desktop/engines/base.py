@@ -41,6 +41,12 @@ class Result:
     line_voices: list[int] | None = None
     #: What else the engine wants kept with the transcript about its run (versions, GPU memory).
     engine_info: dict = field(default_factory=dict)
+    #: From an engine that hears who speaks when apart from the words it writes (a diarizer): its
+    #: speaker turns, ``[start ms, end ms, voice]`` with the voices of ``line_voices``, two voices'
+    #: turns overlapping where both speak. The app keeps them as a recording's turns (app.py).
+    turns: list[list[int]] | None = None
+    #: From such an engine: where two or more people speak at once, ``[start ms, end ms, [voice, ...]]``.
+    overlaps: list[list] | None = None
 
 
 QUALITY_INTERVAL_LIMIT = 100

@@ -539,6 +539,24 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 .line-pop .scope button:first-child { flex: none; padding-inline: 12px; }
 .line-pop .scope button { flex: 1; border: 0; background: none; padding: 5px 6px; border-radius: 7px; font: 550 12.5px/1.3 var(--font); color: var(--text-2); cursor: pointer; white-space: nowrap; }
 .line-pop .scope button[aria-checked="true"] { background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow-sm); }
+/* Where someone came in while someone else was speaking: a quiet mark before the line they came
+   in with, which opens a card with what both said then (app.js, "where someone came in"). */
+.over-mark {
+  display: inline-flex; align-items: center; gap: 3px; margin: 0 4px 0 0; padding: 0 6px 0 4px; height: 20px; vertical-align: 1px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken); color: var(--text-2);
+  font: 500 12px/1 var(--font); cursor: pointer; white-space: nowrap;
+}
+.over-mark:hover, .over-mark[aria-expanded="true"] { color: var(--text); border-color: var(--border-strong, var(--border)); }
+.over-mark svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.over-pop { width: min(400px, calc(100vw - 40px)); padding: 8px 6px 6px; }
+.over-pop .pop-head { padding: 2px 8px 8px; }
+.over-said { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 4px 8px; align-items: baseline; }
+.over-who { display: inline-flex; align-items: center; gap: 5px; font-weight: 620; font-size: 13px; white-space: nowrap; }
+.over-who .swatch { width: 8px; height: 8px; }
+.over-words { color: var(--text); font-size: 14px; line-height: 1.45; }
+/* The moment the other came in, in the words of the one who was speaking. */
+.came-in { display: inline-block; width: 2px; height: 1.05em; margin: 0 4px; vertical-align: -2px; border-radius: 1px; background: var(--warn); }
+.over-what { margin: 6px 8px 4px; color: var(--text-2); font-size: 13px; line-height: 1.45; }
 .pick-list { max-height: 228px; overflow-y: auto; overscroll-behavior: contain; }
 .pick-list .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-list .desc { display: inline; }
@@ -759,6 +777,14 @@ button.quote:hover .chip { color: var(--accent-text); }
 .stat-room .stat { border-top: 0; padding: 8px 0 8px 14px; }
 .stat-foot { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); line-height: 1.45; }
 .kv.totals { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); font-size: 13.5px; margin: 0 0 12px; }
+/* Starting while someone else speaks: a figure for each person in a column of its own. */
+.over-stats { margin-top: 22px; }
+.over-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.over-table th, .over-table td { padding: 6px 4px; border-top: 1px solid var(--border); text-align: right; vertical-align: baseline; }
+.over-table thead th { border-top: 0; color: var(--muted); font-weight: 500; font-size: 12px; line-height: 1.25; vertical-align: bottom; }
+.over-table tbody th { text-align: left; font-weight: 600; width: 30%; overflow-wrap: anywhere; }
+.over-table tbody th > span:last-child { overflow-wrap: anywhere; }
+.over-table .swatch { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: 1px; }
 .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 10px; align-items: center; height: 16px; }
 .bar-track { height: 8px; }
 .bar { height: 8px; border-radius: 0 4px 4px 0; background: var(--bar); min-width: 2px; }

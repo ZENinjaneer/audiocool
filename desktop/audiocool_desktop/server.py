@@ -64,7 +64,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match, Mount
 
 from . import APP_ID, API_VERSION, __version__
-from . import agents, media, models_cache, naming, netinfo, people, screen, screenread
+from . import agents, gpus, media, models_cache, naming, netinfo, people, screen, screenread, stats, talkover
 from . import sessionfmt as fmt
 from .app import App, Busy
 from .channels import mic_has_meeting
@@ -259,6 +259,32 @@ def picture_width(w: str | None) -> int | None:
     if not (w.isascii() and w.isdigit() and len(w) <= 5 and 16 <= int(w) <= SLIDE_WIDTH_MAX):
         raise BadInput(f"w must be a width of 16 to {SLIDE_WIDTH_MAX} pixels")
     return int(w)
+
+
+def talkover_info(entry: Entry) -> tuple[dict, bool]:
+    """For the session page: in each recording with speakers told apart, the places where
+    somebody started while somebody else was speaking, as the Stats tab counts them
+    (Entry.talkover_events), each where it is in the transcript with what both said then and
+    whether the one who started was louder than their usual (``louder``: None where that
+    couldn't be told); and whether those of a recording are still to be found with the level of
+    the sound. A place of a voice that is no longer the session's is left out, as stats.py
+    leaves it out of the counts. The marks are an extra: a recording whose marks can't be made
+    has none, and the page is shown all the same."""
+    person_of, _ = stats.people(entry.session)
+    out, pending = {}, False
+    for rec in entry.session.get("recordings", []):
+        try:
+            found = entry.talkover_events(rec["id"])
+            if found is None:
+                continue
+            events, fresh = found
+            out[rec["id"]] = [{**mark, "louder": talkover.louder(mark)} for mark in events
+                              if person_of.get(mark["by"]) is not None and person_of.get(mark["over"]) is not None
+                              and person_of[mark["by"]] != person_of[mark["over"]]]
+            pending = pending or not fresh
+        except Exception:  # noqa: BLE001 - the rest of the page stands without them
+            log.exception("Where people started over each other in %s/%s could not be marked", entry.id, rec["id"])
+    return out, pending
 
 
 def slides_info(entry: Entry) -> dict:
@@ -867,9 +893,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return space is not None and identity_of(request).admin
 
     def model_on_server(model: str, admin: bool) -> None:
-        """Signed in, a model a person names must be one the server has: it fetches none for
+        """A model a request names must be one the server can run. A server that fetches no model
+        (on a models volume, or with downloads switched off: Registry.fetches) refuses one that
+        isn't there, to anybody. Signed in, it must be one the server has: it fetches none for
         anybody but an admin (App.may_load), whose asking lets it (App.allow_fetch)."""
         spec = app.registry.get(model)
+        if spec is not None and not app.registry.fetches and not app.registry.there(spec):
+            raise BadInput(f"{spec.name} isn't on this server, which downloads no model: see /api/v1/ping for the ones it has")
         if space is None or spec is None or app.may_load(spec):
             return
         if not admin:
@@ -889,6 +919,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(model, str) or app.registry.get(model) is None:
             raise BadInput(f"unknown model {model!r}; see /api/v1/ping for the list")
         if body.get("model") is not None:
+            model_on_server(model, admin)
+        elif not app.registry.fetches and not app.registry.there(app.registry.get(model)):
+            # The default is one there to run while any is (Registry.default_id). With none there,
+            # the job could only fail: it is refused as the default named would be.
             model_on_server(model, admin)
         rec_ids = body.get("recordingIds")
         recs = entry.session.get("recordings", [])
@@ -1061,12 +1095,15 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not app.summaries.ready:
             return error(503, f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries for the phone)")
         # On a server people sign in to, while anybody records, the model keeps off the GPU of
-        # their live text, as a recap beside a recording does; where it can't now, the phone is
-        # told to ask again shortly (and meanwhile uses its own model).
+        # their live text, as a recap beside a recording does; and on any server, off the GPU of a
+        # recording the hybrid engine is transcribing, whose models let go of it between them
+        # (gpus.holding). Where it can't now, the phone is told to ask again shortly (and
+        # meanwhile uses its own model).
         root = app._root or app
-        beside = app._live_place() if app.signed_in and root.streams.busy else None
+        beside = [app._live_place()] if app.signed_in and root.streams.busy else []
+        beside += [("cuda", gpu) for gpu in gpus.held()]
         try:
-            text = await run_in_threadpool(app.summaries.reply, body["prompt"], max_tokens, beside)
+            text = await run_in_threadpool(app.summaries.reply, body["prompt"], max_tokens, beside or None)
         except NoRoom as e:
             log.info("Summary reply put off: %s", e)
             return error(503, f"{MODEL_NAME} has no room just now: try again shortly")
@@ -1104,6 +1141,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         session = fmt.validate_session(body["session"], expected_id=sid, repair_timing=True)
         files = fmt.validate_files(body.get("files", {}))
         needed = await run_in_threadpool(lib.put_session, session, files)
+        app.queue_talkover(sid)  # the phone's transcript or its speaker turns may be others
         return {"needed": needed}
 
     @api.get("/api/v1/sessions/{sid}")
@@ -1332,6 +1370,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     def ui_detail(entry: Entry) -> dict:
         jobs = app.jobs.for_session(entry.id)
         recs = entry.session.get("recordings", [])
+        over, pending = talkover_info(entry)
+        if pending:
+            app.queue_talkover(entry.id)  # found here without the level of the sound: the worker finds it with it
         return {
             "session": entry.session,
             "summary": session_summary(app, entry, jobs),
@@ -1358,6 +1399,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                        for name in entry.photo_names() if (entry.folder / name).is_file()},
             # The slides found in each recording's picture, by recording, once they have been looked for.
             "slides": slides_info(entry),
+            # Where somebody started while somebody else was speaking, by recording, with both
+            # people's words then (talkover.py); the counts for each person are in the statistics.
+            "talkover": over,
         }
 
     @api.get("/ui/api/sessions/{sid}")
@@ -1447,6 +1491,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if start is not None and (isinstance(start, bool) or not isinstance(start, int)):
             raise BadInput("s must be a number")
         seg = await run_in_threadpool(lib.edit_transcript_line, sid, rid, index, body["text"], start)
+        app.queue_talkover(sid)  # a line's words say whether somebody's start was a "yeah" or more
         return {"segment": seg}
 
     @api.put("/ui/api/sessions/{sid}/recordings/{rid}/speakers")
@@ -1730,9 +1775,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         base = fmt.safe_filename(s.get("title", ""), entry.id)
         names, limitations = entry.model_names(), entry.limitations()
         if ext == "md":
-            body, media, filename = fmt.session_markdown(s, True, names, limitations, entry.statistics()), "text/markdown", f"{base}.md"
+            body, media, filename = fmt.session_markdown(s, True, names, limitations, entry.statistics(talk_over=False)), "text/markdown", f"{base}.md"
         elif ext == "txt":
-            body, media, filename = fmt.session_text(s, names, limitations, entry.statistics()), "text/plain", f"{base}.txt"
+            body, media, filename = fmt.session_text(s, names, limitations, entry.statistics(talk_over=False)), "text/plain", f"{base}.txt"
         elif ext == "srt":
             recs = s.get("recordings", [])
             rec = entry.recording(recording) if recording else next((r for r in recs if r.get("transcript")), recs[0] if recs else None)
@@ -1957,9 +2002,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return ui_people()
 
     def live_models() -> list[str]:
-        """The models that can write live text: those that recognize a piece of audio by themselves."""
+        """The models that can write live text: those on offer that recognize a piece of audio by themselves."""
         reg = app.registry
-        return [m for m in reg.order if can_do_live(reg.specs[m].factory(reg.device_for(reg.specs[m])))]
+        return [m for m in reg.offered if can_do_live(reg.specs[m].factory(reg.device_for(reg.specs[m])))]
 
     @api.get("/ui/api/settings")
     def ui_settings(request: Request):

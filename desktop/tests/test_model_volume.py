@@ -259,6 +259,21 @@ def test_the_server_waits_for_what_its_values_name(tmp_path, monkeypatch, pinned
     assert mv.main(["wait", "--into", str(tmp_path), "--speech", f"{ASR}@{'e' * 40}"]) == 1
 
 
+def test_the_server_waits_for_a_part_at_the_revisions_its_image_pins(tmp_path, monkeypatch, pinned):
+    """A part filled at other revisions (an image whose pins moved, before its models Job has
+    fetched the new ones) isn't there: the server waits, rather than start on files its models
+    aren't loaded from. (Review, wave 6: only the part's name was looked at.)"""
+    Hub(monkeypatch)
+    fill(tmp_path, pinned)
+    assert mv.lacking(tmp_path, [pinned], []) == []
+    moved = mv.Part(pinned.name, pinned.what, (mv.HubRepo(OCR, "0" * 40, pinned.repos[0].files),))
+    assert mv.lacking(tmp_path, [moved], []) == ["tiny-ocr"]
+    data = mv.read_manifest(tmp_path)
+    data["parts"]["tiny-ocr"]["repos"] = {}  # nor at none
+    mv.save_manifest(tmp_path, data)
+    assert mv.lacking(tmp_path, [pinned], []) == ["tiny-ocr"]
+
+
 def test_the_volume_is_laid_out_as_the_server_looks_for_it(tmp_path):
     """The summaries folder is where Summaries looks for llama.cpp and the model (the chart mounts
     the volume's summaries/ there), and the real parts are the server's own pins."""
@@ -379,7 +394,8 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(mv, "CODE", mv.Download(archive.as_uri(), len(data), sha(data), mv.CODE.name))
     monkeypatch.setattr(mv.shutil, "disk_usage", lambda path: SimpleNamespace(total=10**12, used=0, free=10**12))
     model = HUB[OCR][OCR_REV]["config.json"][0]
-    part = mv.Part("pandemonium", "a stand-in", (mv.HubRepo(OCR, OCR_REV, {"config.json": (len(model), sha(model))}),), environment=True)
+    part = mv.Part("pandemonium", "a stand-in", (mv.HubRepo(OCR, OCR_REV, {"config.json": (len(model), sha(model))}),),
+                   environments=(mv.PANDEMONIUM,))
     monkeypatch.setattr(mv, "parts", lambda: {"pandemonium": part})
     Hub(monkeypatch)
     return part
@@ -389,7 +405,7 @@ def test_the_part_is_the_workers_pins_and_imports_no_torch():
     from audiocool_desktop.engines import pandemonium_worker
 
     part = mv.parts()["pandemonium"]
-    assert part.environment and not part.summaries
+    assert part.environments == (mv.PANDEMONIUM,) and not part.summaries
     assert {(r.repo, r.revision, name, size, digest) for r in part.repos for name, (size, digest) in r.files.items()} \
         == set(pandemonium_worker.FILES.values())
     # Filling and checking the volume runs in the server's own environment, which has no PyTorch to spare.
@@ -400,17 +416,46 @@ def test_the_part_is_the_workers_pins_and_imports_no_torch():
     assert done.stdout.strip() == "False", done.stderr
 
 
+def test_the_hybrid_part_is_its_workers_pins_and_has_nothing_of_parakeet_or_pandemonium():
+    from audiocool_desktop.engines import hybrid_worker
+
+    part = mv.parts()["hybrid"]
+    assert {(r.repo, r.revision, name, size, digest) for r in part.repos for name, (size, digest) in r.files.items()} \
+        == set(hybrid_worker.FILES.values())
+    # Nobody's Parakeet, nor Pandemonium's model or code: NeMo's environment is made from its lock alone.
+    assert not [r.repo for r in part.repos if "parakeet" in r.repo.lower() or r.repo == "BUT-FIT/Pandemonium"]
+    assert part.environments == (mv.NEMO, mv.SEDICOW, mv.COHERE) and not part.summaries
+    known = mv.environments()
+    assert known[mv.NEMO].lock == mv.LOCK and known[mv.NEMO].code == () and known[mv.NEMO].first == ("setuptools",)
+    assert known[mv.COHERE].lock.name == "requirements-cohere.lock" and known[mv.COHERE].first == ()
+    # SE-DiCoW's code is TS-ASR-Whisper at the worker's commit, with BUT's patch and settings from
+    # the Pandemonium archive the volume pins already, as tools/setup_hybrid.sh puts them together.
+    sedicow = known[mv.SEDICOW]
+    assert sedicow.lock.name == "requirements-sedicow.lock" and sedicow.first == ("setuptools", "wheel", "cython", "numpy")
+    (code,) = sedicow.code
+    assert (code.archive.url, code.archive.size, code.archive.sha256) == hybrid_worker.TS_ASR_WHISPER
+    assert code.path == "src" and code.folder == "TS-ASR-Whisper-" + hybrid_worker.TS_ASR_WHISPER[0].rsplit("/", 1)[1][:40]
+    assert {m.archive for m in code.members()} == {mv.CODE}
+    assert {m.name.split("/", 1)[1]: m.sha256 for m in code.members()} == hybrid_worker.TS_ASR_WHISPER_FROM_BUT
+    assert [to for _, to in code.adds] == ["configs/decode/bench_se_dicow.yaml"]
+    # Every lock the parts name is in the image (desktop/.dockerignore, Dockerfile).
+    for environment in known.values():
+        assert environment.lock.is_file(), environment.lock
+
+
 def test_the_environment_is_made_checked_and_listed(tmp_path, monkeypatch, environment):
     pip = Pip(monkeypatch)
     root = tmp_path / "volume"
     fill(root, environment)
 
-    # venv, then setuptools alone (binary), then the whole lock (built in the environment), then pip goes.
+    # venv, then setuptools alone (binary), then the rest of the lock (built in the environment), then pip goes.
     commands = [c for c, _ in pip.calls]
     assert commands[0][:5] == [str(mv.base_python()), "-m", "venv", "--copies", str(root / mv.PANDEMONIUM / "venv")]
     assert "--only-binary" in commands[1] and pip.requirements[0].startswith("setuptools==84.2.1 ")
-    assert "tinytorch" not in pip.requirements[0] and pip.requirements[1] == TINY_LOCK
-    assert "--no-build-isolation" in commands[2] and commands[2][commands[2].index("-r") + 1] == str(mv.LOCK)
+    assert "tinytorch" not in pip.requirements[0] and "setuptools" not in pip.requirements[1]
+    assert pip.requirements[0] + pip.requirements[1] == TINY_LOCK.split("\n", 1)[1]  # every line of the lock's, once
+    assert "--no-build-isolation" in commands[2] and "--only-binary" not in commands[2]
+    assert all(c[c.index("--index-url") + 1] == "https://pypi.org/simple" for c in commands[1:3])
     assert commands[3][3:] == ["uninstall", "--quiet", "--yes", "pip"]
     # The code is compiled where it is, as the server can't write there.
     assert commands[4][1:4] == ["-I", "-m", "compileall"] and commands[4][-1] == str(root / mv.PANDEMONIUM / mv.CODE_DIR)
@@ -580,3 +625,287 @@ def test_a_bundle_made_with_another_python_is_refused(tmp_path, monkeypatch, env
     with pytest.raises(SystemExit, match="made with Python"):
         mv.unpack(str(out), volume)
     assert sorted(p.name for p in volume.iterdir()) == []
+
+
+# ---- Parts with more than one environment, and an environment more than one part carries ----
+
+#: A second environment's lock, every package of it built (so no setuptools first, and no builds).
+OTHER_LOCK = """# another lock of the tests' own
+tinytransformers==5.27.1 \\
+    --hash=sha256:{a}
+    # from https://pypi.org/simple
+""".format(a="6" * 64)
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch, environment):
+    """Two parts that share an environment: "pandemonium" (the stand-in above) and "pair", which
+    carries that one and another, "other", as the hybrid carries NeMo's beside its own."""
+    lock = tmp_path / "lock" / "requirements-other.lock"
+    lock.write_text(OTHER_LOCK)
+    other = mv.Environment("other", "the other environment", lock, (), 1000, 1000)
+    known = mv.environments
+    monkeypatch.setattr(mv, "environments", lambda: known() | {"other": other})
+    pair = mv.Part("pair", "a stand-in with two environments", (), environments=(mv.PANDEMONIUM, "other"))
+    monkeypatch.setattr(mv, "parts", lambda: {"pandemonium": environment, "pair": pair})
+    return environment, pair
+
+
+def venvs(pip) -> list[str]:
+    return [c[-1] for c, _ in pip.calls if c[1:3] == ["-m", "venv"]]
+
+
+def test_an_environment_two_parts_carry_is_made_once(tmp_path, monkeypatch, two):
+    pip = Pip(monkeypatch)
+    alone, pair = two
+    root = tmp_path / "volume"
+    mv.fetch(root, [alone, pair])
+
+    assert venvs(pip) == [str(root / mv.PANDEMONIUM / "venv"), str(root / "other" / "venv")]
+    other = [(c, env) for c, env in pip.calls if "-r" in c and c[c.index("-r") + 1].endswith("requirements-other.lock")]
+    assert len(other) == 1 and "--only-binary" in other[0][0] and "--no-build-isolation" not in other[0][0]
+    assert other[0][1]["TMPDIR"] == str(root / ".tmp-other") and not (root / ".tmp-other").exists()
+    assert mv.environment_python(root, "other").is_file()
+    data = mv.read_manifest(root)
+    # Pandemonium's is recorded under its own part's "environment", as on a volume filled before a
+    # part could carry more than one; under the other part's "environments" with that part's own.
+    assert data["parts"]["pandemonium"]["environment"] == data["parts"]["pair"]["environments"][mv.PANDEMONIUM]
+    assert set(data["parts"]["pair"]["environments"]) == {mv.PANDEMONIUM, "other"}
+    assert data["parts"]["pair"]["bytes"] == sum(r["bytes"] for r in data["parts"]["pair"]["environments"].values())
+    assert mv.problems(root, [alone, pair]) == [] and mv.lacking(root, [alone, pair], []) == []
+    assert mv.main(["verify", "--into", str(root)]) == 0
+
+    pip.calls.clear()
+    mv.fetch(root, [alone, pair])
+    assert pip.calls == []
+
+    # Both parts' entries must name the one listing of the folder they share.
+    data["parts"]["pair"]["environments"][mv.PANDEMONIUM]["listing"] = "0" * 64
+    mv.save_manifest(root, data)
+    assert any("not the listing the manifest names under pair" in p for p in mv.problems(root, [alone, pair]))
+
+
+def test_only_the_environment_whose_lock_changed_is_made_again(tmp_path, monkeypatch, two):
+    Pip(monkeypatch)
+    alone, pair = two
+    root = tmp_path / "volume"
+    mv.fetch(root, [alone, pair])
+
+    mv.environments()["other"].lock.write_text(OTHER_LOCK.replace("5.27.1", "5.28.0"))
+    assert mv.lacking(root, [alone, pair], []) == ["pair"]
+    pip = Pip(monkeypatch)
+    mv.fetch(root, [alone, pair])
+    assert venvs(pip) == [str(root / "other" / "venv")]
+    assert mv.lacking(root, [alone, pair], []) == [] and mv.problems(root, [alone, pair]) == []
+
+    # The one both carry, made again for one of them: every part that carries it waits meanwhile,
+    # and the other part, filled afterwards, makes neither of its environments again.
+    lock = tmp_path / "lock3"
+    lock.write_text(TINY_LOCK.replace("tinytorch==2.14.1", "tinytorch==2.15.0"))
+    monkeypatch.setattr(mv, "LOCK", lock)
+    pip = Pip(monkeypatch)
+    mv.fetch(root, [alone])
+    assert venvs(pip) == [str(root / mv.PANDEMONIUM / "venv")]
+    assert mv.lacking(root, [alone, pair], []) == ["pair"]
+    pip.calls.clear()
+    mv.fetch(root, [pair])
+    assert pip.calls == [] and mv.lacking(root, [alone, pair], []) == [] and mv.problems(root, [alone, pair]) == []
+
+
+def test_a_bundle_of_parts_that_share_an_environment(tmp_path, monkeypatch, two):
+    Pip(monkeypatch)
+    alone, pair = two
+    volume = tmp_path / "volume"
+    mv.fetch(volume, [alone, pair])
+    stale = mv.site_packages(volume / "other") / "left_from_before.py"
+    stale.write_text("")
+    out = mv.bundle(tmp_path / "carry" / "models.tar", [alone, pair])
+    with tarfile.open(out) as tar:
+        assert {Path(n).parts[0] for n in tar.getnames()} == {mv.MANIFEST, mv.HF, mv.PANDEMONIUM, "other"}
+
+    chosen, _ = mv.unpack(str(out), volume)
+    assert chosen == [alone, pair] and not stale.exists()
+    assert mv.problems(volume, [alone, pair]) == [] and mv.lacking(volume, [alone, pair], []) == []
+    assert not [p for p in volume.iterdir() if p.name.startswith((".staging", ".pandemonium-old", ".other-old"))]
+
+
+def test_an_environment_is_of_the_code_it_was_made_with(tmp_path, monkeypatch, environment):
+    Pip(monkeypatch)
+    root = tmp_path / "volume"
+    fill(root, environment)
+    made = mv.recorded_environment(root)
+    assert made["archives"] == [mv.CODE.sha256] and mv.environment_current(made, mv.pandemonium_environment())
+    # Another archive of the code than the image pins (a new commit's) is another environment.
+    code = mv.CODE
+    monkeypatch.setattr(mv, "CODE", mv.Download(code.url, code.size, "f" * 64, code.name))
+    assert not mv.environment_current(made, mv.pandemonium_environment())
+    assert mv.lacking(root, [environment], []) == ["pandemonium"]
+    assert any("other code than this image pins" in p for p in mv.problems(root, [environment]))
+    monkeypatch.setattr(mv, "CODE", code)
+
+    # A volume filled before records named the code's archives: its record names the commit of
+    # Pandemonium's code, which is this image's.
+    folder = root / mv.PANDEMONIUM
+    listing = json.loads((folder / mv.LISTING).read_text())
+    del listing["archives"]
+    (folder / mv.LISTING).write_text(json.dumps(listing, separators=(",", ":"), sort_keys=True) + "\n")
+    data = mv.read_manifest(root)
+    del data["parts"]["pandemonium"]["environment"]["archives"]
+    data["parts"]["pandemonium"]["environment"]["listing"] = mv.sha256(folder / mv.LISTING)
+    mv.save_manifest(root, data)
+    assert data["parts"]["pandemonium"]["environment"]["code"] == listing["code"] == mv.CODE_COMMIT
+    assert mv.lacking(root, [environment], []) == [] and mv.problems(root, [environment]) == []
+    # (The review of wave 6: such a record was taken at its lock's word alone.) An image that pins
+    # another commit of the code, with the same lock, makes it again.
+    monkeypatch.setattr(mv, "CODE_COMMIT", "f" * 40)
+    monkeypatch.setattr(mv, "CODE", mv.Download(code.url.replace(listing["code"], "f" * 40), code.size, "e" * 64, code.name))
+    assert not mv.environment_current(mv.recorded_environment(root), mv.pandemonium_environment())
+    assert mv.lacking(root, [environment], []) == ["pandemonium"]
+    assert any("other code than this image pins" in p for p in mv.problems(root, [environment]))
+
+
+# ---- Locks with PyTorch's own builds, and code with a patch ----
+
+#: A lock in the shape docker/hybrid-lock.sh writes: PyTorch's build from PyTorch's index, what the
+#: packages that come as source are built with, and one of those.
+INDEXED_LOCK = """# a lock of the tests' own
+tinytorch==2.13.0+cu130 \\
+    --hash=sha256:{a}
+    # from https://download.pytorch.org/whl/cu130
+setuptools==81.0.0 \\
+    --hash=sha256:{b}
+    # from https://pypi.org/simple
+cython==3.2.8 \\
+    --hash=sha256:{c}
+    # from https://pypi.org/simple
+built-from-source==0.4.2 \\
+    --hash=sha256:{d}
+    # from https://pypi.org/simple
+pip==26.1.2 \\
+    --hash=sha256:{e}
+    # from https://pypi.org/simple
+""".format(a="7" * 64, b="8" * 64, c="9" * 64, d="a" * 64, e="b" * 64)
+
+
+def test_pytorchs_builds_come_from_its_index_and_the_rest_after_what_builds_them(tmp_path):
+    def lock(text: str) -> dict:
+        path = tmp_path / f"{len(text)}.lock"
+        path.write_text(text)
+        return mv.lock_entries(path)
+
+    entries = lock(INDEXED_LOCK)
+    assert entries["tinytorch"]["index"] == "https://download.pytorch.org/whl/cu130"
+    assert mv.install_steps(entries, ("setuptools", "cython")) == [
+        ("https://download.pytorch.org/whl/cu130", ["tinytorch"], ["--only-binary", ":all:"]),
+        ("https://pypi.org/simple", ["setuptools", "cython"], ["--only-binary", ":all:"]),
+        ("https://pypi.org/simple", ["built-from-source", "pip"], ["--no-build-isolation", "--prefer-binary"]),
+    ]
+    # With nothing to build with, everything comes built; a lock of PyPI's alone is one step.
+    assert [options for _, _, options in mv.install_steps(entries)] == [["--only-binary", ":all:"]] * 2
+    pypi = lock(OTHER_LOCK)
+    assert mv.install_steps(pypi) == [("https://pypi.org/simple", ["tinytransformers"], ["--only-binary", ":all:"])]
+
+
+ORIGINAL = b"".join(f"line {n}\n".encode() for n in range(1, 31))
+
+
+def a_patch(*hunks: str, name: str = "src/model.py") -> bytes:
+    return (f"diff --git a/{name} b/{name}\nindex 16f5fb8..1d57a38 100644\n--- a/{name}\n+++ b/{name}\n" + "".join(hunks)).encode()
+
+
+def test_a_patch_is_applied_exactly_or_not_at_all(tmp_path):
+    folder = tmp_path / "code"
+    (folder / "src").mkdir(parents=True)
+    (folder / "src" / "model.py").write_bytes(ORIGINAL)
+    (folder / "src" / "other.py").write_bytes(b"keep\n")
+    patch = a_patch("@@ -2,3 +2,4 @@\n line 2\n-line 3\n+line three\n+line 3.5\n line 4\n",
+                    "@@ -20,0 +22,1 @@\n+after twenty\n",  # put in after line 20, nothing taken out
+                    "@@ -29,2 +30,1 @@\n line 29\n-line 30\n")
+    assert mv.apply_patch(folder, patch) == ["src/model.py"]
+    want = ORIGINAL.replace(b"line 3\n", b"line three\nline 3.5\n").replace(b"line 20\n", b"line 20\nafter twenty\n")
+    assert (folder / "src" / "model.py").read_bytes() == want.replace(b"line 30\n", b"")
+    assert (folder / "src" / "other.py").read_bytes() == b"keep\n"
+
+    # Code the patch wasn't made for: nothing is changed.
+    (folder / "src" / "model.py").write_bytes(ORIGINAL)
+    for wrong, said in ((a_patch("@@ -2,3 +2,3 @@\n line 2\n-line 33\n+line three\n line 4\n"), "doesn't match"),
+                        (a_patch("@@ -3,3 +3,3 @@\n line 2\n-line 3\n+line three\n line 4\n"), "doesn't match"),
+                        (a_patch("@@ -2,3 +2,3 @@\n line 2\n-line 3\n"), "shorter than its header"),
+                        (a_patch("@@ -1 +1 @@\n-x\n+y\n", name="src/new.py"), "isn't there"),
+                        (b"--- /dev/null\n+++ b/src/new.py\n@@ -0,0 +1 @@\n+new\n", "adds, removes or renames"),
+                        (a_patch("@@ -1 +1 @@\n-x\n+y\n", name="../outside.py"), "outside the folder")):
+        with pytest.raises(ValueError, match=said):
+            mv.apply_patch(folder, wrong)
+        assert (folder / "src" / "model.py").read_bytes() == ORIGINAL
+
+
+@pytest.fixture
+def patched(tmp_path, monkeypatch, environment):
+    """An environment whose code is patched and given a file, both from Pandemonium's archive (as
+    SE-DiCoW's is from BUT's benchmark), and whose lock has PyTorch's build from PyTorch's index."""
+    code_dir = "TS-ASR-Whisper-" + "0" * 40
+    upstream = tmp_path / "upstream" / "code.tar.gz"
+    upstream.parent.mkdir()
+    with tarfile.open(upstream, "w:gz") as tar:
+        for name, data in ((f"{code_dir}/src/model.py", ORIGINAL), (f"{code_dir}/configs/decode/greedy.yaml", b"beam: 1\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    patch = a_patch("@@ -2,3 +2,3 @@\n line 2\n-line 3\n+line three\n line 4\n")
+    settings = b"decoding: greedy\n"
+    with tarfile.open(upstream.parent / "pandemonium.tar.gz", "w:gz") as tar:
+        for name, data in ((f"{mv.CODE_DIR}/demo/pipeline.py", b"# the pipeline\n"),
+                           (f"{mv.CODE_DIR}/benchmark/systems/dicow/ts.patch", patch),
+                           (f"{mv.CODE_DIR}/benchmark/systems/dicow/bench.yaml", settings)):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    theirs = upstream.parent / "pandemonium.tar.gz"
+    pandemonium = mv.Download(theirs.as_uri(), theirs.stat().st_size, mv.sha256(theirs), "Pandemonium.tar.gz")
+    archive = mv.Download(upstream.as_uri(), upstream.stat().st_size, mv.sha256(upstream), f"{code_dir}.tar.gz")
+    code = mv.Code(archive, code_dir, "src", "audiocool-ts-asr-whisper.pth",
+                   patches=(mv.Member(pandemonium, f"{mv.CODE_DIR}/benchmark/systems/dicow/ts.patch", sha(patch)),),
+                   patched=(("src/model.py", sha(ORIGINAL.replace(b"line 3\n", b"line three\n"))),),
+                   adds=((mv.Member(pandemonium, f"{mv.CODE_DIR}/benchmark/systems/dicow/bench.yaml", sha(settings)),
+                          "configs/decode/bench.yaml"),))
+    lock = tmp_path / "lock" / "requirements-patched.lock"
+    lock.write_text(INDEXED_LOCK)
+    made = mv.Environment("patched", "the patched environment", lock, (code,), 1000, 1000, first=("setuptools", "cython"))
+    known = mv.environments
+    monkeypatch.setattr(mv, "environments", lambda: known() | {"patched": made})
+    part = mv.Part("patched", "a stand-in", (), environments=("patched",))
+    monkeypatch.setattr(mv, "parts", lambda: {"pandemonium": environment, "patched": part})
+    return part, made
+
+
+def test_code_is_patched_and_given_its_files_as_its_setup_script_does(tmp_path, monkeypatch, patched):
+    pip = Pip(monkeypatch)
+    part, environment = patched
+    root = tmp_path / "volume"
+    mv.fetch(root, [part])
+
+    installs = [c for c, _ in pip.calls if "install" in c]
+    assert [c[c.index("--index-url") + 1] for c in installs] == [
+        "https://download.pytorch.org/whl/cu130", "https://pypi.org/simple", "https://pypi.org/simple"]
+    assert pip.requirements[0].startswith("tinytorch==2.13.0+cu130 ") and "--no-build-isolation" in installs[2]
+    # pip stays where the lock has it.
+    assert not [c for c, _ in pip.calls if "uninstall" in c] and "pip" in mv.installed(root / "patched")
+    code = root / "patched" / environment.code[0].folder
+    assert (code / "src" / "model.py").read_bytes() == ORIGINAL.replace(b"line 3\n", b"line three\n")
+    assert (code / "configs" / "decode" / "bench.yaml").read_bytes() == b"decoding: greedy\n"
+    assert (code / "configs" / "decode" / "greedy.yaml").read_bytes() == b"beam: 1\n"
+    site = mv.site_packages(root / "patched")
+    assert (site / (site / "audiocool-ts-asr-whisper.pth").read_text().strip() / "model.py").is_file()
+    made = mv.recorded_environment(root, "patched")
+    assert made["archives"] == mv.archives(environment) and len(made["archives"]) == 3
+    assert mv.problems(root, [part]) == [] and mv.lacking(root, [part], []) == []
+
+    # A patch that makes another file than the one pinned is refused, and the part stays unlisted.
+    wrong = mv.Code(**{**environment.code[0].__dict__, "patched": (("src/model.py", "0" * 64),)})
+    known = mv.environments
+    monkeypatch.setattr(mv, "environments", lambda: known() | {"patched": mv.Environment(
+        **{**environment.__dict__, "code": (wrong,)})})
+    other = tmp_path / "volume2"
+    with pytest.raises(RuntimeError, match="once patched, the file pinned"):
+        mv.fetch(other, [part])
+    assert "patched" not in mv.read_manifest(other)["parts"] and not (other / ".tmp-patched").exists()

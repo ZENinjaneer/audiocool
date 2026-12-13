@@ -12,13 +12,18 @@
 #   deploy/kind/up.sh --gpu --pandemonium   and the Pandemonium engine (meetings speaker by
 #                                      speaker), its environment made on the volume by the models
 #                                      Job (with --summaries too, both)
+#   deploy/kind/up.sh --gpu --hybrid   and the hybrid engine (Cohere Transcribe 2.0, SE-DiCoW and
+#                                      Nemotron 3 Diarization: meetings speaker by speaker, where
+#                                      people talk at once too), its three environments made on
+#                                      the volume by the models Job (with the others too, all)
 #   AUDIOCOOL_KIND_GPUS=0 deploy/kind/up.sh --gpu   only GPU 0 (indices or UUIDs, comma-separated),
 #                                      on a machine whose other GPUs are in use; a cluster keeps
 #                                      the GPUs it was made with (later runs need not name them)
 #   AUDIOCOOL_KIND_NODE_DATA=/big/disk/folder deploy/kind/up.sh ...   the node's images and the
 #                                      cluster's volumes there, not with docker's data
 #   deploy/kind/check.sh               the checks, from outside, with real requests
-#   deploy/kind/check-gpu.sh           (--gpu) the GPUs inside the server's pod
+#   deploy/kind/check-gpu.sh           (--gpu) the GPUs inside the server's pod, and the engines
+#                                      that tell voices apart on a meeting
 #   deploy/kind/copy-in.sh             a single-user library moved into a person's space (the copy-in Job)
 #   deploy/kind/check-copy-in.sh       checks that, with a made-up library
 #   deploy/kind/carry-bundle.sh F      a bundle of models carried in, as to a cluster without the internet
@@ -33,17 +38,19 @@
 # arguments go to helm (--set ...).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-gpu=0 summaries=0 pandemonium=0 helm_args=()
+gpu=0 summaries=0 pandemonium=0 hybrid=0 helm_args=()
 for arg in "$@"; do
   case "$arg" in
     --gpu) gpu=1 ;;
     --summaries) summaries=1 ;;
     --pandemonium) pandemonium=1 ;;
+    --hybrid) hybrid=1 ;;
     *) helm_args+=("$arg") ;;
   esac
 done
 [ $summaries = 0 ] || [ $gpu = 1 ] || { echo "--summaries needs --gpu: the summary model runs on a GPU" >&2; exit 1; }
 [ $pandemonium = 0 ] || [ $gpu = 1 ] || { echo "--pandemonium needs --gpu: the Pandemonium engine runs on a GPU" >&2; exit 1; }
+[ $hybrid = 0 ] || [ $gpu = 1 ] || { echo "--hybrid needs --gpu: the hybrid engine runs on a GPU" >&2; exit 1; }
 if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE=audiocool-desktop:1.1.0-cuda; fi
 
 [ "$KUBECONFIG" != "$HOME/.kube/config" ] || { echo "KUBECONFIG must be this cluster's own file" >&2; exit 1; }
@@ -219,9 +226,17 @@ fi
 if [ $summaries = 1 ]; then
   values+=(--set summaries.enabled=true)
 fi
-if [ $summaries = 1 ] || [ $pandemonium = 1 ]; then
-  values+=(--set "models.parts={$(model_parts $summaries $pandemonium)}")
+if [ $summaries = 1 ] || [ $pandemonium = 1 ] || [ $hybrid = 1 ]; then
+  values+=(--set "models.parts={$(model_parts $summaries $pandemonium $hybrid)}")
 fi
+# The image's ID on the server's pod and on the models Job's. Each build is loaded into the node
+# under its tag, often the same one, which leaves both pods as they were: the server would go on
+# with the image it started with, and the Job, named by its pod, wouldn't run again for models the
+# new build pins at other revisions, which the server waits for (model_volume.lacking) once it
+# starts again.
+image_id="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
+values+=(--set-string "app.podAnnotations.audiocool\.test/image=$image_id"
+         --set-string "models.fill.podAnnotations.audiocool\.test/image=$image_id")
 
 say "AudioCool (chart $CHART_DIR)"
 h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@]}" \

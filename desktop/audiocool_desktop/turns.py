@@ -11,6 +11,7 @@ model are.
 from __future__ import annotations
 
 from bisect import bisect_left
+from typing import Any, Sequence
 
 #: A word that no turn covers goes to the voice of a turn that ends or starts this near it (ms).
 NEAR_MS = 1000
@@ -136,6 +137,44 @@ def by_voice(turns: list, segments: list[dict]) -> tuple[list[dict], list[int]] 
         owners.append(owner)
         before = owner if owner != -1 else before
     return cut(segments, words, spans, timed, owners)
+
+
+def heard_lines(turns: list, segments: list[dict]) -> list[int] | None:
+    """For a transcript whose lines a model's turns were put onto (``by_voice``): the voice of
+    the turns each line had, -1 where nobody was heard, worked out again as it was then. None
+    where it can't be: no turns, or turns that no longer fit the lines (``by_voice`` would cut
+    them otherwise), as in a sidecar edited by hand."""
+    try:
+        made = by_voice(turns or [], segments)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    return made[1] if made is not None and len(made[0]) == len(segments) else None
+
+
+def heard_as(who: list[int], of: Sequence) -> dict[int, Any]:
+    """Who each voice a model heard is, where its turns were put onto a transcript's lines
+    (``who``, as ``heard_lines`` has it): what ``of`` has for the first line it was found in, a
+    voice or a person, leaving out the lines ``of`` has None for. A voice heard in no line is
+    nobody of the transcript's."""
+    out: dict[int, Any] = {}
+    for number, mine in zip(who, of):
+        if number >= 0 and mine is not None:
+            out.setdefault(number, mine)
+    return out
+
+
+def without(stretch: tuple[int, int], holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """A stretch of time with ``holes`` taken out of it: the pieces left, in order."""
+    out, (start, end) = [], stretch
+    for a, b in sorted(holes):
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            out.append((start, a))
+        start = max(start, b)
+    if end > start:
+        out.append((start, end))
+    return out
 
 
 def from_lines(segments: list[dict], line_voices: list[int]) -> list[list[int]]:

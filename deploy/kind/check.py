@@ -14,10 +14,12 @@ library; the names *.audiocool.test are sent to 127.0.0.1 here.
     python3 -I check.py ... --copied ID [--copied ID ...]     (after check-copy-in.sh)
     python3 -I check.py ... --meeting MEETING.wav [--speakers N]   (check-gpu.sh MEETING.wav)
 
---meeting checks only the Pandemonium engine (up.sh --gpu --pandemonium): that the server offers
-it as the model that tells voices apart, and that it tells apart more than one voice in a
-recording of several people, sent as ada's command-line token would send it (an open recording,
-such as an excerpt of the AMI corpus: never kept in the repository).
+--meeting checks only the engine that tells voices apart (up.sh --gpu --pandemonium, or --hybrid;
+--speaker-model says which, Pandemonium by default): that the server offers it as the model that
+tells voices apart, and that it tells apart more than one voice in a recording of several people,
+sent as ada's command-line token would send it (an open recording, such as an excerpt of the AMI
+corpus: never kept in the repository). The hybrid engine then transcribes it too, speaker by
+speaker, where people talk at once as well.
 
 Without a cluster, --local DESKTOP starts that folder's server on this machine with sign-in on,
 keys of its own and tokens made here as the proxy and the realm would hand them on, and runs
@@ -144,6 +146,8 @@ def main() -> int:
                    help="(the cluster, up.sh --gpu --pandemonium) only check that Pandemonium tells apart the voices of this "
                         "recording of several people (an open one, e.g. an excerpt of the AMI corpus)")
     p.add_argument("--speakers", type=int, metavar="N", help="with --meeting: how many people speak in it, to say beside what was found")
+    p.add_argument("--speaker-model", default="pandemonium", choices=sorted(SPEAKER_MODELS),
+                   help="with --meeting: the engine expected to tell the voices apart (default: pandemonium)")
     args = p.parse_args()
     if args.make_library:
         print(" ".join(made_up_library(args.make_library)))
@@ -169,7 +173,7 @@ def main() -> int:
         copied(app, lambda user: cli_token(issuer, user, password[user]), args.copied)
         return summary()
     if args.meeting:
-        told_apart(app, lambda: cli_token(issuer, "ada", password["ada"]), args.meeting, args.speakers)
+        told_apart(app, lambda: cli_token(issuer, "ada", password["ada"]), args.meeting, args.speakers, args.speaker_model)
         return summary()
 
     # Nobody signed in.
@@ -307,12 +311,20 @@ def made_up_library(folder: Path) -> list[str]:
     return ids
 
 
-def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: int | None, minutes: int = 30) -> None:
-    """The Pandemonium engine on the cluster (up.sh --gpu --pandemonium): on offer as the model
-    that tells voices apart, on the GPU, and run as the app runs it on a meeting sent to it,
-    after the transcription (or asked for, where that is switched off): more than one voice
-    found in a recording of several people. ada's command-line token sends the meeting and
-    reads what came of it; the meeting is deleted again when all went well."""
+#: The engines that tell voices apart, by their ids, with their names as the checks say them.
+SPEAKER_MODELS = {"pandemonium": "Pandemonium", "hybrid": "The hybrid engine"}
+
+
+def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: int | None, model: str = "pandemonium",
+               minutes: int = 30) -> None:
+    """The engine that tells voices apart on the cluster (``model``: Pandemonium, up.sh --gpu
+    --pandemonium, or the hybrid engine, --hybrid): on offer as the model that tells voices
+    apart, on the GPU, and run as the app runs it on a meeting sent to it, after the
+    transcription (or asked for, where that is switched off): more than one voice found in a
+    recording of several people. The hybrid engine then transcribes the meeting itself
+    (``transcribed_apart``). ada's command-line token sends the meeting and reads what came of
+    it; the meeting is deleted again when all went well."""
+    name = SPEAKER_MODELS[model]
     token = [cli()]
     check(token[0] is not None, "ada gets a command-line token from the test realm's command-line client")
     if token[0] is None:
@@ -335,11 +347,12 @@ def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: i
 
     status, info = call("/ui/api/info")
     offered = {m.get("id"): m for m in info.get("models", [])}
-    pandemonium = offered.get("pandemonium") or {}
-    check(info.get("speakerModel") == "pandemonium" and pandemonium.get("device") == "cuda",
-          f"the server offers Pandemonium as the model that tells voices apart, on the GPU ({status}: models {sorted(offered)}, "
-          f"speakerModel {info.get('speakerModel')!r}, device {pandemonium.get('device')!r})")
-    if not pandemonium:
+    engine = offered.get(model) or {}
+    check(info.get("speakerModel") == model and engine.get("device") == "cuda",
+          f"the server offers {name if model == 'pandemonium' else name[0].lower() + name[1:]} as the model that tells voices "
+          f"apart, on the GPU ({status}: models {sorted(offered)}, speakerModel {info.get('speakerModel')!r}, "
+          f"device {engine.get('device')!r})")
+    if not engine:
         return
 
     path = f"/ui/api/import/media?name={urllib.parse.quote(meeting.name)}&transcribe=1"
@@ -386,16 +399,51 @@ def told_apart(app: str, cli: Callable[[], str | None], meeting: Path, people: i
     heard = next(iter((who.get("turns") or {}).values()), {}) or {}
     voices = heard.get("voices") or 0
     lines = next(iter((detail.get("speakers") or {}).values()), []) or []
-    check(heard.get("model") == "pandemonium" and voices > 1 and len({v for v in lines if v is not None}) > 1,
-          f"Pandemonium tells {voices} voices apart in {meeting.name}"
+    check(heard.get("model") == model and voices > 1 and len({v for v in lines if v is not None}) > 1,
+          f"{name} tells {voices} voices apart in {meeting.name}"
           + (f", of the {people} people who speak in it" if people else "")
           + f", and the transcript's lines go to {len({v for v in lines if v is not None})} of them")
     speech = sorted(((v.get("speechMs") or 0) / 1000 for v in (who.get("voices") or {}).values()), reverse=True)
     print("     (each voice's speech: " + ", ".join(f"{s:.1f} s" for s in speech) + ")", flush=True)
+    if model == "hybrid":
+        transcribed_apart(call, sid, meeting, minutes)
     if all(ok for ok, _ in RESULTS):
         call(f"/ui/api/sessions/{sid}", "DELETE")
     else:
         print(f"     (ada's meeting {sid} is left for a look)", flush=True)
+
+
+def transcribed_apart(call: Callable[..., tuple[int, dict]], sid: str, meeting: Path, minutes: int) -> None:
+    """The hybrid engine's own transcript of the meeting, asked for as the page asks: its lines
+    speaker by speaker, of more than one voice, and, where people talk at once, lines of two
+    voices at the same time (SE-DiCoW's), each line with its words' times."""
+    status, asked = call(f"/ui/api/sessions/{sid}/transcribe", "POST", json.dumps({"model": "hybrid"}).encode())
+    jobs = asked.get("jobs") or []
+    check(status == 200 and [j.get("model") for j in jobs] == ["hybrid"],
+          f"the meeting is transcribed again, by the hybrid engine ({status}: {[j.get('model') for j in jobs] or asked})")
+    if not jobs:
+        return
+    started, job = time.monotonic(), {}
+    deadline = started + minutes * 60
+    while time.monotonic() < deadline:
+        status, detail = call(f"/ui/api/sessions/{sid}")
+        job = next((j for j in (detail.get("jobs") or []) if j.get("id") == jobs[0].get("id")), {})
+        if job.get("status") not in ("queued", "running", None):
+            break
+        time.sleep(1)
+    print(f"     (transcribe job, hybrid: {job.get('status', 'not finished')} after about {time.monotonic() - started:.0f} s"
+          + (f"; {job['info']}" if job.get("info") else "") + (f"; {job['error']}" if job.get("error") else "") + ")", flush=True)
+    recording = next(iter((detail.get("session") or {}).get("recordings") or []), {})
+    lines = recording.get("transcript") or []
+    voices = next(iter((detail.get("speakers") or {}).values()), []) or []
+    said = [(line, voice) for line, voice in zip(lines, voices) if voice is not None]
+    timed = sum(1 for line in lines if line.get("w"))
+    together = sum(1 for i, (a, va) in enumerate(said) for b, vb in said[i + 1:]
+                   if va != vb and a["s"] < b["e"] and b["s"] < a["e"])
+    check(job.get("status") == "done" and len(said) == len(lines) > 0 and len({v for _, v in said}) > 1 and timed > 0,
+          f"its transcript has {len(lines)} lines, each one voice's, of {len({v for _, v in said})} voices, "
+          f"{timed} of them with their words' times")
+    check(together > 0, f"and where people talk at once, lines of two voices go on at the same time ({together} pairs)")
 
 
 def cli_token(issuer: str, user: str, password: str) -> str | None:

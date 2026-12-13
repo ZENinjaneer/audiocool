@@ -240,6 +240,13 @@ starts playing on both only where your microphone has nothing of the meeting on 
 meeting's sound alone otherwise, so that it doesn't echo
 ([The microphone](../desktop/README.md#the-microphone)).
 
+Where the speakers of a meeting were told apart, the session page's Stats tab says how often each
+person started to speak while somebody else was in the middle of speaking, how often the other
+stopped or they did, how often they were louder than their own usual level, and how often somebody
+else started while they spoke. The transcript has a mark at each of those places that shows what
+both of them said then. It gives the facts only: whether it was called for is for whoever reads
+the words to judge ([Talking at once](../desktop/README.md#talking-at-once)).
+
 ## Backup and sharing
 
 - **Backup:** pick a folder (⋮ › Backup & restore) and every session (audio, notes, transcript) is

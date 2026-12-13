@@ -149,9 +149,10 @@ until the volume's manifest lists everything the values name, at those revisions
 | `voiceprint` | the phone's voiceprint model: the voice library | 26 MB |
 | `summaries` | Gemma 4 26B (14.4 GB) and llama.cpp's CUDA build (171 MB, and 213 MB unpacked): GPU only | 14.8 GB |
 | `pandemonium` | the optional Pandemonium engine: its two models (3.0 GB) and the environment it runs in (6.9 GB), which the Job makes (below): GPU only | 9.9 GB, and 4.5 GB more while it is made |
+| `hybrid` | the optional hybrid engine: Cohere Transcribe 2.0 (4.3 GB), SE-DiCoW (4.4 GB), Nemotron 3 Diarization (0.2 GB) and the Qwen3 aligner (1.8 GB, at the hybrid's own revision: Qwen3-ASR still wants it in `models.speech`, where it is stored once at the same revision), and the three environments they run in (about 20 GB), which the Job makes (below): GPU only, and nothing of Parakeet's or Pandemonium's | 30.6 GB, and 4.5 GB more while each environment is made |
 | `models.speech` | Hugging Face repositories at commits, e.g. Parakeet TDT 0.6B v3, the server's model without a GPU | Parakeet 2.5 GB; Qwen3-ASR 1.7B with its aligner 5.9 GB |
 
-The first four are pinned by the server itself (revision and SHA-256), and each file is checked
+The first five are pinned by the server itself (revision and SHA-256), and each file is checked
 against those pins. The speech models are named by the values, as `repo` and `revision` (a
 commit's 40 hex digits), because which ones and at which revisions is the deployment's choice;
 the server knows them by name (desktop/README.md, "Models"), so they must be ones it knows. Of
@@ -165,6 +166,21 @@ model in later). The silence detector needs nothing: it is inside the image's
 
 `models.verifyOnStart: true` reads every file again each time the server starts (an init
 container): about a second a gigabyte.
+
+The server's pod waits for the Job to have filled the volume (its first init container) for
+`models.waitSeconds`, an hour, and then starts waiting again; the Deployment is given that and
+ten minutes more to start before Kubernetes counts it as stalled (`progressDeadlineSeconds`,
+otherwise ten minutes in all: filling the volume with the hybrid engine's part takes longer,
+12 minutes on a kind cluster, and `kubectl rollout status` would give up on it). A fill that
+takes longer, on a slow line, wants more.
+
+The server counts a part only at the revisions its image pins, and an environment only if it was
+made for its image, so **an image with other pins needs the Job to run again**, and it does when
+the image's tag changes (the Job is named by its pod). An image built again under the same tag
+changes neither pod: the Job doesn't run again, and the server, once it starts again with the new
+build, waits for it for good. Give each build its own tag, or put something that changes with
+each build (its digest) in both `models.fill.podAnnotations` and `app.podAnnotations`, which runs
+the Job again and replaces the server's pod. kind's `up.sh` puts the image's ID in both.
 
 Size the volume for what goes in it, and for a bundle (below), twice that while it is unpacked.
 
@@ -196,6 +212,58 @@ pip's temporary files go on the volume, not in the pod's `/tmp`. An image with a
 another lock has the Job make it again from nothing (the part leaves the manifest first, so the
 server waits rather than start with half of one), and the same image leaves the one there alone.
 `verify`, and `models.verifyOnStart`, read every file of it again: about 35 seconds.
+
+### Speaker by speaker, where people talk at once (the hybrid engine)
+
+The optional hybrid engine (desktop/README.md, "Speaker by speaker") transcribes a meeting with
+three models together: Nemotron 3 Diarization says who speaks when, SE-DiCoW writes the
+stretches where people talk at once, and Cohere Transcribe 2.0 writes everything else; the
+Qwen3 aligner, in the server's own environment, times the words. Each of the three runs in an
+environment of its own, as each wants another PyTorch and Transformers than the image's. With
+`hybrid` in `models.parts` (and `gpu.enabled`: the render stops without it), the Job makes them
+on the models volume with the image's own Python, as it makes Pandemonium's, each from a lock in
+the image, every package checked by pip against its SHA-256:
+
+- `nemo/` (`docker/requirements-pandemonium.lock`, PyTorch 2.14 and NeMo): Pandemonium's
+  packages, without Pandemonium's code, which the diarizer doesn't run;
+- `sedicow/` (`docker/requirements-sedicow.lock`, PyTorch 2.13 for CUDA 13, Transformers 4.55):
+  PyTorch's builds from PyTorch's index, then setuptools, wheel, Cython and numpy, with which
+  the three packages that come as source are built in the environment (meeteval is C++: the
+  cuda image has Debian's g++ for it). SE-DiCoW's inference code, BUT Speech@FIT's TS-ASR-Whisper
+  as GitHub's archive of one commit, goes beside it with their patch and decoding settings, taken
+  from the Pandemonium archive the volume pins already: the patch is applied by the Job itself (the
+  image has no `patch`), hunk by hunk where it says and nowhere else, and each file it changes
+  must then have the SHA-256 `patch -p1` gives it;
+- `cohere/` (`docker/requirements-cohere.lock`, PyTorch 2.8 for CUDA 12.8, Transformers 5.27):
+  every package as it was built.
+
+The server is told where the three Pythons are (`AUDIOCOOL_NEMOTRON_PYTHON`,
+`AUDIOCOOL_SE_DICOW_PYTHON`, `AUDIOCOOL_COHERE_PYTHON`: `/models/<nemo, sedicow, cohere>/venv/bin/python`)
+and mounts nothing more; it offers the hybrid once all three are there, as the model that tells
+voices apart and one to transcribe with. The part's models are fetched and checked as the
+others are; none of them is Parakeet, and nothing of Pandemonium's is on the volume unless
+`pandemonium` is named too, which then has an environment of its own. Each environment is made
+once, and made again from nothing only when the image's Python, its lock or its code differ
+(the part leaves the manifest first, so the server waits); `verify` reads every file of the
+three again. The Job goes to PyPI, PyTorch's index (download.pytorch.org) and GitHub as well as
+Hugging Face. On a kind cluster (`up.sh --gpu --hybrid`) it took 12 minutes for the part (its
+10.8 GB of models, then about three minutes for each environment), longer than Kubernetes gives
+a Deployment to make progress by default, which is what `models.waitSeconds` (above) is for.
+
+The three workers and the aligner run in the server's container, so its memory limit
+(`app.resources.limits.memory`) has to hold them as well as the server, and the page cache of the
+files they read (the models and the environments' libraries) counts towards it too. On the kind
+cluster, with a limit of 48Gi, the container reached 19.1 GiB (`memory.peak`) while Qwen3-ASR and
+then the hybrid transcribed a 2-minute AMI excerpt: at that peak 16.6 GiB was page cache and 2.5
+GiB the processes' own (anonymous) memory, which was 3.1 GiB at its highest (sampled every half
+second). In the 4.4 minutes the server worked on AMI's longest meeting (49.5 minutes long) before
+that run was cut short, its processes' own memory reached 4.0 GiB; the rest wasn't measured
+(`docs/EVALUATION.md`, "Speaker by speaker and summaries, in a cluster"). To hold all of it as
+measured, give the server 24Gi: the page cache's 16.6 GiB and the processes' 4.0 GiB, with some
+room. With less, the container fills its limit with page cache and stays at it while the hybrid
+runs, the kernel taking page cache back as more is read (not measured with the hybrid; on a kind
+cluster, see "Trying it on this machine" for what that can do); the processes' own memory needs
+about 4 GiB, which the default 8Gi holds. The kind cluster's GPU values give the server 48Gi.
 
 ### No internet
 
@@ -533,6 +601,20 @@ own: a container gets a GPU only by asking), and tries it with hello-world and a
 lists the GPUs. It wants 100 GB free under the home folder for docker's data, room for both
 images and the models with the GPUs'; with fewer of them, `--free-gb N` wants N instead.
 
+Every kind cluster of the account runs in that one docker, so whatever stops it stops them all.
+Where systemd-oomd watches the account's services for memory pressure (Ubuntu's default for
+`user@.service`: `ManagedOOMMemoryPressure=kill` above 50 %), it can kill the whole docker
+service, every cluster's node with it: a pod that sits at its memory limit (its page cache counts
+towards it) can make that pressure, and so does a machine short of memory. Don't leave a server at
+its limit here (the hybrid's, above, fills a limit under 24Gi). It happened once on the machine
+this was tried on (`journalctl --user -u docker`: "systemd-oomd killed ... process(es) in this
+unit"), while a test cluster's server, at 4.2 of its 8 GiB, transcribed a long meeting and the
+machine was short of memory. docker starts again by itself, and so do most nodes; one that doesn't
+stays stopped until `docker start <cluster>-control-plane`. A GPU cluster's node mounts
+`deploy/kind/gpu/node-runtime.toml` from the checkout `up.sh` made it from: with that checkout
+gone, docker makes an empty folder in the file's place and the node can't start until the file is
+put back there.
+
 ```sh
 deploy/kind/host-setup.sh           # once
 docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu -t audiocool-desktop:1.1.0-cpu desktop
@@ -545,7 +627,8 @@ deploy/kind/down.sh                 # takes the cluster and its network away
 
 With the GPUs (the `cuda` image, 8.0 GB; `--summaries` adds the summary model, 14.8 GB to fetch,
 which wants a second GPU; `--pandemonium` the Pandemonium engine, 9.9 GB, its environment made
-by the models Job):
+by the models Job; `--hybrid` the hybrid engine, 30.6 GB, its three environments made by the
+models Job):
 
 ```sh
 docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop
@@ -553,6 +636,8 @@ deploy/kind/up.sh --gpu --summaries
 deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs: the pod has its GPUs; speech and summaries run on them
 deploy/kind/up.sh --gpu --pandemonium
 deploy/kind/check-gpu.sh MEETING.wav 4   # and Pandemonium tells apart the voices of a recording of several people (4 of them)
+deploy/kind/up.sh --gpu --hybrid
+deploy/kind/check-gpu.sh MEETING.wav 4   # the hybrid's three environments, and it tells the voices apart and transcribes the meeting
 ```
 
 The recording for `check-gpu.sh` is one that may be used, such as an excerpt of the AMI corpus
@@ -594,7 +679,8 @@ runs, `kubectl --context kind-$AUDIOCOOL_KIND_CLUSTER -n audiocool scale deploym
 GPU first (`nvidia-smi`): the cluster doesn't know who else is using it.
 
 **A new image on a cluster that is up** is the same command again: `up.sh` upgrades the release,
-and the models Job runs again with the new image, checking the volume it filled before:
+and the models Job runs again with the new image, checking the volume it filled before (a build
+under the same tag too: `up.sh` puts the image's ID on the Job's pod and the server's):
 
 ```sh
 docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:<tag>-cuda desktop
@@ -759,12 +845,17 @@ with the GPUs, nor `--summaries` at all.
    `cuda` image with the machine's GPUs for the one server pod (two, or those named below) and
    the speech models of `deploy/kind/values-gpu.yaml`, downloaded by the models Job;
    `--summaries` adds the summary model on the second GPU (14.8 GB more to fetch), and
-   `--pandemonium` the Pandemonium engine (9.9 GB, its environment made by the Job). `check-gpu.sh` checks, from inside the
+   `--pandemonium` the Pandemonium engine (9.9 GB, its environment made by the Job), and
+   `--hybrid` the hybrid engine (30.6 GB, its three environments made by the Job). `check-gpu.sh` checks, from inside the
    server's pod, that the node offers the GPUs, the pod has them, PyTorch sees CUDA, a speech
    model transcribes the clip on a GPU and the summary model answers on the other; with
    Pandemonium, that its environment's PyTorch sees CUDA too, and, given a recording of several
    people (`check-gpu.sh MEETING.wav [N]`), that it tells more than one voice apart in it, as the
-   app runs it after a transcription.
+   app runs it after a transcription. With the hybrid engine it checks each of its three
+   environments the same way, with what its model needs (NeMo; TS-ASR-Whisper on the path and
+   meeteval; Transformers 5.27), and, given a recording, that the hybrid tells its voices apart
+   and then transcribes it itself: lines of more than one voice, with their words' times, and
+   lines of two voices at the same time where people talk at once.
 
    On a machine whose GPUs other people use, give the node only the free ones, by nvidia-smi's
    index or UUID (`AUDIOCOOL_KIND_GPUS=0`, `0,3` or `GPU-<uuid>`; unset is all), and look again

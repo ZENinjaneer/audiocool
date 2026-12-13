@@ -67,12 +67,13 @@ LIMITATIONS = (
 GPU_MIB = 12 * 1024
 
 
-def write_wav(path: Path, samples: np.ndarray) -> None:
+def write_wav(path: Path, samples: np.ndarray, what: str = "Pandemonium") -> None:
     """16 kHz mono as 32-bit float: the samples as decoded, so the models hear exactly what the
-    other engines do."""
+    other engines do. ``what`` is the engine it is for, as a recording too long for a wav file
+    (over 18 hours) says."""
+    if samples.size * 4 > 0xFFFF_FF00:
+        raise RuntimeError(f"The recording is too long for {what} (over 18 hours)")
     data = np.ascontiguousarray(samples, dtype="<f4")
-    if data.nbytes > 0xFFFF_FF00:
-        raise RuntimeError("The recording is too long for Pandemonium (over 18 hours)")
     with open(path, "wb") as f:
         f.write(b"RIFF" + struct.pack("<I", 36 + data.nbytes) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 1, SR, SR * 4, 4, 32)
                 + b"data" + struct.pack("<I", data.nbytes))
@@ -109,12 +110,14 @@ def read_result(path: Path) -> dict:
     return {"speakers": len(speakers), "words": words, "activity": activity, "meta": meta}
 
 
-def timed_words(words: list[tuple[str, float, float, int]]) -> list[tuple[Word, int]]:
-    """The worker's words as the line builder takes them, each with its speaker; none longer than MAX_WORD_S."""
-    return [(Word(text, start, min(end, start + MAX_WORD_S)), speaker) for text, start, end, speaker in words]
+def timed_words(words: list[tuple[str, float, float, int]], max_word_s: float | None = MAX_WORD_S) -> list[tuple[Word, int]]:
+    """The worker's words as the line builder takes them, each with its speaker; none longer than
+    ``max_word_s`` (None: as long as they are)."""
+    return [(Word(text, start, end if max_word_s is None else min(end, start + max_word_s)), speaker)
+            for text, start, end, speaker in words]
 
 
-def build_lines(words: list[tuple[str, float, float, int]]) -> tuple[list[dict], list[int]]:
+def build_lines(words: list[tuple[str, float, float, int]], max_word_s: float | None = MAX_WORD_S) -> tuple[list[dict], list[int]]:
     """Transcript lines of one speaker each, and who spoke each one.
 
     Each speaker's words are cut into lines by the rules every engine's are (``build_segments``: a
@@ -123,16 +126,22 @@ def build_lines(words: list[tuple[str, float, float, int]]) -> tuple[list[dict],
     at once their lines overlap in time: a line that starts while another is still going comes
     after it. Voices are numbered 0, 1, 2... in the order of their first line.
     """
+    lines, speakers = speaker_lines(words, max_word_s)
+    number: dict[int, int] = {}
+    return lines, [number.setdefault(speaker, len(number)) for speaker in speakers]
+
+
+def speaker_lines(words: list[tuple[str, float, float, int]], max_word_s: float | None = MAX_WORD_S) -> tuple[list[dict], list[int]]:
+    """``build_lines``' lines, with the speaker of each as the words have it (not yet numbered)."""
     by_speaker: dict[int, list[Word]] = {}
-    for word, speaker in timed_words(words):
+    for word, speaker in timed_words(words, max_word_s):
         by_speaker.setdefault(speaker, []).append(word)
     lines = []
     for speaker, spoken in by_speaker.items():
         spoken.sort(key=lambda w: w.start)
         lines += [(seg, speaker) for seg in build_segments(drop_fillers(spoken))]
     lines.sort(key=lambda line: (line[0]["s"], line[0]["e"], line[1]))
-    number: dict[int, int] = {}
-    return [seg for seg, _ in lines], [number.setdefault(speaker, len(number)) for _, speaker in lines]
+    return [seg for seg, _ in lines], [speaker for _, speaker in lines]
 
 
 class PandemoniumEngine(Engine):

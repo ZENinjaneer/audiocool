@@ -24,11 +24,13 @@ lock is held while it waits.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
 import random
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, replace
 from typing import Callable, Mapping, TypeVar
@@ -310,6 +312,33 @@ def until_room(attempt: Callable[[], T], wait: RoomWait, cancelled: Callable[[],
                 raise NoRoom(f"No GPU has the {wait.need_mib / 1024:.1f} GB free that {wait.what} needs just now "
                              f"(the most one has is {wait.free_gb:.1f} GB)") from None
             time.sleep(e.again_s)
+
+
+#: The GPUs held as ``holding`` says, one entry for each recording that holds one.
+_held: list[int | None] = []
+_held_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def holding(cuda: int | None):
+    """While a recording is transcribed on this process's GPU numbered ``cuda`` (as in "cuda:N";
+    None where no GPU was chosen) by an engine whose models load there one after another, each once
+    the one before has let go of it (the hybrid's): between two of them the GPU looks free when it
+    isn't. What would start beside it keeps off it (``held``): the summary model, for a phone's
+    reply (server.py)."""
+    with _held_lock:
+        _held.append(cuda)
+    try:
+        yield
+    finally:
+        with _held_lock:
+            _held.remove(cuda)
+
+
+def held() -> list[int | None]:
+    """The GPUs held for recordings just now (``holding``), one entry for each."""
+    with _held_lock:
+        return list(_held)
 
 
 def environment(cuda: int | None, environ: Mapping[str, str] = os.environ) -> dict[str, str]:
