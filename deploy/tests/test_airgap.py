@@ -805,3 +805,87 @@ def test_the_models_job_takes_one_bundle_from_an_address(tmp_path):
     status, calls = run_job(tmp_path, 2, "models.fill.bundle.url=http://files.corp.test/b.tar",
                             "models.fill.bundle.sha256=" + "0" * 64)
     assert status == 1 and calls == ["wait", "unpack http://files.corp.test/b.tar", "wait"]
+
+
+# carry-bundle.sh against a cluster that is only a kubectl and a helm of the test's own: the models
+# Job's pod takes the bundle's .sha256 and ends, and the Job is marked complete only some asks
+# later, as a cluster's Job controller marks it.
+FAKE_CLUSTER = r"""
+import json, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+state_file = here / "cluster.json"
+state = json.loads(state_file.read_text())
+args = sys.argv[1:]
+tool = Path(sys.argv[0]).name
+line = " ".join(args)
+out, code = "", 0
+if tool == "kubectl" and args[:2] == ["config", "current-context"]:
+    out = "kind-audiocool-kind"
+elif tool == "kubectl" and args[:2] == ["config", "view"]:
+    out = "https://127.0.0.1:6443"
+elif tool == "helm":
+    out = json.dumps(state["values"]) if "values" in args else ""
+elif " get job -l " in line:
+    out = "audiocool-models-1"
+elif " get job audiocool-models-1 " in line:            # the Job's conditions
+    state["asked"] += state["sha256_in"]
+    out = "Complete " if state["asked"] > state["late"] else ""
+elif " get pod -l " in line:                             # the Job's pod, while it runs
+    out = "" if state["sha256_in"] else "audiocool-models-1-abcde"
+elif " get pod audiocool-models-1-abcde " in line:
+    out = "true" if "containerStatuses" in line else (state["phase"] if state["sha256_in"] else "Running")
+elif " exec " in line:
+    if "cat > /models/.incoming/audiocool-models.tar.sha256" in line:
+        sys.stdin.buffer.read()
+        state["sha256_in"] = 1
+    elif "cat > /models/.incoming/audiocool-models.tar" in line:
+        state["bytes"] = len(sys.stdin.buffer.read())
+    else:
+        code = 1                                         # the pod has ended: nothing runs in it
+state_file.write_text(json.dumps(state))
+print(out)
+sys.exit(code)
+"""
+
+
+def carry(tmp: Path, phase: str) -> subprocess.CompletedProcess:
+    """Runs carry-bundle.sh with one small bundle against the fake cluster, whose Job's pod is in
+    ``phase`` once it has the bundle."""
+    bin_ = tmp / "bin"
+    bin_.mkdir()
+    for tool in ("kubectl", "helm"):
+        (bin_ / tool).write_text(f"#!{sys.executable}\n{FAKE_CLUSTER}")
+        (bin_ / tool).chmod(0o755)
+    speech = {"nvidia/parakeet-tdt-0.6b-v3": {"revision": "5" * 40}}
+    values = {"models": {"fill": {"source": "bundle"}, "parts": [],
+                         "speech": [{"repo": repo, "revision": entry["revision"]} for repo, entry in speech.items()]}}
+    (bin_ / "cluster.json").write_text(json.dumps({"values": values, "phase": phase, "sha256_in": 0, "asked": 0, "late": 3, "bytes": 0}))
+    (tmp / "state").mkdir()
+    (tmp / "state" / "kubeconfig").write_text("")
+    bundle = tmp / "parakeet.tar"
+    body = json.dumps({"parts": {}, "speech": speech}).encode()
+    with tarfile.open(bundle, "w") as tar:
+        info = tarfile.TarInfo("audiocool-models.json")
+        info.size = len(body)
+        tar.addfile(info, io.BytesIO(body))
+    bundle.with_name("parakeet.tar.sha256").write_text(hashlib.sha256(bundle.read_bytes()).hexdigest() + "  parakeet.tar\n")
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_"))},
+           "AUDIOCOOL_KIND_STATE": str(tmp / "state"), "KIND": "/bin/false", "PATH": f"{bin_}:{os.environ['PATH']}"}
+    done = subprocess.run(["bash", str(Path(KIND) / "carry-bundle.sh"), str(bundle)], env=env, capture_output=True, text=True, timeout=60)
+    done.cluster = json.loads((bin_ / "cluster.json").read_text())
+    return done
+
+
+def test_a_models_job_whose_pod_ended_well_before_the_job_was_marked_complete_took_the_bundle(tmp_path):
+    # Found on a cluster: the last bundle unpacked, the pod ended, the Job not yet marked complete,
+    # and carry-bundle.sh said the pod had ended without taking it.
+    done = carry(tmp_path, "Succeeded")
+    assert done.returncode == 0, done.stderr
+    assert "ended without taking" not in done.stderr
+    assert done.cluster["bytes"] == (tmp_path / "parakeet.tar").stat().st_size
+
+
+def test_a_models_job_whose_pod_failed_stops_the_carrying(tmp_path):
+    done = carry(tmp_path, "Failed")
+    assert done.returncode == 1 and "ended without taking" in done.stderr, done.stderr

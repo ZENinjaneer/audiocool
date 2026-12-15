@@ -92,11 +92,16 @@ for bundle in "${bundles[@]}"; do
   # does the next go in: until it is gone, it may still be being read.
   while [ -z "$(job_state)" ]; do
     k -n "$NAMESPACE" exec "$pod" -c fill -- sh -c 'test ! -e /models/.incoming/audiocool-models.tar.sha256' 2>/dev/null && break
-    if [ "$(k -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.phase}')" != Running ]; then
-      k -n "$NAMESPACE" logs "$pod" -c fill --tail=5 >&2 || true
-      echo "The models Job's pod $pod ended without taking $bundle: kubectl -n $NAMESPACE logs job/$job" >&2
-      exit 1
-    fi
+    # A pod that ended well took it, and the volume then holds all the values name: the Job is
+    # marked complete only a moment after its pod has ended.
+    case "$(k -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)" in
+      Running) ;;
+      Succeeded) break ;;
+      *)
+        k -n "$NAMESPACE" logs "$pod" -c fill --tail=5 >&2 || true
+        echo "The models Job's pod $pod ended without taking $bundle: kubectl -n $NAMESPACE logs job/$job" >&2
+        exit 1 ;;
+    esac
     sleep 5
   done
   [ "$(job_state)" != failed ] || { k -n "$NAMESPACE" logs "job/$job" --tail=5 >&2; echo "The models Job $job failed on $bundle" >&2; exit 1; }
