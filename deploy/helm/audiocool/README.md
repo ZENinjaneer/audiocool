@@ -302,8 +302,17 @@ kubectl -n audiocool cp audiocool-models.tar.sha256 ${pod#pod/}:/models/.incomin
 
 The Job checks the bundle's SHA-256, unpacks it beside what the volume has, checks every file,
 moves them in, and then checks that the volume holds what the values name. A bundle that doesn't
-check out changes nothing. The image itself has no model in it, so it is all the cluster needs
-from outside besides the bundle.
+check out changes nothing. Until the volume holds all of it, the Job waits for the next bundle,
+copied in the same way once the one before is unpacked (`/models/.incoming` is gone then): the
+models can come as several bundles of some parts each, carried in one after another
+(`deploy/kind/carry-bundle.sh` does that on the kind cluster). A volume that holds it all already
+needs none. The image itself has no model in it, so it is all the cluster needs from outside
+besides the bundles.
+
+`deploy/airgap/pack.py` writes a package of everything for a network without the internet: the
+images, this chart packaged, the manifests and tools of the kind setup, a bundle per part of the
+models volume and per speech model, and the source, with a README of its own that says how to use
+it (`deploy/airgap/README.md`).
 
 A bundle with `pandemonium` in it is made in the image the cluster runs, as the environment in
 it is made with that image's Python; one made with another Python is refused before anything in

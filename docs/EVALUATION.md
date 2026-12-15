@@ -27,6 +27,7 @@ has no measurement on open data behind it, the page says so
 - [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)
 - [A GPU held for the server](#a-gpu-held-for-the-server)
 - [An instance people keep, on a kind cluster](#an-instance-people-keep-on-a-kind-cluster)
+- [A package for a network without the internet](#a-package-for-a-network-without-the-internet)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -2470,7 +2471,8 @@ down as the cluster's only after the secrets are made; a folder inside
   HTTPS proxy in front of the cluster: two made-up logins, one of them an admin, each with the
   one-time password from the file `login.sh add` wrote.
 - Two full rounds of a person's whole way through the deployment from that browser (the check
-  of "The server on a GPU, in a cluster", from another machine), as ada and grace.
+  of "The server on a GPU, in a cluster", from another machine), as ada and grace; and again
+  after this change was merged with the next section's.
 - The lockout: wrong passwords typed into Keycloak's sign-in form for one made-up login until
   it was refused, twice.
 
@@ -2492,7 +2494,9 @@ down as the cluster's only after the secrets are made; a folder inside
   a library had its 2 sessions and the other none; the chosen password then signed in with
   nothing asked, and the one-time password no longer did (32 checks, 0 failed). The check's
   first run failed, as it expected the password form first.
-- The two rounds passed (66 checks, 0 failed; 216 s and 196 s).
+- The two rounds passed (66 checks, 0 failed; 216 s and 196 s), and after the merge again (66
+  checks, 0 failed; 209 s and 192 s). `check.sh` and `check-gpu.sh` with the excerpt passed again
+  then too (55, 4, 4 and 7 checks, 0 failed).
 - The lockout: read back from the running Keycloak, `bruteForceProtected` true, not permanent,
   30 failures, waits from 60 s to 900 s, the same after `up.sh` was run again. The login was
   refused after 30 wrong passwords, its right password too while it was locked out;
@@ -2510,6 +2514,80 @@ more than one node. Each step was run once.
 steps are not in the repository. Agent-checked in part: a second agent ran the two rounds, the
 first sign-in and the `docker kill` step itself, and ran the suites. Not person-checked.
 
+## A package for a network without the internet
+
+**Question.** Whether the package `deploy/airgap/pack.py` writes is all a machine needs: a
+cluster made from it alone, with its node unable to reach the internet, with the server on a
+CPU and on a GPU; and what the server does without the models a package leaves out.
+
+**Data.** The JFK clip (public domain). A three-minute excerpt of AMI meeting ES2004a (the mix
+of the headset microphones, from 270 s; CC BY 4.0, not in this repository; four people speak
+in it). Four pictures of a meeting's screen drawn by `desktop/tests/teams_frames.py`, with
+invented names. The test realm's three invented people.
+
+**Method.** On 15 December 2026. The package was written from this change's scripts on commit
+`2642acd` (`--with-changes`), with the two images built from that commit, `--parts
+summaries,pandemonium` and Parakeet TDT 0.6B v3 at revision `541d1f99…`: 59 files, 39.68 GB,
+none larger than 12 GB. It was copied to another folder, checked there against its
+`SHA256SUMS`, made read-only, and its source unpacked beside it; everything below ran from that
+copy, with `AUDIOCOOL_KIND_PACKAGE` naming it and none of the machine's own kind, kubectl or
+helm on the path.
+
+- As soon as kind had made the node, its default routes were taken away (IPv4 and IPv6), and
+  the cluster's Service addresses given a route on the node's own link: without any route the
+  API server could not reach ingress-nginx's admission webhook. A check before and after each
+  stage asked from the node and from a pod for a registry, Hugging Face, PyPI and a public
+  address, and for an image the package doesn't hold.
+- Stage 1: `up.sh` with the cpu image, then `check.sh`.
+- Stage 2: `up.sh --gpu --summaries --pandemonium` with the cuda image on one RTX A5000, then
+  `check.sh` and `check-gpu.sh` with the excerpt.
+- At both stages a script, not in the repository, went through the server's features as ada by
+  the browser's API: Settings, a recording with live text and the screen's pictures, an import
+  of the excerpt, the voices told apart, a voice named, and the People page.
+
+**Result.**
+
+- Stage 1 passed (`check.sh`: 57 checks, 0 failed): the volume held Parakeet alone, every file
+  as pinned, and it transcribed the clip with no network. Every line of the cut's check held:
+  no address answered from the node or from a pod, and an image the package doesn't hold could
+  not be pulled.
+- Stage 2 passed (`check.sh` 57 checks and its GPU checks' 4, `check-gpu.sh` with the excerpt
+  4 and 4, 0 failed): the volume held
+  the summaries, Pandemonium and Parakeet, every file as pinned; Parakeet and the summary model
+  ran on the GPU; Pandemonium told 4 voices apart in the excerpt, of the 4 who speak in it; the
+  recap was written. The cut held after it.
+- Stage 1 was run again from the package's last source, and passed; stage 2 ran on the source
+  before the last changes to it (the texts of the package's README, and an empty list of parts
+  given to helm as `null`), and was not run again.
+- Tries that failed, and what was changed: the node's list of images did not have Keycloak's
+  yet just after its import (`env.sh` now waits up to a minute); `up.sh`'s own `models.parts`
+  outranked the package's values, so the models Job waited for parts the package hasn't
+  (`up.sh` now sets the package's after them); an empty list of parts given as `{}` was refused
+  by the chart's schema; and once the API server did not answer within kind's minute, with
+  nothing changed.
+- Without the models left out (the text reader, the voiceprint model, Qwen3-ASR, the hybrid's):
+  the server offered Parakeet alone, and Settings refused the others (400). Live text ran (7
+  lines on the CPU, 11 on the GPU) and the import was transcribed (26 lines; on the GPU 40
+  lines of 4 voices, with a recap). On the CPU the voices could not be told apart (400, as on
+  any deployment without a GPU). **Two things failed badly.** A recording with a meeting's
+  screen got a screen-reading job that ended in an error, the text reader's model not being
+  there, and the slides job said the slides' words could not be read. And naming a voice with
+  "remember" answered 500, while the People page still said the voice library was on; matching
+  a meeting's voices against the library started no job. The package's README says each of
+  these; the server was not changed.
+
+**What was not measured.** A cluster with its own registry, ingress and identity provider (the
+README's case (a)): `host-setup.sh` with a package has unit tests only. A machine that really
+has no internet: only the node was cut off, and the machine's docker, which could still reach
+the internet, had images of the package's already. The package carried to another machine. A
+kept instance (the section above) made from a package: the two were not tried together.
+The bundles made twice are not the same byte for byte.
+
+**Marks.** Agent-run, 15 December 2026, by the agent that wrote the change; the scripts that cut
+the node off and went through the features are not in the repository. People's reference: the
+number of speakers, from AMI's annotation. Not agent-checked, but for the suites, which a
+second agent ran; not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -2523,7 +2601,7 @@ nothing about how accurate a model is.
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
-| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins and lockout (with stand-ins for docker, kubectl and Keycloak) | made by the tests |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins and lockout (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:
@@ -2598,8 +2676,10 @@ Stated plainly, so that nothing above is taken for more than it is.
   person recording while another's jobs went on among it, and the summary model and Pandemonium
   on that one GPU with the speech model, on one excerpt. Not tried on any cluster: two GPUs for
   one pod, a GPU's memory running short while other programs use it (the wait for room is tested
-  with stand-ins only), TLS, a Gateway API route, a cluster that really has no internet, an
-  instance people keep through the machine's own restart
+  with stand-ins only), TLS, a Gateway API route, a machine that really has no internet (a kind
+  node cut off from it has run from a package alone:
+  [A package for a network without the internet](#a-package-for-a-network-without-the-internet)),
+  an instance people keep through the machine's own restart
   ([An instance people keep, on a kind cluster](#an-instance-people-keep-on-a-kind-cluster)), two
   people recording at the same time, and a real phone paired with a deployment (nor has a phone
   run against a signed-in server at all).

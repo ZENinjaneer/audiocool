@@ -147,7 +147,9 @@ say "kind $KIND_VERSION"
 mkdir -p "$STATE/bin"
 chmod 700 "$STATE"
 if ! "$STATE/bin/kind" version 2>/dev/null | grep -q "^kind $KIND_VERSION "; then
-  curl -fsSL --max-time 300 -o "$STATE/bin/kind.part" "$KIND_URL"
+  # (From the package's tools/ where there is one, AUDIOCOOL_KIND_PACKAGE: the same file.)
+  if [ -n "$PACKAGE" ]; then cp "$PACKAGE/tools/kind" "$STATE/bin/kind.part"
+  else curl -fsSL --max-time 300 -o "$STATE/bin/kind.part" "$KIND_URL"; fi
   echo "$KIND_SHA256  $STATE/bin/kind.part" | sha256sum -c --quiet
   chmod 755 "$STATE/bin/kind.part"
   mv "$STATE/bin/kind.part" "$STATE/bin/kind"
@@ -218,6 +220,8 @@ ok "docker $(docker version --format '{{.Server.Version}}') at $DOCKER_HOST, roo
 case "$(docker info --format '{{.DockerRootDir}}')" in "$HOME"/*) ;; *) echo "docker's data isn't under $HOME" >&2; exit 1 ;; esac
 
 say "Trying it"
+# (With a package, the two images it tries docker with from its archives: nothing is pulled.)
+[ -z "$PACKAGE" ] || { package_docker_load "$HELLO_IMAGE" && { [ $gpu = 0 ] || package_docker_load "$GPU_TEST_IMAGE"; }; } || exit 1
 out="$(docker run --rm "$HELLO_IMAGE" 2>&1)" && case "$out" in *"Hello from Docker!"*) ok "docker run hello-world" ;; *) echo "hello-world: $out" >&2; exit 1 ;; esac
 if [ $gpu = 1 ]; then
   want="$(nvidia-smi -L | wc -l)"

@@ -96,14 +96,25 @@ k -n audiocool-probe delete pod probe --wait=false >/dev/null
 echo "$out" | grep -q "reached" && bad "another namespace reached AudioCool: $out" || ok "another namespace reaches neither the server nor the proxy: $(echo $out)"
 
 say "The server's models, loaded with no network"
+# Each of the small parts that the volume holds (a package may have neither).
 out="$(in_server python -c '
-import numpy as np
+import json, numpy as np
 from audiocool_desktop import people, screenread
-r = screenread.PaddleReader(); r.load()
-e = people.SherpaEmbedder(); e.load()
-print("text reader and voiceprint model loaded offline;", "print made" if e.embed((np.random.default_rng(0).standard_normal(48000) * 0.1).astype("float32")) is not None else "no print")
+held = json.load(open("/models/audiocool-models.json")).get("parts", {})
+said = []
+if "text-reader" in held:
+    r = screenread.PaddleReader(); r.load(); said.append("text reader loaded offline")
+if "voiceprint" in held:
+    e = people.SherpaEmbedder(); e.load()
+    said.append("voiceprint model loaded offline, " + ("print made" if e.embed((np.random.default_rng(0).standard_normal(48000) * 0.1).astype("float32")) is not None else "no print"))
+print("; ".join(said) or "none on the volume")
 ' 2>&1 | tail -1)"
-case "$out" in "text reader and voiceprint model loaded offline; print made") ok "$out" ;; *) bad "small models: $out" ;; esac
+case "$out" in
+  "none on the volume") echo "(neither the text reader nor the voiceprint model is on the volume: not loaded)" ;;
+  *"no print"*|*Error*|*Traceback*) bad "small models: $out" ;;
+  *"loaded offline"*) ok "$out" ;;
+  *) bad "small models: $out" ;;
+esac
 if in_server python -m audiocool_desktop.model_volume wait --into /models --speech nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b >/dev/null 2>&1; then
   pod="$(k -n "$NAMESPACE" get pod -l app.kubernetes.io/component=server -o jsonpath='{.items[0].metadata.name}')"
   k -n "$NAMESPACE" cp "$REPO_DIR/desktop/tests/data/jfk.m4a" "$pod:/tmp/jfk.m4a" -c server

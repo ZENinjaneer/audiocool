@@ -420,3 +420,125 @@ model_parts() {  # summaries pandemonium hybrid (each 0 or 1; hybrid 0 if not gi
 
 k() { require_cluster; kubectl --context "$CONTEXT" "$@"; }
 h() { require_cluster; helm --kube-context "$CONTEXT" "$@"; }
+
+# ---- A package for a network without the internet (deploy/airgap) ----
+#
+# With AUDIOCOOL_KIND_PACKAGE naming a package's folder, the scripts reach out for nothing: kind,
+# kubectl and helm are its tools/, the manifests up.sh would fetch are its manifests/ (checked
+# against the same pins), every image comes from its images/, and the models from its models/
+# (carry-bundle.sh). An image saved by docker loses the digest it was pulled by, so each image
+# is run by the name its archive holds (or by its ID where it holds none), and what is loaded is
+# checked against the ID images/images.tsv records for it: the digest of the image's
+# configuration, which names each of its layers by the digest of its content.
+PACKAGE="${AUDIOCOOL_KIND_PACKAGE:-}"
+if [ -n "$PACKAGE" ]; then
+  PACKAGE="$(cd "$PACKAGE" 2>/dev/null && pwd)" || { echo "AUDIOCOOL_KIND_PACKAGE=$AUDIOCOOL_KIND_PACKAGE: no such folder" >&2; exit 1; }
+  [ -f "$PACKAGE/images/images.tsv" ] || { echo "AUDIOCOOL_KIND_PACKAGE=$PACKAGE has no images/images.tsv: is it the package's folder?" >&2; exit 1; }
+  export PATH="$PACKAGE/tools:$PATH"
+  case "$KIND" in kind|"$STATE/bin/kind") KIND="$PACKAGE/tools/kind" ;; esac
+fi
+
+# The row of images.tsv (file, pinned, name, id, use, ...) whose column $1 is $2, its fields
+# separated by spaces.
+package_row() {
+  awk -F'\t' -v col="$1" -v want="$2" '!/^#/ && $col == want { print $1, $2, $3, $4, $5; found = 1; exit } END { exit !found }' \
+    "$PACKAGE/images/images.tsv"
+}
+
+# The name an image that env.sh or a manifest pins ($1) is run by from the package: the name its
+# archive holds, or its ID where it holds none.
+package_image() {
+  local file pinned name id use
+  read -r file pinned name id use < <(package_row 2 "$1") || { echo "The package has no image for $1 (images/images.tsv)" >&2; return 1; }
+  if [ "$name" != - ]; then printf '%s\n' "$name"; else printf '%s\n' "$id"; fi
+}
+
+# The package's server image without a GPU ($1 = cpu) or with one (cuda).
+package_server_image() {
+  local file pinned name id use
+  read -r file pinned name id use < <(package_row 5 "server-$1") || { echo "The package has no server image for $1" >&2; return 1; }
+  printf '%s\n' "$name"
+}
+
+if [ -n "$PACKAGE" ]; then
+  NODE_IMAGE="$(package_image "$NODE_IMAGE")"
+  DEVICE_PLUGIN_IMAGE="$(package_image "$DEVICE_PLUGIN_IMAGE")"
+  HELLO_IMAGE="$(package_image "$HELLO_IMAGE")"
+  GPU_TEST_IMAGE="$(package_image "$GPU_TEST_IMAGE")"
+  KEYCLOAK_IMAGE="$(package_image "$KEYCLOAK_IMAGE")"
+  [ -n "${AUDIOCOOL_IMAGE:-}" ] || IMAGE="$(package_server_image cpu)"
+  PACKAGE_CUDA_IMAGE="$(package_server_image cuda)"
+fi
+
+# A manifest that up.sh fetches ($1, its address) into $2: from the package where there is one
+# (manifests/manifests.tsv says which file is which), from the internet where there isn't.
+fetch_manifest() {
+  if [ -z "$PACKAGE" ]; then
+    curl -fsSL --max-time 60 -o "$2" "$1"
+    return
+  fi
+  local file
+  file="$(awk -F'\t' -v url="$1" '!/^#/ && $2 == url { print $1; exit }' "$PACKAGE/manifests/manifests.tsv" 2>/dev/null)"
+  [ -n "$file" ] && [ -f "$PACKAGE/manifests/$file" ] || { echo "The package has no copy of $1 (manifests/manifests.tsv)" >&2; return 1; }
+  cp "$PACKAGE/manifests/$file" "$2"
+}
+
+# With a package, a manifest as released ($1) made to name its images as the package's archives
+# hold them (in place), each of which must be one of the package's; then its path, to apply.
+# Without one, just its path.
+package_manifest() {
+  [ -n "$PACKAGE" ] || { printf '%s\n' "$1"; return; }
+  local file pinned name id use rest args=() ref missing=""
+  while IFS=$'\t' read -r file pinned name id use rest; do
+    case "$file" in '#'*|"") continue ;; esac
+    [ "$name" != - ] || continue
+    args+=(-e "s|^\([[:space:]-]*image:[[:space:]]*\)\"\{0,1\}${pinned//./\\.}\"\{0,1\}[[:space:]]*\$|\1$name|")
+  done < "$PACKAGE/images/images.tsv"
+  sed "${args[@]}" "$1" > "$1.package" && mv "$1.package" "$1"
+  for ref in $(sed -n 's|^[[:space:]-]*image:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$|\1|p' "$1" | sort -u); do
+    package_row 3 "$ref" >/dev/null || missing+=" $ref"
+  done
+  [ -z "$missing" ] || { echo "$1 names images the package hasn't:$missing" >&2; return 1; }
+  printf '%s\n' "$1"
+}
+
+# docker on this machine gets an image of the package's ($1, a name or an ID as env.sh gives it)
+# from its archive, unless it has that very image under that name already; stops unless it then
+# has it. An image the package hasn't (one built here, say) is left to docker as it is.
+package_docker_load() {
+  local file pinned name id use
+  read -r file pinned name id use < <(package_row 3 "$1" || package_row 4 "$1") || return 0
+  if [ "$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null)" != "$id" ]; then
+    say "Image $1 from the package (images/$file)"
+    docker load -i "$PACKAGE/images/$file" >/dev/null
+  fi
+  [ "$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null)" = "$id" ] \
+    || { echo "docker's $1 isn't the package's ($id) after loading images/$file" >&2; return 1; }
+}
+
+# The ID the cluster's node has for an image ($1, by name), if it has it.
+node_image_id() {
+  docker exec "$CLUSTER-control-plane" crictl inspecti -o json "$1" 2>/dev/null \
+    | sed -n 's|^ *"id": *"\(sha256:[0-9a-f]\{64\}\)".*|\1|p' | head -1
+}
+
+# The cluster's node gets each of the package's images that $1 uses (node: the cluster's; node-gpu:
+# with the GPUs) from its archive, unless it has that very image already; stops unless it then has it.
+package_node_images() {
+  local file pinned name id use rest
+  while IFS=$'\t' read -r file pinned name id use rest; do
+    case "$file" in '#'*|"") continue ;; esac
+    [ "$use" = "$1" ] || continue
+    if [ "$(node_image_id "$name")" != "$id" ]; then
+      echo "$name from the package (images/$file)"
+      "$KIND" load image-archive "$PACKAGE/images/$file" --name "$CLUSTER"
+    fi
+    # The runtime's image list catches up with an import a moment after it (up to a minute here).
+    local tries=0
+    until [ "$(node_image_id "$name")" = "$id" ]; do
+      tries=$((tries + 1))
+      [ $tries -lt "${PACKAGE_LOAD_WAIT:-60}" ] || { echo "The node's $name isn't the package's ($id) after loading images/$file" >&2; return 1; }
+      sleep 1
+    done
+  done < "$PACKAGE/images/images.tsv"
+}

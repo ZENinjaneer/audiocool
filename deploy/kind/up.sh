@@ -34,13 +34,16 @@
 #   deploy/kind/check-copy-in.sh       checks that, with a made-up library
 #   deploy/kind/carry-bundle.sh F      a bundle of models carried in, as to a cluster without the internet
 #   deploy/kind/down.sh                takes it all away (but a kept instance's folders and state)
+#   AUDIOCOOL_KIND_PACKAGE=/the/package deploy/kind/up.sh ...   all of it from a package made by
+#                                      deploy/airgap/pack.py (its tools, manifests, images and
+#                                      model bundles), on a machine without the internet
 #
 # Needs docker (this account's rootless daemon), kind, kubectl, helm and openssl, and the image
 # built first:
 #   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cpu  -t audiocool-desktop:1.1.0-cpu  desktop
 #   docker build -f desktop/Dockerfile --build-arg FLAVOUR=cuda -t audiocool-desktop:1.1.0-cuda desktop   (--gpu)
 # (another tag: AUDIOCOOL_IMAGE=audiocool-desktop:<tag>, for this script and check.sh alike).
-# Pushes no image anywhere; pulls only public ones. Ports are published on 127.0.0.1 only. Other
+# Pushes no image anywhere; pulls only public ones (with a package, none). Ports are published on 127.0.0.1 only. Other
 # arguments go to helm (--set ...).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
@@ -57,7 +60,7 @@ done
 [ $summaries = 0 ] || [ $gpu = 1 ] || { echo "--summaries needs --gpu: the summary model runs on a GPU" >&2; exit 1; }
 [ $pandemonium = 0 ] || [ $gpu = 1 ] || { echo "--pandemonium needs --gpu: the Pandemonium engine runs on a GPU" >&2; exit 1; }
 [ $hybrid = 0 ] || [ $gpu = 1 ] || { echo "--hybrid needs --gpu: the hybrid engine runs on a GPU" >&2; exit 1; }
-if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE=audiocool-desktop:1.1.0-cuda; fi
+if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE="${PACKAGE_CUDA_IMAGE:-audiocool-desktop:1.1.0-cuda}"; fi
 
 [ "$KUBECONFIG" != "$HOME/.kube/config" ] || { echo "KUBECONFIG must be this cluster's own file" >&2; exit 1; }
 mkdir -p "$STATE"
@@ -71,6 +74,8 @@ if [ -n "$KEEP" ]; then
   (umask 077; mkdir -p "$KEEP")
   echo "A kept instance: its folders in $KEEP, its secrets in $STATE (keep both)."
 fi
+# (With a package, AUDIOCOOL_KIND_PACKAGE: the node's image and the server's from its archives.)
+[ -z "$PACKAGE" ] || { package_docker_load "$NODE_IMAGE" && package_docker_load "$IMAGE"; } || exit 1
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Build $IMAGE first (see the top of this script)." >&2; exit 1; }
 if [ $gpu = 1 ]; then
   [ "$(docker info --format '{{.DefaultRuntime}}')" = nvidia ] || { echo "This account's docker doesn't give containers GPUs yet: run deploy/kind/host-setup.sh." >&2; exit 1; }
@@ -194,9 +199,10 @@ if [ $gpu = 1 ]; then
   fi
   k apply -f "$KIND_DIR/gpu/runtimeclass.yaml" >/dev/null
   say "NVIDIA's device plugin"
-  curl -fsSL --max-time 60 -o "$STATE/nvidia-device-plugin.yml" "$DEVICE_PLUGIN_URL"
+  fetch_manifest "$DEVICE_PLUGIN_URL" "$STATE/nvidia-device-plugin.yml"
   echo "$DEVICE_PLUGIN_SHA256  $STATE/nvidia-device-plugin.yml" | sha256sum -c --quiet
   pin_device_plugin "$STATE/nvidia-device-plugin.yml" "$STATE/nvidia-device-plugin.pinned.yml"
+  [ -z "$PACKAGE" ] || package_node_images node-gpu
   k apply -f "$STATE/nvidia-device-plugin.pinned.yml" >/dev/null
   k -n kube-system rollout status daemonset/nvidia-device-plugin-daemonset --timeout=300s
   for _ in $(seq 60); do
@@ -210,11 +216,14 @@ fi
 
 say "Image $IMAGE into the node"
 "$KIND" load docker-image "$IMAGE" --name "$CLUSTER"   # (does nothing when the node has that very image)
+# With a package, the images of the cluster's own (ingress-nginx's, Keycloak's, oauth2-proxy's) from
+# its archives, so that nothing is pulled.
+[ -z "$PACKAGE" ] || package_node_images node
 
 say "ingress-nginx"
-curl -fsSL --max-time 60 -o "$STATE/ingress-nginx.yaml" "$INGRESS_URL"
+fetch_manifest "$INGRESS_URL" "$STATE/ingress-nginx.yaml"
 echo "$INGRESS_SHA256  $STATE/ingress-nginx.yaml" | sha256sum -c --quiet
-k apply -f "$STATE/ingress-nginx.yaml" >/dev/null
+k apply -f "$(package_manifest "$STATE/ingress-nginx.yaml")" >/dev/null
 k -n ingress-nginx rollout status deployment/ingress-nginx-controller --timeout=300s
 
 say "CoreDNS: $KEYCLOAK_HOST is Keycloak's Service inside the cluster too"
@@ -288,6 +297,15 @@ image_id="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
 values+=(--set-string "app.podAnnotations.audiocool\.test/image=$image_id"
          --set-string "models.fill.podAnnotations.audiocool\.test/image=$image_id")
 
+# With a package, the models come from its bundles (carry-bundle.sh, below), not the internet:
+# its speech models, and of the parts asked for, those it has (bundles.py select).
+if [ -n "$PACKAGE" ]; then
+  python3 -I "$KIND_DIR/bundles.py" select "$PACKAGE" "$(model_parts $summaries $pandemonium $hybrid)" "$(model_parts 0 0 0)" \
+    >"$STATE/package-values.json" || exit 1
+  # The parts again as --set, which outranks every values file: the options' models.parts above.
+  values+=(-f "$STATE/package-values.json" --set models.fill.source=bundle
+           --set "$(python3 -I "$KIND_DIR/bundles.py" parts "$STATE/package-values.json")")
+fi
 say "AudioCool (chart $CHART_DIR)"
 h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@]}" \
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
@@ -303,7 +321,12 @@ h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@
 k -n "$NAMESPACE" delete pod -l app.kubernetes.io/component=server --field-selector=status.phase=Failed --ignore-not-found
 job="$(k -n "$NAMESPACE" get job -l app.kubernetes.io/component=models --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')"
 say "Models Job $job"
-k -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout="$wait_models"
+if [ -n "$PACKAGE" ]; then
+  # The package's bundles that hold what the values name, carried in one after another.
+  "$KIND_DIR/carry-bundle.sh" --package
+else
+  k -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout="$wait_models"
+fi
 k -n "$NAMESPACE" rollout status deployment/"$RELEASE" --timeout=600s
 k -n "$NAMESPACE" rollout status deployment/"$RELEASE"-oauth2-proxy --timeout=300s
 wait_entrance

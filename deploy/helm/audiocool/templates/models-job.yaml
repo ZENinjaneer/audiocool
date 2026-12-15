@@ -53,11 +53,22 @@ spec:
       args:
         {{- include "audiocool.modelArgs" . | nindent 8 }}
       {{- else }}
-      # The bundle is unpacked, checked, and then checked against what these values name.
+      # Each bundle is unpacked, checked, and then the volume checked against what these values
+      # name; until it holds all of it, the Job waits for the next bundle copied in (bundles of
+      # some parts each, carried in one after another). A volume that holds it all already needs
+      # none. From an address, one bundle: it must hold all that the volume lacks.
       command:
         - sh
         - -c
-        - 'source="$0"; how="$1"; shift; python -m audiocool_desktop.model_volume unpack "$source" --into /models "$how" && exec python -m audiocool_desktop.model_volume wait --into /models "$@"'
+        - >-
+          source="$0"; how="$1"; shift;
+          python -m audiocool_desktop.model_volume wait --into /models "$@" 2>/dev/null && exit 0;
+          while :; do
+          python -m audiocool_desktop.model_volume unpack "$source" --into /models "$how" || exit 1;
+          python -m audiocool_desktop.model_volume wait --into /models "$@" && exit 0;
+          case "$source" in http://*|https://*) exit 1;; esac;
+          echo "The volume doesn't hold all that the values name yet: waiting for the next bundle";
+          done
       args:
         {{- if $f.bundle.url }}
         - {{ $f.bundle.url | quote }}
