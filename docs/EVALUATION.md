@@ -19,6 +19,7 @@ has no measurement on open data behind it, the page says so
 - [Words on slides](#words-on-slides)
 - [Microsoft Teams' layout on a meeting's screen](#microsoft-teams-layout-on-a-meetings-screen)
 - [Every sample from the Record page](#every-sample-from-the-record-page)
+- [Sound that isn't speech](#sound-that-isnt-speech)
 - [The desktop's packages](#the-desktops-packages)
 - [Signing in, through a browser](#signing-in-through-a-browser)
 - [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)
@@ -63,6 +64,7 @@ part, and a second had to confirm a finding before it was kept.
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only. | CC BY 4.0 | Talking at once |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them. | CC BY 4.0 | Word timing |
+| [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
 | `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, and the one test that runs a real model |
 | Made by the tests | Tones for voices, meetings drawn frame by frame, invented meetings and their transcripts. | Part of this repository | The automated tests |
 | [A Wikimedia community call](https://commons.wikimedia.org/wiki/File:August_2024_Future_Audiences_office_hours.webm), on Wikimedia Commons | A video call's own recording, 58 minutes, with slides and a live demo shared. | CC BY-SA 4.0 | Slides from a screen video (looked at, not scored) |
@@ -1352,6 +1354,205 @@ said so, and it never said less than the page. It found the page's live figure o
 0.1 s over what went missing (the reader holds a tenth of a second back before it hands any on),
 which errs on the safe side. Not person-checked.
 
+## Sound that isn't speech
+
+**Question.** When music, a video or noise plays under a meeting, the live text's speech detector
+takes less of the speech for speech, and the words said over it go missing. The Record page shows
+a notice while most of the last minute was sound loud enough to compete with the speech that the
+live text didn't take for speech: on above half of the minute, off again below 35 % (`NotSpeech`
+in `desktop/audiocool_desktop/engines/live.py`, `notSpeech` in a stream's answer). "Loud enough"
+is a floor on each 32 ms window's level: once 10 s of the stream have been taken for speech, the
+mean power of that speech so far less 8 dB, and never under −55 dB of full scale; before that,
+−45 dB. How often does the notice come on without music, where it shouldn't, and how much with
+music under the speech, at any level a recording may have? And is a floor that goes by the
+recording's own speech better than a fixed one?
+
+**Data.** AMI's 16 test meetings (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d), as the app
+decodes them (16 kHz mono): the distant microphone (`Array1-01`, all 16, 9.1 hours) and the mix
+of the headsets (the six that are there of ES2004 and IS1009, 3.5 hours), with AMI's manual word
+times for where there is speech. MUSAN's music (`music/fma`): for each meeting and microphone its
+own order of the tracks (106 of the 128 were used), each brought to one level as a player that
+levels its tracks would, laid end to end from the meeting's first moment and scaled so that the
+meeting's speech (its level over the reference's words) is 10, 5 or 0 dB above the music or 5 dB
+under it. Each mix at three levels: as the meeting was recorded (the headset mixes' speech at −34
+to −41 dB of full scale, the distant microphone's at −33 to −48), and with the meeting's speech
+brought to −30 dB and to −50 dB first. The mixes are made as the tool runs; none is kept.
+
+**Method.** `desktop/tools/not_speech_check.py` hears each mix as the live text hears a stream:
+the app's `PhraseSession` with the Silero detector a stream has, fed a quarter of a second at a
+time and taking each in at once, as the streams' thread does; it notes after each whether the
+notice is on (no recognizer runs). It also measures how much of the reference's speech time the
+live text's phrases kept. It was run at the three levels (`--speech-db -30`, `--speech-db -50`)
+with the app's settings, and with the fixed floor alone (`--fixed`) to compare.
+
+The settings were chosen beforehand, on the same meetings, from the detector's output for each
+window of each mix at each of the three levels, kept from one pass (scripts of the agent's own,
+outside the repository). First with a fixed floor: floors of −70 to −40 dB, stretches of 30, 60
+and 90 s, the share counted over the whole stretch or over the part of it that was sound, a
+window taken for speech when above the detector's bar or also when within a phrase, and shares of
+0.5 and 0.6 to come on and 0.3 to 0.4 to go off. The part of the stretch that was sound, rather
+than the part of the sound, keeps a quiet minute with a few noises in it from counting as all
+noise; counting windows within a phrase as speech keeps the detector's dips in a phrase from
+counting; a minute came and went about half as often as half a minute; and on above half is what
+the notice's words ("most of the sound") need. −45 dB was the best fixed floor at the recorded
+levels. Then a floor by the speech heard so far: its level as the mean power of the windows taken
+for speech or as their median, a margin of 3 to 12 dB under it, 5, 10 or 20 s of speech before it
+takes over from the fixed floor, and no lower bound or one of −60, −55 or −50 dB. The mean did
+better than the median, which brought the notice on more without music (with the distant
+microphone at −30 dB, 7.7 % of the time against 2.6 %, at a margin of 8 dB). A smaller margin
+brought it on less without music and less with it (6 dB: at most 1.4 % without music, 35 to 43 %
+with the headset mixes' music as loud as the speech; 10 dB: 5.3 % and 43 to 53 %); 8 dB is
+between. Without a lower bound, or at −60 dB, the distant microphone at its recorded level had
+the notice for 2.7 % of the time without music, against 1.0 % at −55 dB; at −50 dB a quiet
+recording lost half its notices (the headset mixes at −50 dB, music as loud as the speech: on 26 %
+of the time against 50 %). How much speech before the floor takes over (5, 10 or 20 s) made
+little difference.
+
+**Result.** The notice, of the time, with the floor by the speech (the app's) and with the fixed
+floor of −45 dB alone, at each level; in brackets, the mixes it came on in at all:
+
+| Microphone | Music under the speech | As recorded: by the speech | fixed | At −30 dB: by the speech | fixed | At −50 dB: by the speech | fixed |
+|---|---|---|---|---|---|---|---|
+| Headsets' mix | none | 0.5 % (3 of 6) | 0.6 % (3) | 0.0 % (0) | 0.0 % (0) | 0.0 % (0) | 0.0 % (0) |
+| Headsets' mix | 10 dB under | 2.4 % (4) | 5.1 % (4) | 3.1 % (5) | 10.0 % (6) | 0.0 % (0) | 0.0 % (0) |
+| Headsets' mix | 5 dB under | 11.1 % (6) | 13.3 % (6) | 12.4 % (6) | 19.1 % (6) | 12.7 % (5) | 0.0 % (0) |
+| Headsets' mix | as loud | 37.7 % (6) | 39.5 % (6) | 38.3 % (6) | 41.8 % (6) | 47.8 % (6) | 0.0 % (0) |
+| Headsets' mix | 5 dB over | 61.7 % (6) | 66.0 % (6) | 62.5 % (6) | 65.6 % (6) | 69.4 % (6) | 32.9 % (6) |
+| Distant microphone | none | 1.0 % (4 of 16) | 0.1 % (2) | 2.6 % (13) | 8.9 % (14) | 0.4 % (2) | 0.0 % (0) |
+| Distant microphone | 10 dB under | 8.1 % (14) | 1.7 % (4) | 8.9 % (16) | 16.5 % (16) | 4.4 % (11) | 0.0 % (0) |
+| Distant microphone | 5 dB under | 35.9 % (16) | 5.5 % (8) | 19.8 % (16) | 26.6 % (16) | 38.5 % (16) | 0.0 % (0) |
+| Distant microphone | as loud | 59.1 % (16) | 28.5 % (11) | 43.9 % (16) | 48.2 % (16) | 68.7 % (16) | 0.0 % (0) |
+| Distant microphone | 5 dB over | 77.5 % (16) | 65.8 % (16) | 77.9 % (16) | 80.4 % (16) | 80.6 % (16) | 47.0 % (16) |
+
+How much of the reference's speech time the live text's phrases kept, the same for both floors (it
+is the detector's, not the notice's), at the three levels:
+
+| Microphone | none | 10 dB under | 5 dB under | as loud | 5 dB over |
+|---|---|---|---|---|---|
+| Headsets' mix, as recorded / −30 dB / −50 dB | 95.7 / 96.1 / 92.7 % | 88.1 / 89.8 / 77.7 % | 78.5 / 80.5 / 63.3 % | 59.0 / 59.0 / 46.2 % | 37.7 / 36.6 / 28.7 % |
+| Distant microphone, as recorded / −30 dB / −50 dB | 84.0 / 91.3 / 76.9 % | 68.7 / 85.5 / 56.2 % | 56.3 / 76.8 / 42.8 % | 41.4 / 56.2 / 27.9 % | 23.9 / 23.8 / 17.8 % |
+
+So the floor by the speech is the app's. The fixed floor said nothing at all in a quiet recording
+until the music was louder than the speech (at −50 dB, music as loud as the speech: never, while
+the live text kept under half of the speech), and in a loud recording of a room through a distant
+microphone it came on without music for 8.9 % of the time; the floor by the speech came on, with
+music as loud as the speech, for 38 to 69 % of the time at every level, and without music for
+2.6 % at most. With music 10 dB under, where the live text loses least, it came on for 0 to 9 %
+of the time.
+
+Without music, where it came on. In the headset mixes, only at their recorded level and only at
+the start of IS1009b, c and d, as the first minute ended, for 18 to 21 s (their first 37 to 40 s
+have sound and no words). In the distant microphone at its recorded level, in four meetings: at
+the start of IS1009b and c (22 and 13 s); in ES2004a from 80 s on, three times, for 24 % of its
+time; and in ES2004b once, from 826 s, for 50 s. At −30 dB in 13 of the 16, each from the end of
+the first minute, for 14 to 86 s a meeting in all, but for 24 % of ES2004a's time and 15 % of
+TS3003a's. At −50 dB in two: ES2004a, from 449 s, for 8 % of its time, and ES2004b once, from
+832 s, for 43 s. In ES2004a and TS3003a the detector takes much of the distant speech for
+something else.
+
+With music from the start the notice can come on once a whole minute has been heard. In the
+headset mixes at the recorded level and at −30 dB, and the distant microphone at −30 dB, the
+median first came at 60 s; for the distant microphone at its recorded level it came later
+unless the music was the louder (medians of 245 s with the music 10 dB under, 148 s with it 5 dB
+under and 133 s with the two as loud; 60 s with the music 5 dB over). At −50 dB it came later
+still (with music as loud as the speech, after a median of 234 s with either microphone), the
+detector there finding less of the speech to go by.
+
+**Caveats.** The settings were chosen on the same meetings they are reported on, and each run was
+made once, with one order of the music for each meeting. The music is laid under the meeting's
+sound, not played in a room or by a computer, and nothing of a real shared screen with all of a
+computer's sound was recorded: how loud a music player is against a meeting app on a real
+computer is not known here. The levels are made by scaling one recording, so they show what the
+floor does with a recording's gain, not what another microphone or room would give; the detector
+itself hears a recording differently at another level (the distant microphone's speech kept,
+without music: 84 % as recorded, 91 % at −30 dB, 77 % at −50 dB). How much the music costs
+depends on the music: an earlier run of the same kind on ES2004c and IS1009b alone, with another
+order of the tracks, kept 73 to 82 % of the speech with the music as loud as the speech, against
+59 % here over six headset mixes.
+
+**Marks.** Agent-run, 14 December 2026: `desktop/tools/not_speech_check.py --audio … --ref … --music
+…` as it is now, six runs: at the recorded level, with `--speech-db -30` and with `--speech-db -50`,
+each with the app's settings and with `--fixed`. (The fixed floor at the recorded level and at
+−30 dB had been run before, with the tool before the floor by the speech was added; run again with
+`--fixed`, every figure came out the same.) The choice of settings by scripts of the agent's own,
+outside the repository. The notice's arithmetic, its floor at different gains, the field in a
+stream's answer and the page's words are automated (`desktop/tests/test_live.py`, `test_streams.py`,
+`test_share_sound.py`). Not agent-checked, not person-checked. People's reference (AMI's word
+times).
+
+### What music costs the finished transcript, and taking it out first
+
+**Question.** The transcript made once a recording stops hears with a much lower bar for speech than
+the live text. What does music under a meeting cost it, and does a model that separates voices from
+music, run over the recording first, win the words back? And would another bar, or a detector that
+starts afresh every so often, keep more of the speech for the live text?
+
+**Data.** The headsets' mix of IS1009b (34 minutes) and ES2004c (39 minutes), with MUSAN's music
+laid under them as above, in one order of the tracks for both (eight and nine tracks; six of each
+have singing, by MUSAN's `ANNOTATIONS`). For the transcript: the music as loud as the speech, and
+for IS1009b also 5 dB louder. For the detector: both meetings with the music 10, 5 and 0 dB under
+the speech and 5 dB over it.
+
+**Method.** The hybrid engine as the app runs it in `4c107eb` (Cohere Transcribe 2.0 + SE-DiCoW +
+Nemotron 3 Diarization + Pandemonium), made by its registry spec, transcribed each recording by
+itself on one RTX A5000 shared with other work, and its words were scored by the harness of
+[Meetings, on the desktop](#meetings-on-the-desktop), unchanged. Three separation models were tried,
+each run over the mix first (at 44.1 kHz, its result brought back to 16 kHz mono) and the engine
+then given what it kept: Demucs 4.1.0's `htdemucs` (its "vocals"; trained on songs, where the voice
+is the singer's), and the two models of [Dynamic Band
+Splitting](https://github.com/JusperLee/Dynamic-Band-Splitting) trained on Divide and Remaster v2 to
+tell a soundtrack's speech from its music and effects, `DBS-TIGER-DnR` and `DBS-BSRNN-DnR` (their
+"speech"; 6 s windows every 3 s and 3 s windows every 1.5 s, as their cards say). None of the three
+is part of the app or installed with it (Demucs's code is MIT-licensed and its authors call the
+licence of its weights unclear; Dynamic Band Splitting's code and weights are Apache-2.0). For the
+detector, the app's `PhraseFinder` was run over the detector's probabilities for each mix (no
+recognizer), with the detector's memory kept for the whole recording, as the app keeps it, or
+started afresh every 60, 30, 10 or 5 s, and with the bar at 0.5 (the app's), 0.35, 0.2, 0.1, 0.05
+and 0.02; what it kept was compared with AMI's word times.
+
+**Result.** Word error of the finished transcript (inserted, deleted and substituted words in
+brackets):
+
+| Meeting | Music | As it is | Demucs's voices first | DBS-TIGER's speech first | DBS-BSRNN's speech first |
+|---|---|---|---|---|---|
+| IS1009b | none | 6.77 % (1.88, 1.55, 3.34) | | 8.01 % (1.28, 3.44, 3.29) | |
+| IS1009b | as loud as the speech | 42.06 % (17.34, 12.62, 12.10) | 43.16 % (21.24, 7.52, 14.41) | 50.17 % (25.08, 9.89, 15.21) | 53.02 % (26.29, 9.58, 17.15) |
+| IS1009b | 5 dB louder | 60.36 % (22.93, 20.00, 17.44) | 59.36 % (25.04, 14.61, 19.71) | 61.00 % (22.50, 15.80, 22.69) | |
+| ES2004c | none | 8.49 % (2.76, 1.62, 4.11) | | | |
+| ES2004c | as loud as the speech | 43.18 % (5.69, 18.74, 18.75) | 54.96 % (27.37, 10.18, 17.41) | 49.79 % (18.57, 10.52, 20.70) | |
+
+Music as loud as the speech took the transcript from 7 and 8 % to 42 and 43 %, and 5 dB louder to
+60 %. Of the seven runs with a model first, one was better than the mix as it is, by one point, and
+six were worse, by 1 to 12 points. Each lost fewer of the meeting's words (deletions fell by 3 to 9
+points), and six of the seven wrote down more that are not the meeting's (insertions rose by 2 to 22
+points; in the seventh the substitutions rose by 5). Which words those are was not looked into; six
+of the tracks in each mix have singing, and a singer's words are a voice to a model that keeps
+voices. On the meeting without music, `DBS-TIGER-DnR` cost 1.2 points. The engine told four voices
+apart in each meeting without music; with the music, six and eight in IS1009b and four in ES2004c;
+and seven or eight in every run with a model first over music (five in the one without music). So
+nothing here takes music out of a recording once it is in it.
+
+The live text's phrases kept, of the reference's speech time, with the music 10, 5 and 0 dB under
+the speech and 5 dB over it: 88, 81, 73 and 57 % in ES2004c (95 % without music) and 97, 94, 82 and
+74 % in IS1009b (99 %). A detector started afresh every 60 or 30 s kept within three points of that
+either way, every 10 s up to five points less, and every 5 s up to seven less. A bar of 0.2 kept 84
+and 90 % with the music as loud as the speech, against 73 and 82 % at 0.5, and took in 38 and 60 %
+of the time in which nobody speaks, against 24 and 49 %. What a whole file is heard with (a stretch
+from 0.02 until 2 s under 0.01, half a second kept on either side) kept 90 and 96 %, and 61 and 74 %
+of the rest. The detector and its bar are left as they are: what a lower bar would add to the live
+text under music is the music's words as much as the meeting's, and no recognizer was run here to
+say which.
+
+**Caveats.** Two meetings, one order of the music, each run once. The music is laid under the
+meeting's sound at one level throughout, not played by a computer beside a meeting. Other separation
+models exist; these three were the ones found with weights that can be had without asking.
+
+**Marks.** Agent-run, 14 December 2026, with scripts of the agent's own, outside the repository.
+People's reference. The two figures without music equal what the runs of [The hybrid, as the app
+runs it](#the-hybrid-as-the-app-runs-it) gave for these two meetings (6.77 and 8.49 %, which that
+section gives only pooled with four others), which checks the setup and nothing more. Not
+agent-checked, not person-checked.
+
 ## The desktop's packages
 
 **Question.** (1) Whether raising PyAV from 19.0.0 to 19.0.2 changes anything the desktop does
@@ -2301,6 +2502,10 @@ Stated plainly, so that nothing above is taken for more than it is.
   been scored on drawn meetings ([Slides from a screen video](#slides-from-a-screen-video)).
 - **Live text with the default model on a GPU**, but in a cluster, with the JFK clip again and
   again and another person's jobs beside it ([Live text](#live-text)).
+- **The notice that most of the sound isn't speech, on a real computer**: a window or the screen
+  shared with all of a Windows computer's sound while music plays, and a room recorded on a
+  laptop's microphone. It was measured only on AMI's meetings with music laid under them, at
+  three levels made by scaling them ([Sound that isn't speech](#sound-that-isnt-speech)).
 - **The Record page's capture on a real computer**: how much a Windows laptop's Chrome or Edge
   loses through the old graph, whether the new capture is whole there, what a muted
   microphone's track hands over in Chrome, and Safari at all. The runs above are on Linux, with

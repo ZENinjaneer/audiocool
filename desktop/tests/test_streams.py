@@ -400,6 +400,76 @@ def test_without_a_live_engine_streams_are_only_recorded(env):
     assert 1000 <= end(env, s)["durationMs"] <= 1070
 
 
+def test_the_answer_says_while_most_of_the_sound_has_not_been_speech(env, monkeypatch):
+    # Music, say, which the detector doesn't take for speech: the notice comes on once most of
+    # the last stretch has been sound of that kind, and goes off once it hasn't.
+    from audiocool_desktop.engines import live
+    from test_live import NeverSpeech
+
+    monkeypatch.setattr(live, "NOT_SPEECH_S", 2.0)
+    env.live._detector = NeverSpeech
+    s = start(env)
+    assert s["notSpeech"] is None  # no live text hears it yet: nothing to say
+    hearing(env, s)
+    assert look(env, s)["notSpeech"] == {"on": False, "share": None, "stretchMs": 2000}
+    send(env, s, stereo(3.0))
+    assert wait_for(lambda: look(env, s)["notSpeech"]["on"]), look(env, s)["notSpeech"]
+    assert look(env, s)["notSpeech"] == {"on": True, "share": 1.0, "stretchMs": 2000}
+    send(env, s, stereo(3.0, 0))  # silence doesn't count
+    assert wait_for(lambda: not look(env, s)["notSpeech"]["on"]), look(env, s)["notSpeech"]
+    # (Off once under 35 %; the silence goes on being heard until none of the stretch is such sound.)
+    assert wait_for(lambda: look(env, s)["notSpeech"]["share"] == 0.0), look(env, s)["notSpeech"]
+    end(env, s)
+
+
+def test_the_notice_is_not_said_while_the_detector_is_behind_the_audio(tmp_path, monkeypatch):
+    # With the app's live text a job may have the model, and the streams wait for it: what was
+    # heard last (here, on) would go on being said though the sound has changed since.
+    from audiocool_desktop.engines import live
+    from test_live import NeverSpeech
+
+    env = Env(tmp_path, shared_live=True)
+    try:
+        monkeypatch.setattr(live, "NOT_SPEECH_S", 2.0)
+        monkeypatch.setattr(live, "NOT_SPEECH_BEHIND_S", 2.0)
+        env.live._detector = NeverSpeech
+        s = start(env)
+        hearing(env, s)
+        assert look(env, s)["notSpeech"] == {"on": False, "share": None, "stretchMs": 2000}
+        send(env, s, stereo(3.0))
+        assert wait_for(lambda: (look(env, s)["notSpeech"] or {}).get("on")), look(env, s)["notSpeech"]
+        time.sleep(0.5)  # nothing more comes (a paused sender, say): what was heard holds
+        assert look(env, s)["notSpeech"]["on"]
+        busy = True
+        env.live._busy = lambda: busy  # a transcription job has the shared model
+        send(env, s, stereo(4.0, 0))
+        assert look(env, s)["notSpeech"] is None, look(env, s)
+        busy = False
+        assert wait_for(lambda: look(env, s)["notSpeech"] is not None and look(env, s)["notSpeech"]["share"] == 0.0), look(env, s)["notSpeech"]
+        assert not look(env, s)["notSpeech"]["on"]
+        end(env, s)
+    finally:
+        env.close()
+
+
+def test_speech_brings_no_notice_and_without_live_text_there_is_none(env, monkeypatch):
+    from audiocool_desktop.engines import live
+
+    monkeypatch.setattr(live, "NOT_SPEECH_S", 2.0)
+    s = start(env)
+    hearing(env, s)
+    send(env, s, stereo(3.0))  # the fake detector's speech
+    assert wait_for(lambda: look(env, s)["notSpeech"]["share"] is not None)
+    assert look(env, s)["notSpeech"] == {"on": False, "share": 0.0, "stretchMs": 2000}
+    end(env, s)
+    # A stream that nothing hears has nothing to say.
+    env.app.streams.live = None
+    env.app.streams._live_state = "off"
+    quiet = start(env)
+    assert send(env, quiet, stereo(3.0))["notSpeech"] is None
+    end(env, quiet)
+
+
 def test_live_text_is_written_by_the_default_model_and_shares_it_with_the_job(tmp_path):
     env = Env(tmp_path, shared_live=True)  # live text as the app has it: from the registry's own model
     try:

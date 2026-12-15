@@ -389,3 +389,227 @@ def test_live_phrases_of_real_speech():
     assert lines[0]["s"] < 1000 and lines[-1]["e"] > 9000  # from "And so, my fellow Americans" to "your country"
     spoken = sum(line["e"] - line["s"] for line in lines)
     assert spoken > 6000 and all(b["s"] >= a["e"] - 50 for a, b in zip(lines, lines[1:]))
+
+
+# --- sound that isn't speech -------------------------------------------------------------------
+
+
+def windows_of(samples: np.ndarray) -> np.ndarray:
+    return samples[: len(samples) // WINDOW * WINDOW].reshape(-1, WINDOW)
+
+
+def heard(meter: live.NotSpeech, samples: np.ndarray, speech: bool) -> list[tuple[bool, float | None]]:
+    """Gives ``meter`` the audio eight windows (a quarter of a second) at a time, each window
+    taken for speech or not: whether the notice was on after each lot, and the share then."""
+    shown = []
+    windows = windows_of(samples)
+    for i in range(0, len(windows), 8):
+        part = windows[i:i + 8]
+        meter.add(part, np.full(len(part), speech))
+        shown.append((meter.on, meter.share))
+    return shown
+
+
+def test_sound_that_is_not_taken_for_speech_brings_the_notice_on_after_a_whole_stretch():
+    meter = live.NotSpeech(stretch_s=4.0)
+    assert meter.share is None and not meter.on
+    assert meter.state() == {"on": False, "share": None, "stretchMs": 4000}
+    shown = heard(meter, sound(6.0), speech=False)
+    # Nothing is said until a whole stretch has been heard; then it is all sound and no speech.
+    whole = -(-meter.size // 8)  # the lots it takes
+    assert shown[:whole - 1] == [(False, None)] * (whole - 1) and shown[whole - 1:] == [(True, 1.0)] * (len(shown) - whole + 1)
+    assert meter.state() == {"on": True, "share": 1.0, "stretchMs": 4000}
+
+
+def test_silence_and_speech_do_not_count():
+    meter = live.NotSpeech(stretch_s=4.0)
+    assert not any(on for on, _ in heard(meter, quiet(6.0), speech=False)) and meter.share == 0.0
+    meter = live.NotSpeech(stretch_s=4.0)
+    assert not any(on for on, _ in heard(meter, sound(6.0), speech=True)) and meter.share == 0.0
+    # Sound under the floor is silence to it; just over the floor, it is sound.
+    floor = 10 ** (live.SOUND_FLOOR_DB / 20) * np.sqrt(2)  # a tone's peak for an RMS at the floor
+    under, over = live.NotSpeech(stretch_s=4.0), live.NotSpeech(stretch_s=4.0)
+    heard(under, sound(5.0, floor * 0.9), speech=False)
+    heard(over, sound(5.0, floor * 1.1), speech=False)
+    assert under.share == 0.0 and over.share == 1.0
+
+
+def test_the_notice_holds_between_its_two_shares_so_that_it_does_not_flicker():
+    stretch = 10.0
+    meter = live.NotSpeech(stretch_s=stretch, on=0.5, off=0.35)
+    heard(meter, sound(stretch), speech=True)
+    # Then sound that isn't speech: on once more than half of the stretch is that sound.
+    rising = heard(meter, sound(stretch), speech=False)
+    assert all(on == (share > 0.5) for on, share in rising) and rising[-1] == (True, 1.0)
+    # Speech again: the share falls past the one it came on at, and it stays on until under the lower one.
+    falling = heard(meter, sound(stretch), speech=True)
+    assert all(on == (share >= 0.35) for on, share in falling) and falling[-1] == (False, 0.0)
+    assert any(on and 0.35 <= share <= 0.5 for on, share in falling)
+    # And a share between the two, rising, doesn't bring it on again.
+    between = heard(meter, sound(4.5), speech=False)
+    assert not any(on for on, _ in between) and any(0.35 < share <= 0.5 for _, share in between)
+
+
+def test_more_than_a_stretch_at_once_keeps_only_the_latest():
+    meter = live.NotSpeech(stretch_s=2.0)
+    loud = windows_of(sound(5.0))
+    meter.add(loud, np.zeros(len(loud), bool))
+    assert meter.on and meter.share == 1.0
+    speech = np.ones(len(loud), bool)
+    speech[-10:] = False  # of the latest stretch, only ten windows weren't taken for speech
+    meter.add(loud, speech)
+    assert meter.share == pytest.approx(10 / meter.size) and not meter.on
+
+
+def at_db(seconds: float, db: float) -> np.ndarray:
+    """A tone whose RMS is ``db`` dB of full scale."""
+    return sound(seconds, 10 ** (db / 20) * np.sqrt(2))
+
+
+def speech_then_other(speech_db: float, other_db: float, seconds: float = 6.0) -> live.NotSpeech:
+    """A meter (stretch of 4 s) given enough speech at one level, then sound that isn't speech at another."""
+    meter = live.NotSpeech(stretch_s=4.0)
+    heard(meter, at_db(live.SPEECH_FOR_FLOOR_S + 1, speech_db), speech=True)
+    heard(meter, at_db(seconds, other_db), speech=False)
+    return meter
+
+
+def test_the_floor_goes_by_the_speech_so_that_the_gain_does_not_matter():
+    # A room's noise well under the speech doesn't count, however loud the recording is made;
+    # sound as loud as the speech counts, however quiet the recording is. (A fixed floor gets one
+    # of the two wrong at either end.)
+    under = live.SPEECH_MARGIN_DB + 6
+    for speech_db in (-20.0, -35.0, live.SOUND_FLOOR_LOWEST_DB + under):
+        noise = speech_then_other(speech_db, speech_db - under)
+        assert noise.floor == pytest.approx(speech_db - live.SPEECH_MARGIN_DB, abs=0.01)
+        assert noise.share == 0.0 and not noise.on, speech_db
+        music = speech_then_other(speech_db, speech_db)
+        assert music.share == 1.0 and music.on, speech_db
+    # Just over and just under the margin.
+    assert speech_then_other(-30.0, -30.0 - live.SPEECH_MARGIN_DB + 1).share == 1.0
+    assert speech_then_other(-30.0, -30.0 - live.SPEECH_MARGIN_DB - 1).share == 0.0
+
+
+def test_until_there_is_enough_speech_the_floor_is_the_fixed_one():
+    meter = live.NotSpeech(stretch_s=4.0)
+    heard(meter, at_db(live.SPEECH_FOR_FLOOR_S - 1, -20.0), speech=True)
+    assert meter.floor == live.SOUND_FLOOR_DB
+    heard(meter, at_db(2.0, -20.0), speech=True)
+    assert meter.floor == pytest.approx(-20.0 - live.SPEECH_MARGIN_DB, abs=0.01)
+
+
+def test_the_floor_never_goes_under_the_lowest():
+    # Speech so quiet that its level less the margin would let the faintest hiss count.
+    speech_db = live.SOUND_FLOOR_LOWEST_DB - 10
+    meter = speech_then_other(speech_db, live.SOUND_FLOOR_LOWEST_DB - 2)
+    assert meter.floor == live.SOUND_FLOOR_LOWEST_DB and meter.share == 0.0 and not meter.on
+    assert speech_then_other(speech_db, live.SOUND_FLOOR_LOWEST_DB + 2).share == 1.0
+
+
+class NeverSpeech:
+    """A detector that takes nothing for speech: music, say."""
+
+    def probabilities(self, windows: np.ndarray) -> np.ndarray:
+        return np.zeros(len(windows), np.float32)
+
+
+class ThenHesitant:
+    """A detector sure of speech for the first half second, then only just under its bar: still
+    within the phrase that began, by the phrase's own rule."""
+
+    def __init__(self):
+        self.seen = 0
+
+    def probabilities(self, windows: np.ndarray) -> np.ndarray:
+        out = np.where(self.seen + np.arange(len(windows)) < 16, 0.9, 0.4).astype(np.float32)
+        self.seen += len(windows)
+        return out
+
+
+def test_a_live_session_says_whether_most_of_its_sound_has_not_been_speech(monkeypatch):
+    monkeypatch.setattr(live, "NOT_SPEECH_S", 2.0)
+    # Sound the detector takes for speech; sound within a phrase the detector found; sound it doesn't take for speech.
+    for detector, said in ((EnergyDetector, False), (ThenHesitant, False), (NeverSpeech, True)):
+        engine = RerunLive("fake-live", "Fake", lambda device: FakeEngine("fake", "Fake"), detector)
+        engine.load()
+        session = engine.open()
+        assert session.not_speech.state() == {"on": False, "share": None, "stretchMs": 2000}
+        feed(session, sound(3.0))
+        engine.step([session])
+        assert session.not_speech.on is said, detector
+    # Silence afterwards is not sound: the notice goes off again.
+    feed(session, quiet(3.0))
+    engine.step([session])
+    assert not session.not_speech.on and session.not_speech.share == 0.0
+
+
+def test_a_live_session_says_how_far_its_detector_has_heard_in_the_recordings_time():
+    # What the stream's answer goes by to leave the notice out while the detector is behind: a
+    # session whose live text started 5 s into the recording has heard up to there, and on from
+    # it only what the detector has scored, not what is still waiting.
+    engine = RerunLive("fake-live", "Fake", lambda device: FakeEngine("fake", "Fake"), NeverSpeech)
+    engine.load()
+    session = engine.open(origin_ms=5000)
+    assert session.scored_ms == 5000
+    feed(session, sound(2.0))
+    assert session.scored_ms == 5000  # (fed, but not yet scored)
+    engine.step([session])
+    assert 6900 <= session.scored_ms <= 7000  # (whole windows of 32 ms)
+
+
+class LowIsSpeech:
+    """A detector that takes a low pitch for speech and a high one for something else: a window
+    with few zero crossings is speech, whatever its level, as long as it isn't silent."""
+
+    def probabilities(self, windows: np.ndarray) -> np.ndarray:
+        crossings = (np.diff(np.signbit(windows), axis=1) != 0).sum(axis=1)
+        return ((crossings < 20) & (np.abs(windows).max(axis=1) > 0)).astype(np.float32)
+
+
+def pitched(seconds: float, hz: float, db: float) -> np.ndarray:
+    t = np.arange(int(SR * seconds)) / SR
+    return (10 ** (db / 20) * np.sqrt(2) * np.sin(2 * np.pi * hz * t)).astype(np.float32)
+
+
+def test_a_live_session_says_the_same_at_any_gain(monkeypatch):
+    # Speech, then other sound as loud as the speech (music, say), or well under it (a room's
+    # noise): the notice is the same for a loud recording as for a quiet one.
+    monkeypatch.setattr(live, "NOT_SPEECH_S", 4.0)
+    said = {}
+    for gain_db in (0.0, -30.0):
+        for other_db, name in ((0.0, "music"), (-live.SPEECH_MARGIN_DB - 8, "room")):
+            session = live.PhraseSession(LowIsSpeech())
+            audio = np.concatenate([pitched(live.SPEECH_FOR_FLOOR_S + 2, 150, -20 + gain_db), pitched(6.0, 3000, -20 + gain_db + other_db)])
+            for i in range(0, len(audio), SR // 4):  # taken in as it comes, as the streams' thread does
+                session.feed(audio[i:i + SR // 4])
+                session.take_in()
+            said[gain_db, name] = (session.not_speech.on, session.not_speech.share)
+    assert said[0.0, "music"] == said[-30.0, "music"] == (True, 1.0)
+    assert said[0.0, "room"] == said[-30.0, "room"] == (False, 0.0)
+
+
+def chord(seconds: float, level: float = 0.3) -> np.ndarray:
+    """Something like music: a chord of three notes and their overtones, struck twice a second."""
+    t = np.arange(int(SR * seconds)) / SR
+    notes = sum(np.sin(2 * np.pi * f * k * t) / k for f in (261.6, 329.6, 392.0) for k in (1, 2, 3))
+    beat = 0.4 + 0.6 * np.exp(-6 * (t % 0.5))
+    return (level * notes / np.abs(notes).max() * beat).astype(np.float32)
+
+
+def test_the_real_detector_on_speech_and_on_something_like_music(monkeypatch):
+    """The bundled clip of speech brings no notice; a made-up chord, struck over and over, does."""
+    pytest.importorskip("torch")
+    pytest.importorskip("silero_vad")
+    from audiocool_desktop import audio
+    from conftest import DATA
+
+    monkeypatch.setattr(live, "NOT_SPEECH_S", 8.0)
+    clip = audio.decode(DATA / "jfk.m4a")
+    for samples, said in ((clip, False), (chord(11.0), True)):
+        session = live.PhraseSession(vad.StreamDetector())
+        shown = []
+        for i in range(0, len(samples), SR // 4):
+            session.feed(samples[i:i + SR // 4])
+            session.take_in()
+            shown.append(session.not_speech.on)
+        assert any(shown) is said and session.not_speech.share is not None

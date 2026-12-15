@@ -881,7 +881,8 @@ and who was speaking is read from it as from an imported video ([The screen](#th
    sound* switched on (or one of them off: below), tick *I'm wearing headphones* if you are, and
    press the red button.
 3. In the browser's dialog choose the meeting: its tab, with **Also share tab audio** left on,
-   or on Windows the entire screen with **Also share system audio** switched on (see below). The
+   or on Windows the entire screen with **Also share system audio** switched on, which records
+   everything the computer plays (see below). The
    browser goes to what is shared, and the Record page records on in the background. It shows a
    small view of what is shared and a level for each channel, *You* and *Meeting*.
 4. Press *Stop and save* when it is over. Stopping the sharing from the browser's bar, or closing
@@ -905,23 +906,67 @@ meeting in a room, where the people beside you are heard best on your microphone
 kept in the browser. What the models then hear of a recording with both can be chosen too
 ([The microphone](#the-microphone), *The two channels in step*).
 
-**What a browser can share.** Only a tab or the whole screen comes with its sound, and only in
-some browsers:
+**What a browser can share.** A tab comes with its own sound; a window or the whole screen comes
+with sound only on Windows (and ChromeOS), and then with all of the computer's sound, never one
+window's or one program's alone; Firefox and Safari share no sound at all:
 
 | What is shared | Chrome, Edge | Firefox, Safari |
 |---|---|---|
-| A browser tab (Meet, or Teams on the web) | with its sound, if *Also share tab audio* is on | without sound |
-| The entire screen | with all the computer's sound on Windows, if *Also share system audio* is on; elsewhere usually without | without sound |
-| A single window | without sound: browsers can't take the sound of one window | without sound |
+| A browser tab (Meet, or Teams on the web) | with its own sound, if *Also share tab audio* is on | without sound |
+| The entire screen | on Windows, with all the computer's sound, if *Also share system audio* is on; elsewhere without sound | without sound |
+| A single window | on Windows, with all the computer's sound, as for the entire screen (Chrome from version 141 and Edge from 142 give a window the system's sound unless asked not to); elsewhere without sound | without sound |
 
 So a meeting held in the browser is best shared as its tab, from Chrome or Edge: only the
-meeting's sound is recorded, and only its picture. A meeting in a desktop app (the Teams app, Zoom)
-is recorded with its sound only by sharing the entire screen with the system's sound, which Chrome
-and Edge do on Windows. Then everything the computer plays is in the meeting's channel,
-notification sounds included, and everything on the screen is in the picture. Firefox and Safari
-share pictures only: with them, as with a single window, the recording is your microphone alone
-with the picture. A browser on a phone can't share a screen at all. Like the microphone, sharing
-needs the page to be opened over HTTPS or on `localhost` ([Hosting it on a server](#hosting-it-on-a-server)).
+meeting's sound is recorded, and only its picture. A meeting in a desktop app (the Teams app,
+Zoom) is recorded with its sound only by sharing the entire screen, or its window, with the
+system's sound, which Chrome and Edge do on Windows. Then **everything the computer plays is in
+the meeting's channel**: music from a player in the background, a video in another tab,
+notification sounds. The Record page says so, before the browser's dialog opens and while it
+records (*The browser gave: a window with all the computer's sound*), and the session's
+recording is marked the same way; whatever shouldn't be in the recording is best paused before
+it starts. Firefox and Safari share pictures only: with them, as with a window or a screen
+anywhere but Windows, the recording is your microphone alone with the picture. A browser on a
+phone can't share a screen at all. Like the microphone, sharing needs the page to be opened over
+HTTPS or on `localhost` ([Hosting it on a server](#hosting-it-on-a-server)).
+
+**When most of the sound isn't speech.** Music, a video or noise under a recording costs words: the
+live text's speech detector (*Live text*, under [Models](#models)) takes less of the speech for
+speech the louder the rest is, and leaves out what it doesn't take for speech, and the transcript
+made afterwards can miss words said over it too. So while a recording runs, from a microphone or a
+meeting on screen, the server keeps count for each stream of how much of the last minute was sound
+loud enough to compete with the speech that the live text didn't take for speech, and the Record
+page shows a notice while that holds: *For the last minute, most of the sound hasn't sounded like
+speech. The live text leaves such sound out, and the transcript can miss words said over it. Check
+whether something else is playing* (and, for a window or the screen shared with all the computer's
+sound, that everything the computer plays is recorded). For someone looking at the meeting rather
+than the page, the tab's title starts with *⚠ Not speech* while the notice holds, and where the page
+isn't in front when it comes on, a desktop notification says the same, once and without a sound (a
+notification's sound would be recorded with a window or the screen). The browser is asked whether
+the page may show notifications in the click that starts a recording, where it hasn't been answered;
+while it may not, the page says so beside what the browser gave, and where they can still be allowed
+(the question was put away, or never seen behind the share's dialog) it has an *Allow notifications*
+button, there already while a microphone is being tried. "Loud enough" goes by the recording's own
+speech, so that how loud the recording is matters less: once 10 s of it have been taken for speech,
+sound counts when it is no more than 8 dB under that speech's average level (and never when under
+−55 dB of full scale), and before that when louder than −45 dB, so that silence and a room's quiet
+noise don't count. The notice comes on once more than half of the last minute was such sound, and
+goes off again once less than 35 % of it was, so that it doesn't come and go from one moment to the
+next. It says nothing in a recording's first minute, and nothing where a recording has no live text
+(none on the server, its model not loaded yet, or the live text stopped) or where the live text is
+more than 15 s behind the recording (a job has its model, say): it is the live text's detector that
+tells, and it can only tell of what it has heard. On AMI's meetings with music laid under them, at
+the level they were recorded at and brought to −30 and to −50 dB of full scale, it was on for 38 to
+69 % of the time with the music as loud as the speech and for 62 to 81 % with it 5 dB louder, for 11
+to 39 % with it 5 dB under and at most 9 % with it 10 dB under; without music, for 0 to 1 % of the
+time through the headsets' mix and at most 2.6 % through a distant microphone, mostly as a
+recording's first minute ends, but for up to a quarter of the time in two meetings recorded across
+the room, in which the detector takes much of the speech for something else, and once for under a
+minute late in a third ([docs/EVALUATION.md](../docs/EVALUATION.md#sound-that-isnt-speech)). In a
+quiet recording the detector finds less of the speech, so the notice may come on only after a few
+minutes. Nothing takes such sound out of a recording afterwards: on two of those meetings, music as
+loud as the speech took the finished transcript's word error from 7 and 8 % to 42 and 43 %, and
+three models that separate voices from music, run over the recording first, made it no better
+([docs/EVALUATION.md](../docs/EVALUATION.md#what-music-costs-the-finished-transcript-and-taking-it-out-first)).
 
 **Headphones or loudspeakers.** The meeting's sound is taken from the browser, not through the air,
 so it is clean either way; what differs is what else reaches your microphone. With headphones,
@@ -1150,7 +1195,10 @@ second more of it has arrived, which gives the tail that may still change; a phr
 ended is recognized a last time and settled as a line. If recognizing takes longer than that
 second, the updates come less often; no faster, weaker model takes over. All streams' phrases go
 to the model in one batch. The settled lines are saved every few seconds as the recording's
-transcript, marked as live text, so anyone looking at the session sees them.
+transcript, marked as live text, so anyone looking at the session sees them. What the detector
+makes of each window also says when most of a recording's sound for the last minute hasn't
+sounded like speech, which the Record page then says ([When most of the sound isn't
+speech](#recording-a-meeting)).
 
 Live text is a preview and nothing depends on it. If the model can't be loaded or fails, the
 recording goes on without it. When the recording ends, the ordinary job transcribes all of it
@@ -2575,22 +2623,30 @@ streams that are running):
  "picture": {"fps": 2, "maxBytes": 2097152, "maxWidth": 1920, "frames": 23},
  "lines": [{"id": 0, "s": 420, "e": 3980, "t": "Let's start with last week's numbers."}],
  "buffer": "And then the", "bufferStart": 4600, "lagMs": 900,
- "live": {"state": "ready", "model": "Qwen3-ASR 1.7B", "error": null}}
+ "live": {"state": "ready", "model": "Qwen3-ASR 1.7B", "error": null},
+ "notSpeech": {"on": false, "share": 0.08, "stretchMs": 60000}}
 ```
 
 `offset` is how many bytes the server has; `durable` how many of them are synced to its disk in
 frames that play (within about a second of `offset`; a sender that keeps what it sent after
-`durable` can always resume). `lines` are the live text's settled lines, times in ms from the
-start of the recording; `buffer` is the phrase still being said, which may change, and
-`bufferStart` where it began; `lagMs` is how far the live text is behind the audio. `live.state`
-is `loading`, `ready`, `failed` (with `error`; the recording goes on) or `off`. On a server set to
-wait for a GPU with room ("Waiting for room instead", under Hosting), a `loading` live text whose
-model waits for one, or that waits for a job that does, has `live.waiting`, a line for people
-saying so ("Waiting for room on a GPU: 9.1 of the 12.0 GB it needs are free"); the recording goes
-on meanwhile. `channelRoles`
-is what the stream said its channels are (null: nothing). `picture` says whether this server keeps
-pictures of the sender's screen and how (below), with how many it has; null when Settings says
-not to keep a video's picture, and then a sender needn't send any.
+`durable` can always resume). `lines` are the live text's settled lines, times in ms from the start
+of the recording; `buffer` is the phrase still being said, which may change, and `bufferStart` where
+it began; `lagMs` is how far the live text is behind the audio. `live.state` is `loading`, `ready`,
+`failed` (with `error`; the recording goes on) or `off`. On a server set to wait for a GPU with room
+("Waiting for room instead", under Hosting), a `loading` live text whose model waits for one, or
+that waits for a job that does, has `live.waiting`, a line for people saying so ("Waiting for room
+on a GPU: 9.1 of the 12.0 GB it needs are free"); the recording goes on meanwhile. `notSpeech` says
+whether most of the stream's sound for the last minute hasn't sounded like speech to the live text
+([When most of the sound isn't speech](#recording-a-meeting)): `share` is the part of the last
+`stretchMs` of what the live text heard that was sound loud enough to count (no more than 8 dB under
+the stream's speech so far) it didn't take for speech, null until that much has been heard, and `on`
+is the notice the Record page shows, on above half and off again below 35 %. It is null while no
+live text hears the stream (`live.state` other than `ready`, or the live text stopped), and while
+its detector has heard less than all but the last 15 s of the stream's audio (so that it says
+nothing of the sound as it was a while ago). `channelRoles` is what the stream said its channels are
+(null: nothing). `picture` says whether this server keeps pictures of the sender's screen and how
+(below), with how many it has; null when Settings says not to keep a video's picture, and then a
+sender needn't send any.
 
 **`POST /api/v1/streams/{id}/frames?at=N`** — the raw body is one picture of what the sender has
 on its screen, a JPEG, WebP or PNG of at most 2 MB and 4096 pixels a side, taken `N` ms into the
@@ -2692,6 +2748,9 @@ None in request/response shapes or status codes. Choices the contract left open:
   `end` and in the list of streams), for a meeting recorded with its screen.
 - Addition: `waiting` in a stream's `live`, on a server set to wait for a GPU with room, while the
   live text's model waits for one.
+- Addition: `notSpeech` in a stream's state, whether most of its sound for the last minute hasn't
+  sounded like speech to the live text (null without live text). The phone doesn't send streams,
+  and a sender that doesn't know it can leave it unread.
 - With HTTPS switched on (see Hosting), the phone API is served over HTTPS only.
 - With sign-in through a provider switched on ([Signing in with a provider](#signing-in-with-a-provider)),
   the phone API takes as its bearer token either a token from the provider or the person's own
@@ -2729,8 +2788,11 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   machine), the page says why and what to do. How many channels arrive is up to the browser and
   the microphone, which is why the page shows it. Above the button it offers *The microphone* or
   *A meeting on screen* ([Recording a meeting](#recording-a-meeting)); for a meeting it says what
-  to choose in the browser's dialog for the sound to come along, asks about headphones, and while
-  recording shows a small view of what is shared beside a level for *You* and one for *Meeting*.
+  to choose in the browser's dialog for the sound to come along, and that a window or the screen
+  brings everything the computer plays, asks about headphones, and while recording shows a small
+  view of what is shared beside a level for *You* and one for *Meeting*, and says what sound came
+  with it. While most of the sound of the last minute hasn't sounded like speech to the live
+  text, it says so ([When most of the sound isn't speech](#recording-a-meeting)).
 
   *Every sample.* In Chrome and Edge the microphone by itself is read straight from its track
   (`MediaStreamTrackProcessor`, in a worker: `pcm-reader.js`), with no audio graph in between;
@@ -2942,7 +3004,9 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   a meeting recorded with its sound (who is on which channel and when, the picture kept and read,
   each mark at its moment, the voices named, yours from your microphone, and what the session
   page's player plays of each channel), the shared tab closed while recording, the server killed
-  and started again, and the meeting's sound alone and the microphone alone. Chrome runs muted,
+  and started again, the meeting's sound alone and the microphone alone, and a window shared with
+  all the computer's sound and the notice that most of it isn't speech (on the page, in the tab's
+  title and in a stand-in for the browser's notifications). Chrome runs muted,
   which silences a shared tab, so the meeting's sound is a tone made in the page in its place.
 - `tools/signin_check.py`: the web UI of a server people sign in to, in headless Chrome (muted),
   with stand-ins for the provider and its tokens, and people taking turns on one browser profile.
@@ -2986,6 +3050,13 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   stand-in N stand-in GPUs.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
+- `tools/not_speech_check.py`: how often the notice that most of the sound isn't speech comes on
+  ([When most of the sound isn't speech](#recording-a-meeting)), in AMI's meetings with and without
+  MUSAN's music laid under them, as the live text's detector hears them (no recognizer runs), and
+  how much of the speech the live text keeps; the data's folders are given as arguments, and
+  `--speech-db` brings the meetings to one level first, `--fixed` counts by the fixed floor alone,
+  and the notice's settings can be given to try others. The figures in `docs/EVALUATION.md` come
+  from it.
 - `tools/setup_pandemonium.sh`: builds the environment of the optional Pandemonium model
   ([Speaker by speaker](#speaker-by-speaker-optional)); `tools/pandemonium-requirements.txt` pins it.
   `docker/pandemonium-lock.sh` writes the same pins, each package with its SHA-256, as

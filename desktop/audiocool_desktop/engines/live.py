@@ -40,6 +40,28 @@ RERUN_S = 1.0
 #: Audio a stream may have waiting for the engine. Past this its live text has fallen too far
 #: behind to be worth catching up, and stops; the recording itself is not affected.
 MAX_WAITING_S = 600.0
+#: The notice that most of a stream's sound hasn't been speech (``NotSpeech``): over the last
+#: NOT_SPEECH_S seconds of what the live text has heard, the share of the time that was sound
+#: loud enough to compete with the speech, which the live text didn't take for speech. It comes on
+#: above NOT_SPEECH_ON and goes off again below NOT_SPEECH_OFF. "Loud enough" is a floor on each
+#: window's RMS: once SPEECH_FOR_FLOOR_S seconds of the stream have been taken for speech, the
+#: level of that speech so far (the mean power of its windows) less SPEECH_MARGIN_DB, and never
+#: under SOUND_FLOOR_LOWEST_DB, so that it goes by the recording's own speech whatever its gain;
+#: until then SOUND_FLOOR_DB (dB of full scale). Chosen on AMI's meetings with and without music
+#: laid under them, at three levels (docs/EVALUATION.md, "Sound that isn't speech", and
+#: tools/not_speech_check.py).
+NOT_SPEECH_S = 60.0
+SOUND_FLOOR_DB = -45.0
+NOT_SPEECH_ON, NOT_SPEECH_OFF = 0.5, 0.35
+SPEECH_FOR_FLOOR_S = 10.0
+SPEECH_MARGIN_DB = 8.0
+SOUND_FLOOR_LOWEST_DB = -55.0
+#: The notice is said only while the detector has heard the stream up to within this many seconds
+#: of the audio that has arrived. A stream whose live text has fallen behind (a job has the shared
+#: model, or the processor is slow: a recognition step on one can take seconds, and the detector
+#: runs between them) would otherwise go on saying what was so a while ago, on though the music
+#: has stopped or off though it has started.
+NOT_SPEECH_BEHIND_S = 15.0
 
 
 class Detector(Protocol):
@@ -56,6 +78,8 @@ class LiveSession:
     origin_ms: int = 0
     #: The open phrase as last recognized, ``{"s": ms, "t": text}``, or None between phrases.
     tail: dict | None = None
+    #: Whether most of the sound heard lately hasn't been speech; None where the session doesn't say.
+    not_speech: "NotSpeech | None" = None
 
     def feed(self, samples: np.ndarray) -> None:
         """More of the stream's audio: 16 kHz mono float32, any length."""
@@ -74,6 +98,11 @@ class LiveSession:
     def heard_ms(self) -> int:
         """The recording's position up to which the lines and the tail account for the audio."""
         raise NotImplementedError
+
+    @property
+    def scored_ms(self) -> int:
+        """The recording's position up to which ``not_speech`` accounts for the audio."""
+        return self.heard_ms
 
 
 class LiveEngine:
@@ -200,6 +229,95 @@ class PhraseFinder:
             self.on_phrase(start, end)
 
 
+class NotSpeech:
+    """Whether most of a stream's sound for a while hasn't been speech, from what its live text
+    made of each window.
+
+    The live text leaves out what its detector doesn't take for speech, and under music, a video
+    or noise it takes less of the speech for speech too: the words said over it are then missing
+    from the live text, and can be from the transcript. A window counts here when the live text
+    didn't take it for speech (``speech``: above the detector's bar, or within a phrase) and it is
+    loud enough to compete with the speech: its RMS above the floor. Once ``speech_s`` seconds of
+    windows have been taken for speech, the floor is the level of the speech heard so far (the
+    mean power of those windows, in dB) less ``margin_db``, and never under ``lowest_db``; until
+    then it is ``floor_db``. So a recording's own quiet (a room's noise, which sits well under the
+    speech however loud the recording is made) doesn't count, while music or a video about as
+    loud as the speech does, at any gain. ``share`` is the part of the last ``stretch_s`` seconds
+    that counted, once that much has been heard; ``on`` comes on when it is above ``on`` and goes
+    off when it is below ``off``, so that a share that hovers round one of them doesn't make a
+    notice come and go. It is looked at once for each lot of windows taken in, as the live text
+    takes them in (about four times a second), and the floor for a lot is the one from before it.
+    """
+
+    def __init__(self, stretch_s: float | None = None, floor_db: float | None = None, on: float | None = None,
+                 off: float | None = None, margin_db: float | None = None, speech_s: float | None = None,
+                 lowest_db: float | None = None, window: int = WINDOW):
+        # (Left out, each is this module's setting as it is when the session starts.)
+        pick = lambda value, setting: setting if value is None else value  # noqa: E731
+        stretch_s, floor_db = pick(stretch_s, NOT_SPEECH_S), pick(floor_db, SOUND_FLOOR_DB)
+        on, off = pick(on, NOT_SPEECH_ON), pick(off, NOT_SPEECH_OFF)
+        self.margin_db, self.lowest_db = pick(margin_db, SPEECH_MARGIN_DB), pick(lowest_db, SOUND_FLOOR_LOWEST_DB)
+        self.stretch_ms = int(stretch_s * 1000)
+        self.size = max(int(stretch_s * SR / window), 1)
+        self.floor_db = floor_db
+        needed = pick(speech_s, SPEECH_FOR_FLOOR_S) * SR / window  # (math.inf: the fixed floor throughout)
+        self.speech_needed = needed if math.isinf(needed) else max(int(needed), 1)
+        self.on_above, self.off_below = on, off
+        self.on = False
+        self._marks = np.zeros(self.size, bool)  # the latest windows, in a ring: whether each counted
+        self._count = 0  # how many of them did
+        self._seen = 0  # windows taken in
+        self._speech_windows = 0  # windows taken for speech so far, and the sum of their mean squares
+        self._speech_power = 0.0
+
+    @property
+    def share(self) -> float | None:
+        """The part of the last stretch that was sound the live text didn't take for speech;
+        None until a whole stretch has been heard."""
+        return self._count / self.size if self._seen >= self.size else None
+
+    @property
+    def floor(self) -> float:
+        """The level, in dB of full scale, a window has to be over to count: by the speech heard
+        so far once there is enough of it, else the fixed floor."""
+        if self._speech_windows < self.speech_needed:
+            return self.floor_db
+        speech_db = 10 * math.log10(max(self._speech_power / self._speech_windows, 1e-30))
+        return max(speech_db - self.margin_db, self.lowest_db)
+
+    def add(self, windows: np.ndarray, speech: np.ndarray) -> None:
+        """Takes in the next windows of the stream (rows of 16 kHz audio) and whether the live
+        text took each for speech."""
+        n = len(windows)
+        if not n:
+            return
+        speech = np.asarray(speech, bool)
+        power = np.square(windows, dtype=np.float64).mean(axis=1)
+        marks = (power > 10 ** (self.floor / 10)) & ~speech
+        self._speech_windows += int(speech.sum())
+        self._speech_power += float(power[speech].sum())
+        if n > self.size:
+            marks, skipped = marks[-self.size:], n - self.size
+        else:
+            skipped = 0
+        at = (self._seen + skipped + np.arange(len(marks))) % self.size
+        self._count += int(marks.sum()) - int(self._marks[at].sum())
+        self._marks[at] = marks
+        self._seen += n
+        share = self.share
+        if share is not None:
+            if not self.on and share > self.on_above:
+                self.on = True
+            elif self.on and share < self.off_below:
+                self.on = False
+
+    def state(self) -> dict:
+        """For a stream's answer: whether the notice is on, the share it goes by (rounded; None
+        until a whole stretch has been heard), and the stretch, in ms."""
+        share = self.share
+        return {"on": self.on, "share": None if share is None else round(share, 2), "stretchMs": self.stretch_ms}
+
+
 @dataclass
 class _Piece:
     """Audio handed to the recognizer for one session: a phrase that has ended, or the open one so far."""
@@ -232,6 +350,7 @@ class PhraseSession(LiveSession):
         self._finder = PhraseFinder(int(max_phrase_s * SR), lambda a, b: self._ended.append((a, b)), **finder)
         self._recognized_to = 0  # how much of the open phrase the tail accounts for
         self._heard = 0
+        self.not_speech = NotSpeech()
 
     # -- from the stream's threads ----------------------------------------------------------
 
@@ -260,6 +379,10 @@ class PhraseSession(LiveSession):
     def heard_ms(self) -> int:
         return self.origin_ms + self._heard * 1000 // SR
 
+    @property
+    def scored_ms(self) -> int:
+        return self.origin_ms + self._finder.position * 1000 // SR  # (every window the detector has scored)
+
     # -- from the engine's thread -----------------------------------------------------------
 
     def _ms(self, position: int) -> int:
@@ -279,8 +402,12 @@ class PhraseSession(LiveSession):
         if count > 0:
             first = finder.position - self._audio_start
             windows = self._audio[first:first + count * WINDOW].reshape(count, WINDOW)
-            for probability in self._detector.probabilities(windows):
+            # What the live text takes for speech: a window above the detector's bar, or one in a phrase.
+            speech = np.empty(count, bool)
+            for i, probability in enumerate(self._detector.probabilities(windows)):
                 finder.accept(float(probability))
+                speech[i] = probability > finder.threshold or finder.triggered
+            self.not_speech.add(windows, speech)
         if flush:
             # The last part of a window (under 32 ms) isn't scored; the phrase still takes it.
             finder.finish(have)

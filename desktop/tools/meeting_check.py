@@ -25,14 +25,22 @@ generated WAV in which "you" speak for a while. Then the page is used as a perso
 8. what the session page's player starts on for a meeting on two channels (``check_playback``):
    the meeting's sound alone where the microphone has it too, or where that isn't known, both
    where the microphone has only you, what the page says of it, and a choice kept for its
-   recording alone.
+   recording alone;
+9. a window shared without sound, then with all the computer's sound (``check_window``): what
+   the page says of the sound and of what else is in it, and the notice that most of the sound
+   hasn't sounded like speech, shown while the server's live text says so and gone after, and
+   with the page not in front, in a silent notification (a stand-in for the browser's) and the
+   tab's title.
 
 What it can't do: play sound. Chrome runs muted here, so that nothing comes out of this
 computer's loudspeakers, and a muted Chrome hands a page that shares a tab silence in place of
 the tab's sound. The check therefore puts a tone made inside the Record page's own audio
 graph where the shared sound would be (it wraps the browser's getDisplayMedia), and makes the
-share come without sound the same way. The browser's own dialog, its "Stop sharing" bar, real
-tab or system sound and echo cancellation against real loudspeakers are not exercised.
+share come without sound the same way. A shared window is the tab said to be one, and its
+sound the same tone: Chrome on Linux gives a window no sound. The browser's own dialog, its
+"Stop sharing" bar, real tab or system sound and echo cancellation against real loudspeakers
+are not exercised, nor is the real speech detector on real music (the server's is a stand-in
+here; tools/not_speech_check.py measures the real one).
 
 ``--shots`` saves screenshots of the page along the way. Needs Chrome or Chromium on the PATH;
 nothing else beyond the app's own environment. The browser is driven as in record_check.py.
@@ -77,7 +85,10 @@ TITLE = "Drawn meeting"
 #: Put into the Record page before its script runs. A muted Chrome gives a page that shares a
 #: tab no sound, so the share's sound is made here: a tone, silent until the check has somebody
 #: speak (``__meeting.say(pitch)``). With ``__meeting.sound = false`` the share has no sound at
-#: all, as a shared window hasn't.
+#: all, as a tab shared without its audio hasn't. With ``__meeting.surface`` ('window', 'monitor')
+#: the picture's track says it is that, not the tab it is: Chrome on Linux can share a window or
+#: the screen, but with no sound, and a window shared with all the computer's sound is a
+#: Windows computer's.
 WRAP = """(() => {
   const real = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
   const voice = {};
@@ -86,6 +97,8 @@ WRAP = """(() => {
     window.__meeting.asked.push(options);
     const media = await real(options);
     window.__meeting.came = { tracks: media.getTracks().map((t) => t.kind), sound: media.getAudioTracks().map((t) => t.getSettings()) };
+    const picture = media.getVideoTracks()[0], surface = window.__meeting.surface;
+    if (surface && picture) { const settings = picture.getSettings.bind(picture); picture.getSettings = () => ({ ...settings(), displaySurface: surface }); }
     media.getAudioTracks().forEach((t) => { t.stop(); media.removeTrack(t); });
     if (window.__meeting.sound) {
       const ctx = new AudioContext();
@@ -98,6 +111,28 @@ WRAP = """(() => {
     }
     return media;
   };
+})();"""
+
+#: Put into the page too: a stand-in for the browser's notifications, which keeps what the page
+#: asks of it (``__notified``: whether it was asked, and in a click; the notifications made, and
+#: whether each was closed). Its permission is 'default' until the page asks, and then granted.
+#: With ``__notified.away`` the page doesn't have the focus, as when the meeting's window is in
+#: front instead.
+NOTIFY = """(() => {
+  const seen = window.__notified = { asked: [], made: [], away: false };
+  class Notification {
+    constructor(title, options = {}) { this.entry = { title, ...options, closed: false }; seen.made.push(this.entry); }
+    close() { this.entry.closed = true; }
+  }
+  Notification.permission = 'default';
+  Notification.requestPermission = () => {
+    seen.asked.push({ inClick: navigator.userActivation.isActive, shares: window.__meeting ? window.__meeting.asked.length : null });
+    Notification.permission = 'granted';
+    return Promise.resolve('granted');
+  };
+  window.Notification = Notification;
+  const focus = Document.prototype.hasFocus;
+  Document.prototype.hasFocus = function () { return seen.away ? false : focus.call(this); };
 })();"""
 
 #: Put into the page too: keeps the audio graph the session page plays a two-channel recording
@@ -124,7 +159,13 @@ MEETING_PAGE = f"""<!doctype html><html><head><meta charset="utf-8"><title>{TITL
 <script>
 const drawn = {{}};
 for (const who of ['nobody', 'ada', 'grace']) {{ drawn[who] = new Image(); drawn[who].src = who + '.png'; }}
-window.show = (who) => {{ document.getElementById('picture').src = drawn[who].src; }};
+// (Done once the new picture has been drawn, or after a second: a tab in the background draws nothing.)
+window.show = (who) => {{
+  const picture = document.getElementById('picture');
+  picture.src = drawn[who].src;
+  const painted = picture.decode().catch(() => {{}}).then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return Promise.race([painted, new Promise((done) => setTimeout(done, 1000))]).then(() => true);
+}};
 </script></body></html>"""
 
 
@@ -250,6 +291,79 @@ class _Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def check_window(app, tab, check, shot, say, record_button, wait_recording, stop_and_open) -> None:
+    """A window shared without sound, and then with all the computer's sound, recorded alone (the
+    page's stand-in says the tab it shares is a window). The page has to say what the sound is
+    and what else is in it, and the session the same. Then the server's live text hears the meeting as music (a
+    stand-in detector that takes nothing for speech, and a stretch of 3 s): the page has to show
+    the notice that most of the sound hasn't sounded like speech while that holds, and not once
+    it has gone; with the page not in front, a silent notification and the tab's title say it too."""
+    from audiocool_desktop.engines import live
+    from test_live import NeverSpeech
+
+    tab.js("location.hash = '#/'")
+    tab.wait("!!document.querySelector('#rec-main') && !document.querySelector('#rec-main').disabled", what="the Record page again")
+    # The meeting's sound alone, so that only the meeting's tone is heard, whatever the fake microphone plays.
+    tab.click("#rec-src-meeting")
+    tab.wait("document.querySelector('#rec-src-meeting').checked", what="the meeting's sound switched on again")
+    tab.click("#rec-src-mic")
+    tab.wait("!document.querySelector('#rec-src-mic').checked", what="the microphone switched off")
+    tab.js("__meeting.sound = false; __meeting.surface = 'window'")
+    record_button()
+    tab.wait("!!document.querySelector('.rec-ask')", what="the page to say that the window has no sound")
+    said = tab.text(".rec-ask")
+    check("You shared a window, and it has no sound" in said and "No browser gives one window's sound by itself" in said and "all the computer's sound" in said,
+          f"a window without sound: the page says no browser gives one window's sound, and what Chrome and Edge give on Windows ({said[:160]!r}...)")
+    shot("9-window-no-sound")
+    tab.js("__meeting.sound = true")
+    detector, stretch = app.streams.live._detector, live.NOT_SPEECH_S
+    app.streams.live._detector, live.NOT_SPEECH_S = NeverSpeech, 3.0
+    try:
+        tab.click("#ask-again")
+        wait_recording("a window's recording, with all the computer's sound")
+        tab.call("Page.bringToFront")
+        say(ADA)
+        granted = tab.text("#rec-granted")
+        print(f"       the page says: {granted}")
+        check("a window with all the computer's sound" in granted and "Everything this computer plays is recorded with the meeting" in granted
+              and "music, videos, notification sounds" in granted and "browser tab instead" in granted,
+              "the page says the window came with all the computer's sound, and that everything the computer plays is recorded")
+        check("Everything this computer plays" in tab.js("[...document.querySelectorAll('#rec-granted .rec-kept')].map((e) => e.textContent).join()"),
+              "and says it as a warning")
+        asked = tab.js("__notified.asked")
+        check(len(asked) == 1 and asked[0]["inClick"], f"the browser was asked once for notifications, in a click that started a recording ({asked})")
+        tab.js("__notified.away = true")  # (the meeting's window in front, not the page)
+        title = tab.js("document.title")
+        tab.wait("!!document.querySelector('#rec-sound .rec-not-speech')", timeout=20, what="the notice that most of the sound hasn't sounded like speech")
+        notice = tab.text("#rec-sound")
+        print(f"       the notice: {notice}")
+        check(notice.startswith("For the last 3 seconds, most of the sound hasn't sounded like speech.") and "the transcript can miss words said over it" in notice
+              and "everything this computer plays is recorded" in notice, "while the meeting's sound isn't taken for speech, the page says so, and what to check")
+        shot("9-not-speech")
+        made = tab.js("__notified.made")
+        check(len(made) == 1 and made[0]["silent"] is True and made[0]["tag"] == "audiocool-not-speech"
+              and made[0]["title"] == "AudioCool: most of the sound isn't speech" and made[0]["body"].startswith("For the last 3 seconds, most of the sound")
+              and not made[0]["closed"], f"with the page not in front, one silent notification says so ({made})")
+        check(tab.js("document.title") == "⚠ Not speech · " + title, f"and the tab's title starts with a warning ({tab.js('document.title')!r})")
+        say(None)
+        tab.wait("!document.querySelector('#rec-sound .rec-not-speech')", timeout=20, what="the notice to go once the sound has stopped")
+        check(True, "once there is no such sound for a while, the notice goes")
+        made = tab.js("__notified.made")
+        check(len(made) == 1 and made[0]["closed"] and tab.js("document.title") == title,
+              f"and with it the notification and the title's warning ({made}, {tab.js('document.title')!r})")
+        tab.js("__notified.away = false")
+        sid = stop_and_open()
+    finally:
+        app.streams.live._detector, live.NOT_SPEECH_S = detector, stretch
+        tab.js("__meeting.surface = null")
+    app.jobs.wait_idle(60)
+    entry = app.library.get(sid)
+    rec = entry.session["recordings"][0]
+    source = entry.sidecar["streams"][rec["id"]]["source"]
+    check(source == "Browser: a meeting on screen (a window with all the computer's sound), without the microphone", f"the session says what it was recorded from ({source!r})")
+    check(not tab.problems, f"the page's script raised nothing ({tab.problems})")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--shots", help="folder for screenshots of the page along the way")
@@ -345,6 +459,7 @@ def main() -> int:
     tab = chrome.first
     tab.call("Page.addScriptToEvaluateOnNewDocument", source=WRAP)
     tab.call("Page.addScriptToEvaluateOnNewDocument", source=HEAR)
+    tab.call("Page.addScriptToEvaluateOnNewDocument", source=NOTIFY)
     failures: list[str] = []
     meeting: dict = {}
 
@@ -364,7 +479,9 @@ def main() -> int:
         meeting.update(tab=other, target=target)
 
     def say(who: str | None) -> None:
-        """Somebody in the meeting speaks (or nobody does): their tile is marked, and their voice is the meeting's sound."""
+        """Somebody in the meeting speaks (or nobody does): their tile is marked, and their voice is
+        the meeting's sound. The mark is waited for until it has been drawn, so that a tab put in
+        the background straight after has it in what is shared."""
         meeting["tab"].js(f"show({ {None: 'nobody', ADA: 'ada', GRACE: 'grace'}[who]!r})")
         tab.js(f"__meeting.say({ {None: 0, ADA: ADA_HZ, GRACE: GRACE_HZ}[who] })")
 
@@ -392,6 +509,12 @@ def main() -> int:
         tab.wait("location.hash.startsWith('#/session/')", timeout=40, what="the session page after stopping")
         return tab.js("location.hash").split("/")[-1]
 
+    def reload(ready: str, what: str) -> None:
+        """Opens the page again and waits until the new one is `ready` (a script). The mark set
+        before the reload is gone only from the new page, so the one about to go can't answer."""
+        tab.js("window.__left = true; location.reload()")
+        tab.wait(f"!window.__left && ({ready})", what=what)
+
     shown = "((sel) => { const e = document.querySelector(sel); return !!e && !!e.offsetParent; })"
     playing = "((sel) => { const v = document.querySelector(sel); return !!v && !!v.srcObject && v.videoWidth > 0; })"
     try:
@@ -407,16 +530,17 @@ def main() -> int:
         tab.click(".rec-mode[data-mode='meeting']")
         tab.wait(f"{shown}('.rec-choose')", what="what to choose in the browser's dialog")
         said = tab.text("#rec-how")
-        check(all(part in said for part in ("A browser tab", "Also share tab audio", "the entire screen", "Also share system audio", "A single window comes without sound")),
-              "before the browser asks, the page says what to choose for the sound to come along: a tab with its audio, or on Windows the whole screen with the system's")
+        check(all(part in said for part in ("A browser tab", "Also share tab audio", "Only that tab's sound is recorded", "the entire screen", "Also share system audio",
+                                            "A window or the screen brings everything the computer plays")),
+              "before the browser asks, the page says what to choose for the sound to come along: a tab with its audio, or on Windows the whole screen with the system's, "
+              "and that a window or the screen brings everything the computer plays")
         check("headphones" in said and "echo cancellation" in said and tab.js("document.querySelector('#rec-phones').checked") is False,
               "it asks about headphones, and says that without them the browser's echo cancellation is used")
         check(tab.text(".rec-you") == "You" and tab.js("!!document.querySelector('#rec-how a[href=\"#/settings\"]')"),
               "it says that your voice is called You in the transcript until your name is set in Settings")
         check(tab.js("[...document.querySelectorAll('#rec-meters .meter-name')].map((e) => e.textContent).join()") == "You,Meeting", "the two levels are called You and Meeting")
         shot("1-meeting-chosen")
-        tab.js("location.reload()")
-        tab.wait("!!document.querySelector('.rec-mode')", what="the page again")
+        reload("!!document.querySelector('.rec-mode')", what="the page again")
         check(tab.js("document.querySelector('.rec-mode[data-mode=meeting]').getAttribute('aria-pressed')") == "true", "the choice is remembered when the page is opened again")
 
         print("2. A share that comes back without sound")
@@ -627,19 +751,16 @@ def main() -> int:
               "the meeting alone is the meeting's channel while Ada speaks, the microphone alone yours while you do")
         check(both[1] > 0.03 and gains == [0.7, 0.7] and max(recorded_way) < 0.002,
               "both are heard together, and as recorded the two go by the browser's own way, one in each ear")
-        tab.js("location.reload()")
-        tab.wait("!!document.querySelector('#hear')", what="the session page again")
+        reload("!!document.querySelector('#hear')", what="the session page again")
         check(tab.js("document.querySelector('#hear').value") == "recorded", "the choice is kept for that recording")
         tab.js("(() => { const s = document.querySelector('#hear'); s.value = 'both'; s.dispatchEvent(new Event('change')); })()")
         # A name set in Settings is used from then on, here too.
         ui_put("/settings", {"yourName": "Sam Osei"})
-        tab.js("location.reload()")
-        tab.wait(f"{heads}.includes('Sam Osei') && !{heads}.includes('You')", what="your voice under the name set")
+        reload(f"{heads}.includes('Sam Osei') && !{heads}.includes('You')", what="your voice under the name set")
         check(True, "once your name is set, the session's transcript calls your voice by it")
         tab.js("location.hash = '#/'")
         tab.wait("!!document.querySelector('.rec-mode')", what="the Record page")
-        tab.js("location.reload()")
-        tab.wait("!!document.querySelector('.rec-you')", what="the Record page again")
+        reload("!!document.querySelector('.rec-you')", what="the Record page again")
         check(tab.text(".rec-you") == "Sam Osei", "and the Record page says your voice is called by it")
         ui_put("/settings", {"yourName": None})
         check(not tab.problems, f"the page's script raised nothing in all of this ({tab.problems})")
@@ -786,6 +907,9 @@ def main() -> int:
 
         print("8. What a meeting on two channels starts on, and a choice kept for its recording")
         check_playback(running["app"], tab, origin, check, shot)
+
+        print("9. A window, with all the computer's sound, and sound that isn't speech")
+        check_window(running["app"], tab, check, shot, say, record_button, wait_recording, stop_and_open)
     finally:
         chrome.close()
         pages.shutdown()

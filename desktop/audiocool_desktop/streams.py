@@ -50,6 +50,7 @@ import av
 from . import adts, media, screen
 from . import sessionfmt as fmt
 from .engines.base import SR, Cancelled
+from .engines import live as live_text
 from .engines.live import LiveEngine, LiveSession
 from .library import Entry, Library, NotFound
 from .sessionfmt import BadInput
@@ -431,7 +432,20 @@ class StreamManager:
             "bufferStart": tail["s"] if tail else None,
             "lagMs": max(stream.position_ms - session.heard_ms, 0) if session is not None else None,
             "live": live,
+            # Whether most of the sound for the last minute or so hasn't been speech, as the live
+            # text heard it (engines/live.py's NotSpeech). None while no live text hears the stream,
+            # or while its detector is behind the audio (NOT_SPEECH_BEHIND_S): there is nobody then
+            # to say so of the sound as it is now.
+            "notSpeech": self._not_speech(stream, session),
         }
+
+    @staticmethod
+    def _not_speech(stream: Stream, session: LiveSession | None) -> dict | None:
+        if session is None or session.not_speech is None:
+            return None
+        if stream.position_ms - session.scored_ms > live_text.NOT_SPEECH_BEHIND_S * 1000:
+            return None
+        return session.not_speech.state()
 
     def live_model(self, owner: str = "") -> tuple[str, str, str] | None:
         """The live text's model: its id, name and device ("cuda" or "cpu"); None where there is

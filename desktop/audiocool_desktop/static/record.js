@@ -121,6 +121,7 @@
     durable: 0, // bytes the server has safely on disk
     pumping: false,
     lines: [], tail: '', tailStart: null, lagMs: null, live: null,
+    notSpeech: null, // the server's notice while most of the sound hasn't been speech (notSpeechWords)
     notes: [],
   };
   try {
@@ -134,7 +135,21 @@
   function changed(what = 'state') {
     listeners.forEach((fn) => fn(what));
     if (what === 'state') navBadge();
+    if (what === 'state' || what === 'text') alertNotSpeech();
   }
+
+  /** What the page says of the server's notice that most of the sound hasn't been speech, while
+   * a recording runs; '' otherwise. What was shared counts only where its sound is recorded: with
+   * the microphone, or alone. */
+  function noticeWords() {
+    const sharing = rec.screen && (rec.roles || rec.alone) ? rec.screen : null;
+    return rec.state === 'recording' ? notSpeechWords(rec.notSpeech, sharing) : '';
+  }
+  // The notice in the tab's title and in a notification, whatever page is open.
+  const notSpeechAlerts = notSpeechAlert({ doc: document, win: window, Notification: window.Notification, answered: () => changed() });
+  function alertNotSpeech() { notSpeechAlerts.update(noticeWords()); }
+  document.addEventListener('visibilitychange', alertNotSpeech);
+  window.addEventListener('focus', alertNotSpeech);
 
   const active = () => rec.state === 'recording' || rec.state === 'paused' || rec.state === 'stopping' || rec.state === 'starting';
   const frameBytes = () => (rec.format ? rec.format.channels * 2 : 2);
@@ -455,6 +470,115 @@
   /** What was shared, in words. */
   function surfaceWords(screen) {
     return { browser: 'a browser tab', window: 'a window', monitor: 'the whole screen' }[screen && screen.surface] || 'the screen';
+  }
+
+  /** Whether what was shared brings everything the computer plays. Chrome and Edge give a tab
+   * its own sound, but a window or the whole screen only with all of the system's: no browser
+   * gives one window's sound by itself (where a window or a screen comes with sound at all, which
+   * is on Windows and ChromeOS). */
+  function allTheSound(screen) {
+    return !!(screen && screen.sound && (screen.surface === 'window' || screen.surface === 'monitor'));
+  }
+
+  /** The sound that came with what was shared, in words; '' where none did. */
+  function shareSound(screen) {
+    return !screen || !screen.sound ? '' : allTheSound(screen) ? 'with all the computer\'s sound' : 'with its sound';
+  }
+
+  /** Said beside a recording of what was shared, where its sound is everything the computer plays. */
+  function allSoundWarning(screen) {
+    return allTheSound(screen)
+      ? 'Everything this computer plays is recorded with the meeting: music, videos, notification sounds. Sharing the meeting\'s browser tab instead records the meeting alone; otherwise, pause whatever else is playing.'
+      : '';
+  }
+
+  /** What the session's recording says it was made from. `sources` is what was recorded: 'both',
+   * 'meeting' (its sound alone) or 'mic' (the microphone, and the picture). */
+  function meetingSource(screen, sources, label) {
+    const what = !screen.sound ? `${surfaceWords(screen)}, without its sound` : sources === 'mic' ? `${surfaceWords(screen)}, its sound not recorded` : `${surfaceWords(screen)} ${shareSound(screen)}`;
+    return sources === 'meeting' ? `Browser: a meeting on screen (${what}), without the microphone` : `Browser: a meeting on screen (${what}) and the microphone: ${label}`;
+  }
+
+  /** The notice while most of the sound hasn't been speech (`notSpeech` in the server's answer),
+   * in words; '' while it is off. `screen` is what was shared, where its sound is recorded. */
+  function notSpeechWords(notice, screen) {
+    if (!notice || !notice.on) return '';
+    const s = Math.round((notice.stretchMs || 60000) / 1000);
+    const stretch = s === 60 ? 'the last minute' : s % 60 === 0 ? `the last ${s / 60} minutes` : `the last ${s} seconds`;
+    return `For ${stretch}, most of the sound hasn't sounded like speech. The live text leaves such sound out, and the transcript can miss words said over it. `
+      + (allTheSound(screen) ? 'Check whether something else is playing: everything this computer plays is recorded.' : 'Check whether something else is playing.');
+  }
+
+  /** The notice reaches someone looking at the meeting rather than this page in two more ways.
+   * While it is on, the tab's title starts with NOT_SPEECH_TITLE. And where the page isn't in
+   * front when it comes on, a desktop notification says it, once each time it comes on: silent,
+   * since with a window or the screen shared its sound would be recorded too; under one tag, so
+   * that another replaces it rather than stacking; and closed once the notice goes off, the
+   * recording ends or the page comes to the front. A click on it brings the page to the front. */
+  const NOT_SPEECH_TITLE = '⚠ Not speech · ';
+  const NOT_SPEECH_HEADING = 'AudioCool: most of the sound isn\'t speech';
+  const NOT_SPEECH_TAG = 'audiocool-not-speech';
+
+  /** What does the above, given the page's `document`, `window` and `Notification` (or stand-ins
+   * for them) and what to call when the browser has answered whether it may notify. update(words)
+   * takes what the page says of the notice ('' while it is off or no recording runs); ask() asks
+   * the browser, in a click (the one that starts a recording, or the page's button for it), where
+   * it hasn't been answered; notifications() says whether they can be shown: 'on', 'ask' (not
+   * allowed yet: never asked, or the question put away unanswered) or 'off' (refused, not in
+   * this browser, or a page that isn't secure; then nothing is asked again). Nothing in it throws. */
+  function notSpeechAlert(page) {
+    const { doc, win, Notification: N, answered = () => {} } = page;
+    let on = false, shown = null;
+    const permission = () => { try { return N && win.isSecureContext !== false ? N.permission : 'denied'; } catch (e) { return 'denied'; } };
+    const inFront = () => doc.visibilityState === 'visible' && (typeof doc.hasFocus !== 'function' || doc.hasFocus());
+    const close = () => {
+      if (!shown) return;
+      try { shown.close(); } catch (e) { /* gone already */ }
+      shown = null;
+    };
+    // (A notification says the first sentence and what to do; the page has room for the rest.)
+    const brief = (words) => {
+      const sentences = words.split('. ');
+      return sentences.length > 2 ? `${sentences[0]}. ${sentences[sentences.length - 1]}` : words;
+    };
+    return {
+      notifications: () => ({ granted: 'on', default: 'ask' })[permission()] || 'off',
+      ask() {
+        if (permission() !== 'default') return;
+        try {
+          const asked = N.requestPermission(answered); // (the old form calls back; the new one also gives a promise)
+          if (asked && typeof asked.then === 'function') asked.then(answered, () => {});
+        } catch (e) { /* nothing is asked */ }
+      },
+      update(words) {
+        const now = !!words;
+        if (now && !on && !inFront() && permission() === 'granted') {
+          close();
+          try {
+            shown = new N(NOT_SPEECH_HEADING, { body: brief(words), tag: NOT_SPEECH_TAG, silent: true });
+            shown.onclick = () => {
+              try { win.focus(); } catch (e) { /* the browser may not let it */ }
+              close();
+            };
+          } catch (e) { shown = null; } // (where only a service worker may show one, as on Android)
+        }
+        if (!now || inFront()) close();
+        on = now;
+        const bare = doc.title.startsWith(NOT_SPEECH_TITLE) ? doc.title.slice(NOT_SPEECH_TITLE.length) : doc.title;
+        const title = on ? NOT_SPEECH_TITLE + bare : bare;
+        if (doc.title !== title) doc.title = title;
+      },
+    };
+  }
+
+  /** What the page says, if anything, where notifications can't be shown (`notifications` as
+   * notSpeechAlert gives it) in recorder state `state`: while a recording runs, and where they can
+   * still be allowed, also before it (a microphone being tried), so that they can be allowed
+   * beforehand. {words, ask: whether to offer the button that asks}, or null. */
+  function notificationsNote(state, notifications) {
+    const recording = ['starting', 'recording', 'paused', 'stopping'].includes(state);
+    if (notifications === 'on' || !(recording || (state === 'ready' && notifications === 'ask'))) return null;
+    return { words: 'This page may not show notifications, so a warning that most of the sound isn\'t speech shows only here and in the tab\'s title.', ask: notifications === 'ask' };
   }
 
   // -- frames of the screen ---------------------------------------------------------------
@@ -944,6 +1068,7 @@
     rec.tailStart = data.bufferStart;
     rec.lagMs = data.lagMs;
     rec.live = data.live || null;
+    rec.notSpeech = data.notSpeech || null;
     changed('text');
     if (shots.queue.length) pumpShots(); // the frames whose audio has now arrived
   }
@@ -1011,7 +1136,7 @@
       if (rec.state === 'starting') { rec.state = 'idle'; changed(); }
       return;
     }
-    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notes: [], net: null, roles: null, picture: null });
+    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notSpeech: null, notes: [], net: null, roles: null, picture: null });
     try {
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
@@ -1099,9 +1224,7 @@
       rec.state = 'idle'; changed();
       return;
     }
-    const what = !screen.sound ? `${surfaceWords(screen)}, without its sound` : sources === 'mic' ? `${surfaceWords(screen)}, its sound not recorded` : `${surfaceWords(screen)} with its sound`;
-    await beginStream(alone ? `Browser: a meeting on screen (${what}), without the microphone` : `Browser: a meeting on screen (${what}) and the microphone: ${rec.label}`,
-      sources === 'both' ? ['recorder', 'meeting'] : null);
+    await beginStream(meetingSource(screen, sources, rec.label), sources === 'both' ? ['recorder', 'meeting'] : null);
   }
 
   async function cancelAsk() {
@@ -1420,7 +1543,8 @@
         paused: html`<span class="badge warn">Paused</span><span class="muted">nothing is being recorded</span>`,
         stopping: html`<span class="badge accent run"><span class="dot"></span>Saving…</span>`,
       }[rec.state];
-      status.innerHTML = out(html`${badge}${rec.net ? html`<span class="rec-net">${icon('alert')}${rec.net}</span>` : ''}<span class="rec-loss-box" id="rec-loss">${active() ? deliveryWords() : ''}</span>`);
+      status.innerHTML = out(html`${badge}${rec.net ? html`<span class="rec-net">${icon('alert')}${rec.net}</span>` : ''}<span class="rec-loss-box" id="rec-loss">${active() ? deliveryWords() : ''}</span><span class="rec-loss-box" id="rec-sound"></span>`);
+      renderSound();
       actions.innerHTML = out(
         rec.state === 'recording' ? html`<button class="btn" id="rec-pause" type="button">${icon('pause')}Pause</button>`
           : rec.state === 'paused' ? html`<button class="btn primary" id="rec-resume" type="button">${svg('mic')}Resume</button>`
@@ -1458,9 +1582,9 @@
           <label class="toggle rec-source" ${mic && !sound ? raw(last) : ''}><input type="checkbox" id="rec-src-mic" ${mic ? 'checked' : ''} ${fixed || (mic && !sound) ? 'disabled' : ''}>Your microphone</label>
           <label class="toggle rec-source" ${sound && !mic ? raw(last) : ''}><input type="checkbox" id="rec-src-meeting" ${sound ? 'checked' : ''} ${fixed || (sound && !mic) ? 'disabled' : ''}>The meeting's sound</label></div>
         <div class="rec-choose">${sound ? html`<strong>The browser will ask what to share.</strong> For the others' sound to come with it, choose one of these:
-          <ul><li><strong>A browser tab</strong> (a meeting in Google Meet, or Teams in the browser), with <em>Also share tab audio</em> left switched on.</li>
-            <li>On Windows, <strong>the entire screen</strong> with <em>Also share system audio</em> switched on (the Teams app, or any other program).</li></ul>
-          A single window comes without sound. ` : html`<strong>The browser will ask what to share,</strong> for the picture: a tab, a window or the screen. `}${!mic ? html`<span class="rec-alone">Your microphone isn't opened: the recording is the meeting's sound alone. Your own voice isn't in it, as a meeting app doesn't send you your own voice, and nothing of the room is.</span>`
+          <ul><li><strong>A browser tab</strong> (a meeting in Google Meet, or Teams in the browser), with <em>Also share tab audio</em> left switched on. Only that tab's sound is recorded.</li>
+            <li>On Windows, <strong>the entire screen</strong> with <em>Also share system audio</em> switched on (the Teams app, or any other program); in Chrome and Edge a single window can bring the same sound.</li></ul>
+          <span class="rec-kept">A window or the screen brings everything the computer plays, not one program's sound: music, videos and notification sounds are recorded too. Pause whatever shouldn't be in it.</span> ` : html`<strong>The browser will ask what to share,</strong> for the picture: a tab, a window or the screen. `}${!mic ? html`<span class="rec-alone">Your microphone isn't opened: the recording is the meeting's sound alone. Your own voice isn't in it, as a meeting app doesn't send you your own voice, and nothing of the room is.</span>`
             : !sound ? html`<span class="rec-mic-only">The meeting's sound isn't recorded: the recording is your microphone as it is, with the room, and the others as far as the loudspeakers reach it.</span>`
             : html`Your own voice is recorded from the microphone, beside the meeting's and apart from it,
           and the transcript calls it ${INFO.yourName ? html`<strong class="rec-you">${INFO.yourName}</strong>.` : html`<strong class="rec-you">${INFO.recorderLabel || 'You'}</strong> until your name is set in <a href="#/settings">Settings</a>.`}`}</div>
@@ -1480,7 +1604,7 @@
       if (rec.state !== 'asking' || !rec.screen) { if (box.innerHTML) box.innerHTML = ''; return; }
       const why = {
         browser: 'The tab came without its sound: in the browser\'s dialog, "Also share tab audio" was switched off.',
-        window: 'A single window comes without sound: browsers have no way to take the sound of one window.',
+        window: 'The window came without sound. No browser gives one window\'s sound by itself; on Windows, Chrome and Edge can give a window with all the computer\'s sound, which has everything else it plays in it too.',
         monitor: 'The screen came without the system\'s sound. On Windows the browser\'s dialog has "Also share system audio"; elsewhere a browser may have no system sound to give.',
       }[rec.screen.surface] || 'What was shared came as a picture only.';
       box.innerHTML = out(html`<section class="card rec-ask"><video class="rec-ask-view" id="rec-ask-view" muted playsinline autoplay></video><div>
@@ -1521,12 +1645,27 @@
           : echo ? ' The microphone has the browser\'s echo cancellation, so that the meeting isn\'t recorded twice on loudspeakers.'
             : html`<span class="rec-kept"> The browser gave the microphone without echo cancellation: on loudspeakers the meeting's sound is in it too.</span>`)
         : '';
-      return html`<span class="rec-got"><strong>The browser gave:</strong> ${surfaceWords(screen)}${!screen.sound ? html` <span class="rec-kept">without sound</span>` : rec.roles || rec.alone ? ' with its sound' : ''}${size}${screen.sound && !rec.roles && !rec.alone ? ', its sound not recorded' : ''}${rec.alone ? '' : `, and the microphone ${rec.label}`}, at ${number(rec.format.sampleRate)} Hz.</span>
-        ${rec.roles ? ' You are on the first channel, the meeting on the second.' : rec.alone ? ' The recording is the meeting\'s sound alone: your microphone isn\'t recorded.' : ' The recording is the microphone alone.'}${mic}
-        ${rec.picture ? '' : html`<span class="muted"> This server keeps no picture of a recording (Settings).</span>`}`;
+      // (Its sound is recorded where the channels are the microphone and the meeting, or the meeting alone.)
+      const recorded = screen.sound && (rec.roles || rec.alone);
+      return html`<span class="rec-got"><strong>The browser gave:</strong> ${surfaceWords(screen)}${!screen.sound ? html` <span class="rec-kept">without sound</span>` : recorded ? ` ${shareSound(screen)}` : ''}${size}${screen.sound && !recorded ? ', its sound not recorded' : ''}${rec.alone ? '' : `, and the microphone ${rec.label}`}, at ${number(rec.format.sampleRate)} Hz.</span>
+        ${rec.roles ? ' You are on the first channel, the meeting on the second.' : rec.alone ? ' The recording is the meeting\'s sound alone: your microphone isn\'t recorded.' : ' The recording is the microphone alone.'}${recorded && allSoundWarning(screen) ? html`<span class="rec-kept"> ${allSoundWarning(screen)}</span>` : ''}${mic}
+        ${rec.picture ? '' : html`<span class="muted"> This server keeps no picture of a recording (Settings).</span>`}${notificationsOff()}`;
+    }
+
+    /** Said where this page may show no notifications (notificationsNote), with a button that
+     * asks for them where they can still be allowed. */
+    function notificationsOff() {
+      const note = notificationsNote(rec.state, notSpeechAlerts.notifications());
+      return note ? html`<span class="muted"> ${note.words}</span>${note.ask ? html` <button class="btn sm ghost" type="button" id="rec-notify">Allow notifications</button>` : ''}` : '';
     }
 
     function renderGranted() {
+      drawGranted();
+      const allow = $('#rec-notify', granted);
+      if (allow) allow.addEventListener('click', () => notSpeechAlerts.ask()); // (a click of its own; the answer draws the page again)
+    }
+
+    function drawGranted() {
       if (rec.screen && rec.format && rec.granted && active()) {
         granted.innerHTML = out(grantedMeeting());
         return;
@@ -1545,7 +1684,18 @@
         ${channels === 1 ? html`<span class="muted"> Two were asked for; this microphone, or this browser, gives one.</span>` : ''}
         ${on.length ? html`<span class="rec-kept"> It kept ${on.join(' and ')} switched on, which changes the sound.</span>` : html`<span class="muted"> Echo cancellation, noise suppression and automatic gain are off${unknown.length ? ` (it doesn't say about ${unknown.join(' or ')})` : ''}.</span>`}
         ${rec.cap ? html`<span class="muted"> ${rec.cap.how === 'track' ? 'It is read straight from the microphone.' : 'It is read through the browser\'s audio graph.'}</span>` : ''}
-        <span class="rec-check-box" id="rec-check">${rec.state === 'ready' ? deliveryWords() : ''}</span>`);
+        ${notificationsOff()}<span class="rec-check-box" id="rec-check">${rec.state === 'ready' ? deliveryWords() : ''}</span>`);
+    }
+
+    /** The server's notice, while it holds, that most of the sound for the last minute or so
+     * hasn't been speech (only where live text hears the recording: without it nothing is said). */
+    function renderSound() {
+      const box = $('#rec-sound', el);
+      if (!box) return;
+      const words = noticeWords();
+      if (box.dataset.words === words) return; // (drawn again only when it changes)
+      box.dataset.words = words;
+      box.innerHTML = words ? out(html`<span class="rec-net rec-loss rec-not-speech">${icon('alert')}<span>${words}</span></span>`) : '';
     }
 
     /** Brings what is said of how much of the sound arrives up to date (each second or so). */
@@ -1661,7 +1811,11 @@
     $('#rec-mark', el).addEventListener('click', () => addNote(null, positionMs()));
 
     // -- buttons -----------------------------------------------------------------------
-    const begin = () => start(titleBox.value.trim());
+    const begin = () => {
+      const started = start(titleBox.value.trim()); // (first: a meeting's share is asked for in this click)
+      notSpeechAlerts.ask(); // (in the same click, and not waited for)
+      return started;
+    };
     const finish = () => stop(takeDraft());
     if (!barrier) {
       mainBtn.addEventListener('click', () => (active() ? finish() : begin()));
@@ -1687,7 +1841,7 @@
 
     const onChange = (what) => {
       if (what === 'state') { renderState(); renderText(); renderNotes(); }
-      else if (what === 'text') renderText();
+      else if (what === 'text') { renderText(); renderSound(); }
       else if (what === 'notes') renderNotes();
       else if (what === 'devices' && !barrier) renderDevices();
       else if (what === 'delivery' && !barrier) renderDelivery();
