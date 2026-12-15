@@ -2559,6 +2559,15 @@ helm on the path.
 - Stage 1 was run again from the package's last source, and passed; stage 2 ran on the source
   before the last changes to it (the texts of the package's README, and an empty list of parts
   given to helm as `null`), and was not run again.
+- Both stages were run once more by a second agent from the package as it was then placed, its
+  source commit `3829341`. A first try, with commit `5eef982`'s source, stopped in stage 1:
+  `carry-bundle.sh` took the models Job's pod, which had ended well a moment before the Job was
+  marked complete, for one that had failed (`3829341` is that fix, with tests). With the fix, stage
+  2 passed (`check.sh` 57 checks and its GPU checks' 4, `check-gpu.sh` 4 and 4, 0 failed;
+  Pandemonium told 4 voices apart in the 120-second excerpt of IS1009a of the section above, of the
+  4 who speak in it), and stage 1 passed (57 checks, 0 failed) on its second run: the first stopped
+  in kind's own making of the cluster, the API server not answering within its minute. The cut's
+  check held before and after each. The features were not gone through again.
 - Tries that failed, and what was changed: the node's list of images did not have Keycloak's
   yet just after its import (`env.sh` now waits up to a minute); `up.sh`'s own `models.parts`
   outranked the package's values, so the models Job waited for parts the package hasn't
@@ -2585,8 +2594,8 @@ The bundles made twice are not the same byte for byte.
 
 **Marks.** Agent-run, 15 December 2026, by the agent that wrote the change; the scripts that cut
 the node off and went through the features are not in the repository. People's reference: the
-number of speakers, from AMI's annotation. Not agent-checked, but for the suites, which a
-second agent ran; not person-checked.
+number of speakers, from AMI's annotation. Agent-checked in part: a second agent ran
+both stages once more from the final package, and the suites. Not person-checked.
 
 ## Automated tests
 
