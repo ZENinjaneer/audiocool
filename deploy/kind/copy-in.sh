@@ -148,6 +148,11 @@ say "The server, stopped for the copy into the space"
 replicas="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath='{.spec.replicas}')"
 stopped=1
 k -n "$NAMESPACE" scale deploy "$RELEASE" --replicas=0 >/dev/null
+# A server pod that failed is never deleted by the scale: after the node restarts, the pod that ran
+# before is left Failed (UnexpectedAdmissionError, when the kubelet came back before the GPUs were
+# offered again) beside the one that took its place. It runs nothing, and would be waited for here
+# until the wait ran out.
+k -n "$NAMESPACE" delete pod -l app.kubernetes.io/component=server --field-selector=status.phase=Failed --ignore-not-found >/dev/null
 k -n "$NAMESPACE" wait --for=delete pod -l app.kubernetes.io/component=server --timeout=300s
 told=1
 k -n "$NAMESPACE" exec "$pod" -c copy-in -- touch /incoming/go

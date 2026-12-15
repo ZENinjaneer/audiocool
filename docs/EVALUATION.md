@@ -26,6 +26,7 @@ has no measurement on open data behind it, the page says so
 - [The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster)
 - [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)
 - [A GPU held for the server](#a-gpu-held-for-the-server)
+- [An instance people keep, on a kind cluster](#an-instance-people-keep-on-a-kind-cluster)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -2435,6 +2436,80 @@ agent-checked, not person-checked: the second agent read the code, not these fig
 tool is in this repository; the scripts and outputs of the app's and the server's runs are kept
 outside it.
 
+## An instance people keep, on a kind cluster
+
+**Question.** Whether the kind setup's kept mode (`AUDIOCOOL_KIND_KEEP`, the chart README's "An
+instance people keep") keeps what people have through what a machine does to it: the logins and
+their passwords in Keycloak's own database, each person's library, the settings and the models,
+through pods deleted, `up.sh` run again, the node restarted and killed, and the cluster taken
+down and made again from the folders; whether a login made with `deploy/kind/login.sh` signs in
+once with a password nobody chose and is then asked for its own; and whether wrong passwords
+lock a login out for a while.
+
+**Data.** Logins made up for the checks with `login.sh add`, and the three invented people of
+the test realm. A library of two sessions made by `check.py --make-library` with the JFK clip
+(public domain), moved into a made-up login's space with `copy-in.sh`. A 120-second excerpt of
+AMI meeting IS1009a (CC BY 4.0, not in this repository; four people speak in it) for
+`check-gpu.sh`.
+
+**Method.** On 15 December 2026, a kind cluster made by `deploy/kind/up.sh --gpu --summaries
+--hybrid --pandemonium` with `AUDIOCOOL_KIND_KEEP` naming a folder on another disk than the
+node's images, one RTX A5000 given by its UUID, and the cuda image built from commit `2642acd`.
+The scripts were this change's, as they stood before its last two changes (the folder written
+down as the cluster's only after the secrets are made; a folder inside
+`AUDIOCOOL_KIND_NODE_DATA` refused), which have tests and no run on a cluster.
+
+- `deploy/kind/check.sh` and `check-gpu.sh` with the excerpt, and `check-copy-in.sh`.
+- A made-up login with the two-session library, checked after each of: Keycloak's pod deleted;
+  the server's pod deleted; `up.sh` run again; `docker restart` of the node; `down.sh` and then
+  `up.sh` with the same folder and state folder; and `docker kill` of the node, then
+  `docker start`. Each time it signed in with the password it had (a script went through the
+  sign-in pages as a browser does), and its subject, its sessions and the SHA-256 of every file
+  of its space were compared with those before.
+- A first sign-in in headless Chrome (muted) on another machine of the network, through an
+  HTTPS proxy in front of the cluster: two made-up logins, one of them an admin, each with the
+  one-time password from the file `login.sh add` wrote.
+- Two full rounds of a person's whole way through the deployment from that browser (the check
+  of "The server on a GPU, in a cluster", from another machine), as ada and grace.
+- The lockout: wrong passwords typed into Keycloak's sign-in form for one made-up login until
+  it was refused, twice.
+
+**Result.**
+
+- `check.sh` passed (55 checks and its GPU checks' 4, 0 failed), and `check-gpu.sh` with the
+  excerpt (4 and 7 checks, 0 failed): the hybrid told 4 voices apart, and its transcript of 40
+  lines gave lines to all 4. `check-copy-in.sh` failed the first time, waiting out its timeout for
+  a server pod left `Failed` when the node had been restarted (the kubelet came back before the GPU
+  was offered); `copy-in.sh` and `up.sh` now delete such pods, and it passed (4 of 4).
+- After each of the six, the made-up login signed in with its password, had the same subject,
+  2 of 2 sessions, and 6 of 6 files the same. The first run of the step after `docker restart`
+  failed in the check's own wait, which had not waited for the pods; run again, it passed.
+  After `docker kill` the API server answered in 20 s, Keycloak's log said the realm was
+  already there and its import was skipped, every login of the realm had the id and the admin flag
+  it had before, the server's pod had its GPU, and one server pod was left `Failed`.
+- First sign-in: Keycloak asked for the name and email, then for a new password, both at the
+  link's own address; the Record page opened; the admin's settings answered 200; the login with
+  a library had its 2 sessions and the other none; the chosen password then signed in with
+  nothing asked, and the one-time password no longer did (32 checks, 0 failed). The check's
+  first run failed, as it expected the password form first.
+- The two rounds passed (66 checks, 0 failed; 216 s and 196 s).
+- The lockout: read back from the running Keycloak, `bruteForceProtected` true, not permanent,
+  30 failures, waits from 60 s to 900 s, the same after `up.sh` was run again. The login was
+  refused after 30 wrong passwords, its right password too while it was locked out;
+  `login.sh list` said so; it was let in after `login.sh unlock`, and the second time by
+  itself after 61 s.
+
+**What was not measured.** The machine restarted; docker's daemon restarted; a cluster with a
+second GPU; a database made new with the lockout set from its first start (the cluster's was
+made before `login.sh guard` was written, and set by it afterwards); the longer waits of the
+lockout; a mail server, so each login's email is the person's word (oauth2-proxy is told to
+take it unverified, and the server uses no email that isn't verified); TLS inside the cluster;
+more than one node. Each step was run once.
+
+**Marks.** Agent-run, 15 December 2026, by the agent that wrote the change; the scripts of the
+steps are not in the repository. Agent-checked in part: a second agent ran the two rounds, the
+first sign-in and the `docker kill` step itself, and ran the suites. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -2448,7 +2523,7 @@ nothing about how accurate a model is.
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
-| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check` | made by the tests |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins and lockout (with stand-ins for docker, kubectl and Keycloak) | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:
@@ -2523,7 +2598,9 @@ Stated plainly, so that nothing above is taken for more than it is.
   person recording while another's jobs went on among it, and the summary model and Pandemonium
   on that one GPU with the speech model, on one excerpt. Not tried on any cluster: two GPUs for
   one pod, a GPU's memory running short while other programs use it (the wait for room is tested
-  with stand-ins only), TLS, a Gateway API route, a cluster that really has no internet, two
+  with stand-ins only), TLS, a Gateway API route, a cluster that really has no internet, an
+  instance people keep through the machine's own restart
+  ([An instance people keep, on a kind cluster](#an-instance-people-keep-on-a-kind-cluster)), two
   people recording at the same time, and a real phone paired with a deployment (nor has a phone
   run against a signed-in server at all).
 - **One sentence in the desktop's README has no run behind it that could be found**: that the

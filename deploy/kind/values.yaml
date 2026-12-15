@@ -48,6 +48,11 @@ ingress:
   className: nginx
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    # The proxy's answer to the sign-in's callback sets its session cookie, which holds the
+    # person's tokens (in parts of 4 KB at most): more than ingress-nginx's 4k for an answer's
+    # headers once a person's name, email and groups make the tokens longer, and the person gets
+    # 502 ("upstream sent too big header") instead of the app.
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
 networkPolicy:
   enabled: true
   ingressFrom:

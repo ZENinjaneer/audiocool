@@ -770,6 +770,86 @@ across those starts. `check.sh` signs each login in, and checks that it is an ad
 file says. (Keycloak's own administrator, of its admin console, is another account: its password
 is the state folder's `keycloak-admin`.)
 
+### An instance people keep
+
+By default the kind cluster is a test harness: Keycloak runs in development mode with its data in
+its pod and imports the realm each time it starts, so a login made later, or a password a person
+changes, is gone at its next start; the volumes are the local-path provisioner's, in folders named
+after each claim's uid, so a cluster made again starts with new, empty ones; and `down.sh` takes
+the state folder away. `AUDIOCOOL_KIND_KEEP=/a/folder`, given when the cluster is made, makes it
+an instance people keep instead:
+
+```sh
+export AUDIOCOOL_KIND_KEEP=/big/disk/audiocool-keep AUDIOCOOL_KIND_STATE=~/audiocool-state
+deploy/kind/up.sh --gpu ...                    # the same arguments as ever
+deploy/kind/login.sh add kim --admin           # a login, with a one-time password in a file
+deploy/kind/login.sh list                      # every login: its id (subject), on or off, admin
+deploy/kind/login.sh off ada grace mallory     # the checks' people, once the checks are done
+```
+
+- **The folder** holds `library/`, `settings/`, `models/` and `keycloak/`, and the node mounts it.
+  Each is a PersistentVolume of a fixed name (`audiocool-kept-<name>`, retained, the folder in the
+  node by its own path), bound to a claim `up.sh` makes and gives the chart (`existingClaim`), so a
+  cluster made again from the folder has the same files. `up.sh` makes each folder, owned by the
+  user that writes it, only where it isn't there. The folder is the account's alone (mode 700);
+  the files in it belong to the pods' users, which are this account's subordinate ids. It is a
+  folder of its own: one inside `AUDIOCOOL_KIND_NODE_DATA`, which `down.sh` empties, is refused.
+- **Keycloak** runs in production mode (still plain http inside the cluster) with its file
+  database (`dev-file`, H2) on the `keycloak/` volume, one pod at a time. The realm is imported
+  only into a database that hasn't got it: Keycloak leaves a realm that exists as it is, so the
+  logins made and the passwords changed since stay, through a restart of its pod, `up.sh` run
+  again, the node restarted, and the cluster made again. A change to `realm.json` later reaches
+  only a new database. A database file isn't a database server: it serves one Keycloak, for a
+  team on one machine.
+- **The same instance again.** Spaces are keyed by the issuer and each person's subject, so the
+  folder records the issuer (`issuer`) and the cluster (`cluster-name`) it was made for, and
+  `up.sh` refuses it under another issuer (another Keycloak port or realm) or for another cluster.
+  The subjects are Keycloak's ids, in its database. **The state folder is part of the instance**:
+  the proxy's client secret and cookie secret and Keycloak's admin password are there, and
+  Keycloak's database holds the same; `up.sh` refuses a folder that has been a cluster's when the
+  state folder lacks them, before it makes new ones. Keep the folder and the state folder together,
+  and back them up together.
+- **A run that doesn't name the folder** takes the node's own (from its mounts), so it can't
+  install the chart onto new, empty volumes; another folder, or a kept folder for a cluster made
+  without one, is refused, as a node's mounts can't be changed.
+- **No known password.** A kept instance takes no logins file: not `logins.json`'s `admin` with
+  the password `password`, nor a file of one's own. Each login is made by `login.sh add NAME
+  [--admin]`, in the realm's users group (and its admins group with `--admin`), with a one-time
+  password written to a new file only its owner can read (`$STATE/logins/NAME.password`, or
+  `--out FILE`) and nowhere else: never an argument, never printed. At the first sign-in Keycloak
+  has the person set a password of their own and give their name and email. That email is not
+  verified (the realm has no mail server), so the proxy is told to take an unverified one
+  (`--insecure-oidc-allow-unverified-email`): nothing goes by email here, as the proxy lets any
+  address in and the server checks the groups and keys each space by the subject, but an email
+  a person gives is only their word. `login.sh reset NAME`
+  gives a new one-time password; `login.sh off NAME...` switches logins off (they can't sign in, and
+  their sessions at Keycloak end) and `on` back on. A login switched off keeps its space, and its
+  phone's pairing code and agent token lapse in time (`app.tokensLapseDays`) or at once where an
+  admin resets them in the admin settings. The checks' invented people (ada, grace and mallory,
+  their passwords in the state folder) are in the realm so that `check.sh` and
+  `check-copy-in.sh` can run: switch them off (`login.sh off ada grace mallory`) once the checks
+  are done, and on again for the next checks.
+- **Wrong passwords.** A kept instance's realm has Keycloak's brute-force detection on, at
+  Keycloak's default thresholds and only ever for a while: `up.sh` turns it on through the admin
+  API on every run (`login.sh guard`), so a database made before has it as well as a new one, and
+  no later run turns it off. A login whose password is got wrong again and again (30 times, or
+  faster than once a second) is locked out: Keycloak refuses it, its right password too, with
+  the same "Invalid username or password" as for a wrong one, until the wait has passed (a
+  minute at first, growing with more wrong passwords to 15 minutes at most); then the right
+  password lets the person in. `login.sh list` shows a login that is locked out, and `login.sh
+  unlock NAME` lets it in again at once. No password policy is set.
+- **`down.sh`** deletes the cluster and its network and leaves the folder and the state folder as
+  they are; `up.sh` with the same two makes the same instance again (with the GPUs it is given
+  then, which is also how it gets more of them). To delete such an instance on purpose, after
+  `down.sh`: the folder's files belong to the pods' users, so delete it with a container of this
+  docker, `docker run --rm -v /big/disk/audiocool-keep:/k --entrypoint /bin/rm <the node image>
+  -rf /k/library /k/settings /k/models /k/keycloak`, then `rm -r` the folder and the state folder.
+- **After a reboot, or docker stopped:** docker starts the node again by itself, or `docker start
+  <cluster>-control-plane` does; the pods come back with it, and `up.sh` run again puts anything
+  right that didn't, a server pod left `Failed` beside the new one among them (the kubelet can
+  come back before the GPUs are offered again, which leaves the pod that ran before
+  `UnexpectedAdmissionError`).
+
 ### The whole way, in order
 
 From a machine whose administrator has added the account's lines to `/etc/subuid` and

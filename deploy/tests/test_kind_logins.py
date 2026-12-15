@@ -136,10 +136,12 @@ def test_up_sh_fills_the_realm_with_the_logins_and_starts_keycloak_again_when_th
     env, up = (KIND / "env.sh").read_text(), (KIND / "up.sh").read_text()
     check_sh, keycloak = (KIND / "check.sh").read_text(), (KIND / "keycloak.yaml").read_text()
     assert 'LOGINS="${AUDIOCOOL_KIND_LOGINS:-$KIND_DIR/logins.json}"' in env
-    assert '"$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" "$LOGINS" < "$KIND_DIR/realm.json"' in up
-    assert '--logins "$LOGINS"' in check_sh
+    # (none in a kept instance, whose LOGINS is empty: test_kind_kept.py)
+    assert '"$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" ${LOGINS:+"$LOGINS"} < "$KIND_DIR/realm.json"' in up
+    assert '${LOGINS:+--logins "$LOGINS"}' in check_sh
     # The realm's sum on Keycloak's pod: a new sum, a new pod, which imports the realm as it starts.
-    assert 'realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"' in up and '-e "s|REALM_SUM|$realm_sum|"' in up
+    assert 'realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"' in up and 'keycloak_manifest "$realm_sum"' in up
+    assert '-e "s|REALM_SUM|$1|"' in env
     assert 'annotations: {audiocool.test/realm: "REALM_SUM"}' in keycloak
     # (quoted: a sum of digits alone would be a number, which no annotation may be)
     sums = set()

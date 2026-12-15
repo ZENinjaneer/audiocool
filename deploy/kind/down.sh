@@ -4,7 +4,15 @@
 # realm's passwords, the kubeconfig) goes too, unless --keep-state. What host-setup.sh made stays:
 # kind itself, and the GPUs' settings that this account's docker runs with (env.sh's
 # DOCKER_GPU_DIR, outside the state folder).
+#
+# A kept instance's (AUDIOCOOL_KIND_KEEP, or the folder its node was made with) folders and its
+# state folder are never touched here, --keep-state or not: up.sh makes the same instance again
+# from them. To be rid of such an instance on purpose, down.sh, then delete both by hand (the
+# chart README, "An instance people keep", says how).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+
+# (Before the cluster goes: its node, or the config it was made from, says which folder it kept.)
+kept="${AUDIOCOOL_KIND_KEEP:-$(made_keep)}"
 
 if cluster_exists; then
   say "Deleting the kind cluster $CLUSTER"
@@ -41,7 +49,9 @@ if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ] && [ -d "$AUDIOCOOL_KIND_NODE_DATA" ];
     echo "Emptied $AUDIOCOOL_KIND_NODE_DATA (the node's images and the cluster's volumes)."
   fi
 fi
-if [ "${1:-}" != "--keep-state" ] && [ -d "$STATE" ]; then
+if [ -n "$kept" ]; then
+  echo "A kept instance: its folders in $kept and its state folder $STATE are left as they are (up.sh makes it again from them)."
+elif [ "${1:-}" != "--keep-state" ] && [ -d "$STATE" ]; then
   rm -f "$STATE"/{kubeconfig,cluster.yaml,ingress-nginx.yaml,Corefile,realm.json,*-password,client-secret,cookie-secret,keycloak-admin}
   rm -f "$STATE"/nvidia-device-plugin.yml "$STATE"/nvidia-device-plugin.pinned.yml
   rm -rf "$STATE/copy-in"

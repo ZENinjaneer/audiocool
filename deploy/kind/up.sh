@@ -21,13 +21,19 @@
 #                                      the GPUs it was made with (later runs need not name them)
 #   AUDIOCOOL_KIND_NODE_DATA=/big/disk/folder deploy/kind/up.sh ...   the node's images and the
 #                                      cluster's volumes there, not with docker's data
+#   AUDIOCOOL_KIND_KEEP=/a/folder deploy/kind/up.sh ...   an instance people keep: the library, the
+#                                      settings, the models and Keycloak's data (every login) in
+#                                      folders there, which the cluster made again from them (and
+#                                      the same state folder) comes back with; no logins file
+#   deploy/kind/login.sh add NAME [--admin]   a login for a person, with a one-time password
+#                                      (and off, on, reset, list)
 #   deploy/kind/check.sh               the checks, from outside, with real requests
 #   deploy/kind/check-gpu.sh           (--gpu) the GPUs inside the server's pod, and the engines
 #                                      that tell voices apart on a meeting
 #   deploy/kind/copy-in.sh             a single-user library moved into a person's space (the copy-in Job)
 #   deploy/kind/check-copy-in.sh       checks that, with a made-up library
 #   deploy/kind/carry-bundle.sh F      a bundle of models carried in, as to a cluster without the internet
-#   deploy/kind/down.sh                takes it all away
+#   deploy/kind/down.sh                takes it all away (but a kept instance's folders and state)
 #
 # Needs docker (this account's rootless daemon), kind, kubectl, helm and openssl, and the image
 # built first:
@@ -57,6 +63,14 @@ if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE=audiocool-desktop:1
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 require_docker
+# A kept instance (AUDIOCOOL_KIND_KEEP, or the folder the cluster was made with): its folder checked
+# before any secret is made, as new ones wouldn't match what its Keycloak holds.
+resolve_keep || exit 1
+if [ -n "$KEEP" ]; then
+  kept_folder_ok || exit 1
+  (umask 077; mkdir -p "$KEEP")
+  echo "A kept instance: its folders in $KEEP, its secrets in $STATE (keep both)."
+fi
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Build $IMAGE first (see the top of this script)." >&2; exit 1; }
 if [ $gpu = 1 ]; then
   [ "$(docker info --format '{{.DefaultRuntime}}')" = nvidia ] || { echo "This account's docker doesn't give containers GPUs yet: run deploy/kind/host-setup.sh." >&2; exit 1; }
@@ -118,6 +132,10 @@ keep_secret() {  # NAME, then the command that makes a new one
 }
 for name in ada-password grace-password mallory-password client-secret keycloak-admin; do keep_secret "$name" openssl rand -hex 16; done
 keep_secret cookie-secret sh -c "openssl rand -base64 32 | tr -- '+/' '-_'"
+# The kept folder is written down as this cluster's only now that the state folder has its
+# secrets: a folder claimed is refused without them (kept_folder_ok), so a first run that stopped
+# above (the image not built, say) would have left a folder that every later run turned away.
+if [ -n "$KEEP" ]; then claim_kept; fi
 
 say "Cluster $CLUSTER"
 if ! cluster_exists; then
@@ -139,6 +157,18 @@ if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ] && [ ! -f "$AUDIOCOOL_KIND_NODE_DATA/$
   if grep -qx "$AUDIOCOOL_KIND_NODE_DATA/containerd" <<<"$sources"; then
     printf '%s\n' "$CLUSTER" > "$AUDIOCOOL_KIND_NODE_DATA/$NODE_DATA_OWNER"
   fi
+fi
+
+if [ -n "$KEEP" ]; then
+  say "The kept folders in $KEEP, as volumes"
+  # Each made in the node, owned by the user that writes it, where it isn't there yet; one that is
+  # is left as it is.
+  for name in $KEPT; do
+    read -r _ _ _ owner mode <<<"$(kept_claim "$name")"
+    docker exec "$CLUSTER-control-plane" sh -c '[ -d "$1" ] || install -d -o "${2%:*}" -g "${2#*:}" -m "$3" "$1"' _ "$KEEP_MOUNT/$name" "$owner" "$mode"
+  done
+  for ns in keycloak "$NAMESPACE"; do k create namespace "$ns" --dry-run=client -o yaml | k apply -f - >/dev/null; done
+  kept_volumes | k apply -f -
 fi
 
 if [ $gpu = 1 ]; then
@@ -199,16 +229,28 @@ fi
 say "Keycloak, realm $REALM"
 k create namespace keycloak --dry-run=client -o yaml | k apply -f - >/dev/null
 # The realm's passwords and client secret are read from their files by the script, not given to it,
-# and so are the logins' ($LOGINS, env.sh).
-(umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" "$LOGINS" < "$KIND_DIR/realm.json" > "$STATE/realm.json")
+# and so are the logins' ($LOGINS, env.sh; none in a kept instance).
+(umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" ${LOGINS:+"$LOGINS"} < "$KIND_DIR/realm.json" > "$STATE/realm.json")
 k -n keycloak create secret generic keycloak-realm --from-file=demo-realm.json="$STATE/realm.json" --dry-run=client -o yaml | k apply -f - >/dev/null
 k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/keycloak-admin" --dry-run=client -o yaml | k apply -f - >/dev/null
 # Keycloak imports the realm only as it starts: the realm's sum in its pod's annotations starts it
-# again when the realm has changed (other logins, say), and leaves it be when it hasn't.
+# again when the realm has changed (other logins, say), and leaves it be when it hasn't. (A kept
+# instance's Keycloak imports it only into a database without it: keycloak.yaml.)
 realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"
-sed -e "s|KEYCLOAK_IMAGE|$KEYCLOAK_IMAGE|" -e "s|ISSUER_BASE|http://$KEYCLOAK_HOST:$KEYCLOAK_PORT|" \
-    -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" -e "s|REALM_SUM|$realm_sum|" "$KIND_DIR/keycloak.yaml" | k apply -f - >/dev/null
+keycloak_manifest "$realm_sum" | k apply -f - >/dev/null
 k -n keycloak rollout status deployment/keycloak --timeout=600s
+if [ -n "$KEEP" ]; then
+  # A kept instance is reached over a network: its realm locks a login out for a while after
+  # repeated wrong passwords (Keycloak's brute-force detection, at its default thresholds, never
+  # for good). Set on every run, through the admin API, as a database made before (which
+  # realm.json doesn't reach) needs it as much as a new one; a few tries, as Keycloak's published
+  # port may answer a moment after its pod is ready.
+  for try in $(seq 30); do
+    python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" guard && break
+    [ "$try" -lt 30 ] || { echo "The realm's brute-force detection couldn't be turned on: deploy/kind/login.sh guard says why." >&2; exit 1; }
+    sleep 2
+  done
+fi
 
 say "Namespace $NAMESPACE (restricted pod security, enforced)"
 k create namespace "$NAMESPACE" --dry-run=client -o yaml | k apply -f - >/dev/null
@@ -219,6 +261,14 @@ k -n "$NAMESPACE" create secret generic audiocool-oauth2-proxy --from-file=clien
 
 values=(-f "$KIND_DIR/values.yaml")
 wait_models=900s
+if [ -n "$KEEP" ]; then
+  for name in library settings models; do values+=(--set "persistence.$name.existingClaim=$RELEASE-kept-$name"); done
+  # A login made by login.sh has no email until the person gives one at their first sign-in, which
+  # Keycloak can't verify without a mail server, and oauth2-proxy turns away an unverified email
+  # by default. Nothing here goes by email: the proxy lets any address in (--email-domain=*), the
+  # server checks the groups and keys each space by the subject.
+  values+=(--set "oauth2Proxy.extraArgs[1]=--insecure-oidc-allow-unverified-email")
+fi
 if [ $gpu = 1 ]; then
   values+=(-f "$KIND_DIR/values-gpu.yaml")
   wait_models=7200s
@@ -246,6 +296,11 @@ h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@
   --set oauth2Proxy.redirectUrl="http://$APP_HOST:$APP_PORT/oauth2/callback" \
   --set "oauth2Proxy.extraArgs[0]=--whitelist-domain=$APP_HOST:$APP_PORT" \
   "${helm_args[@]}"
+# A server pod left Failed beside the one that took its place (after the node restarted, the pod
+# that ran before is UnexpectedAdmissionError when the kubelet came back before the GPUs were
+# offered again) runs nothing and stays until it is deleted: deleted here, so that this run puts
+# that right too.
+k -n "$NAMESPACE" delete pod -l app.kubernetes.io/component=server --field-selector=status.phase=Failed --ignore-not-found
 job="$(k -n "$NAMESPACE" get job -l app.kubernetes.io/component=models --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.name}')"
 say "Models Job $job"
 k -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout="$wait_models"
@@ -253,5 +308,6 @@ k -n "$NAMESPACE" rollout status deployment/"$RELEASE" --timeout=600s
 k -n "$NAMESPACE" rollout status deployment/"$RELEASE"-oauth2-proxy --timeout=300s
 wait_entrance
 say "Up: http://$APP_HOST:$APP_PORT/ (resolve both names to 127.0.0.1); deploy/kind/check.sh checks it"
-if [ "$LOGINS" = "$KIND_DIR/logins.json" ]; then echo "Sign in as admin, with the password \"password\" (deploy/kind/logins.json)."
+if [ -n "$KEEP" ]; then echo "Make a login for each person: deploy/kind/login.sh add NAME [--admin] (a one-time password, in a file only you can read)."
+elif [ "$LOGINS" = "$KIND_DIR/logins.json" ]; then echo "Sign in as admin, with the password \"password\" (deploy/kind/logins.json)."
 else echo "Sign in with a login of $LOGINS."; fi

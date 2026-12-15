@@ -5,6 +5,7 @@
 # with no network. On a cluster whose server asks for GPUs (up.sh --gpu), check-gpu.sh as well.
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 require_cluster
+resolve_keep || exit 1   # (a kept instance has no logins file)
 failed=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; failed=1; }
@@ -12,7 +13,7 @@ in_server() { k -n "$NAMESPACE" exec deploy/"$RELEASE" -c server -- "$@"; }
 
 say "Sign-in, from outside (http://$APP_HOST:$APP_PORT)"
 python3 -I "$KIND_DIR/check.py" --state "$STATE" --app "http://$APP_HOST:$APP_PORT" --issuer "$ISSUER" \
-  --logins "$LOGINS" --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" || failed=1
+  ${LOGINS:+--logins "$LOGINS"} --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" || failed=1
 
 say "Pods"
 [ "$(k get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" = restricted ] \

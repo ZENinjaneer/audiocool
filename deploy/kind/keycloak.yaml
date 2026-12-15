@@ -1,6 +1,10 @@
-# A Keycloak for trying the chart against, in development mode with its data in the pod: the
-# realm in realm.json (invented people) and the logins of logins.json are imported each time it
-# starts. Not for anything else.
+# A Keycloak for trying the chart against: the realm in realm.json (invented people) and the logins
+# of logins.json. up.sh fills it in (env.sh, keycloak_manifest). On a test cluster it runs in
+# development mode with its data in the pod, and imports the realm each time it starts. In a kept
+# instance (AUDIOCOOL_KIND_KEEP) it runs in production mode with its file database on the kept
+# folder's volume (keycloak-data): the realm is imported only into a database that hasn't got it
+# (Keycloak leaves a realm that exists as it is), so the logins made and the passwords changed
+# since stay. Plain http inside the cluster either way.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,6 +13,8 @@ metadata:
   labels: {app: keycloak}
 spec:
   replicas: 1
+  # One pod at a time: a kept instance's database is a file, which one Keycloak at a time may have open.
+  strategy: {type: Recreate}
   selector:
     matchLabels: {app: keycloak}
   template:
@@ -27,11 +33,12 @@ spec:
           image: KEYCLOAK_IMAGE
           imagePullPolicy: IfNotPresent
           args:
-            - start-dev
+            - KEYCLOAK_MODE
             - --import-realm
             - --http-port=8080
             - --hostname=ISSUER_BASE
             - --health-enabled=true
+            # KEYCLOAK_KEPT_ARGS
           env:
             - name: KC_BOOTSTRAP_ADMIN_USERNAME
               value: admin
@@ -52,9 +59,12 @@ spec:
             limits: {memory: 1536Mi}
           volumeMounts:
             - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
+            - {name: data, mountPath: /opt/keycloak/data/h2}
       volumes:
         - name: realm
           secret: {secretName: keycloak-realm}
+        - name: data
+          KEYCLOAK_DATA
 ---
 # Port KEYCLOAK_PORT in the cluster too, so that one address (the issuer) works from the browser,
 # through the node's published port, and from oauth2-proxy, through CoreDNS's rewrite of the name.

@@ -72,6 +72,35 @@ ISSUER="http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM"
 # Who may sign in to the realm besides the checks' invented people: logins.json (admin, with the
 # password "password"), or a file of the same shape of one's own (fill-realm.py says what's in it).
 LOGINS="${AUDIOCOOL_KIND_LOGINS:-$KIND_DIR/logins.json}"
+# An instance people keep, rather than a test cluster: AUDIOCOOL_KIND_KEEP=/a/folder, chosen when
+# the cluster is made. The library, the settings, the models and Keycloak's own data (its file
+# database, every login and password in it) are then folders there (KEPT, below), which the
+# node mounts and PersistentVolumes of fixed names point at, so that the cluster made again from
+# the same folder, and the same state folder, is the same instance: every meeting, every setting
+# and every login, under the same issuer and the same subjects. The realm is imported into
+# Keycloak's database once, and what is changed in it afterwards stays. Such a cluster has no
+# logins file (no login with a known password): login.sh makes each login, with a one-time
+# password. down.sh leaves the folder and the state folder as they are.
+KEEP="${AUDIOCOOL_KIND_KEEP:-}"
+KEEP_MOUNT=/audiocool-kept
+# The kept folders: each one's PersistentVolume is audiocool-kept-<name>, bound to the claim
+# named here in its namespace, of the owner (uid:gid) and mode it is made with in the node, if it
+# isn't there (the server's pods run as 10001, the chart's podSecurityContext; Keycloak as 1000,
+# keycloak.yaml). The sizes are what the claims ask for; a hostPath volume isn't held to them.
+KEPT="library settings models keycloak"
+kept_claim() {  # NAME: "namespace claim size owner mode"
+  case "$1" in
+    library) echo "$NAMESPACE $RELEASE-kept-library 200Gi 10001:10001 0750" ;;
+    settings) echo "$NAMESPACE $RELEASE-kept-settings 1Gi 10001:10001 0750" ;;
+    models) echo "$NAMESPACE $RELEASE-kept-models 200Gi 10001:10001 0750" ;;
+    keycloak) echo "keycloak keycloak-data 1Gi 1000:0 0700" ;;
+    *) return 1 ;;
+  esac
+}
+# The secrets of the state folder an instance needs to come back as itself: the proxy's client
+# secret (which Keycloak's database holds too) and cookie secret, Keycloak's admin password (its
+# database's), and the checks' people's passwords.
+KEPT_SECRETS="client-secret cookie-secret keycloak-admin ada-password grace-password mallory-password"
 
 say() { printf '\n== %s\n' "$*"; }
 
@@ -177,12 +206,156 @@ cluster_config() {
     } > "$out.data"
     mounts+=("$out.data")
   fi
+  if [ -n "$KEEP" ]; then
+    kept_folder_ok || return 1
+    (umask 077; mkdir -p "$KEEP")
+    {
+      [ ${#mounts[@]} -gt 0 ] || echo "    extraMounts:"
+      echo "      # (AUDIOCOOL_KIND_KEEP) The kept folders: the library, the settings, the models, Keycloak's data."
+      echo "      - {hostPath: $KEEP, containerPath: $KEEP_MOUNT}"
+    } > "$out.keep"
+    mounts+=("$out.keep")
+  fi
   if [ ${#mounts[@]} -gt 0 ]; then
     cat "${mounts[@]}" > "$out.mounts.all"
     awk -v mounts="$out.mounts.all" '/# GPU_MOUNTS/ { while ((getline line < mounts) > 0) print line; next } { print }' "$out" > "$out.part"
     mv "$out.part" "$out"
-    rm -f "$out.mounts" "$out.data" "$out.mounts.all"
+    rm -f "$out.mounts" "$out.data" "$out.keep" "$out.mounts.all"
   fi
+}
+
+# ---- An instance people keep (AUDIOCOOL_KIND_KEEP) ----
+
+# The kept folder the cluster's node was made with, if any: from the node's own mounts, or where
+# the node can't be looked at, from the config it was made from ($STATE/cluster.yaml).
+made_keep() {
+  local found
+  found="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "'"$KEEP_MOUNT"'"}}{{println .Source}}{{end}}{{end}}' \
+    "$CLUSTER-control-plane" 2>/dev/null | grep '^/' || true)"
+  if [ -z "$found" ] && [ -f "$STATE/cluster.yaml" ]; then
+    found="$(sed -n "s|.*{hostPath: \(/[^,]*\), containerPath: $KEEP_MOUNT}.*|\1|p" "$STATE/cluster.yaml")"
+  fi
+  head -1 <<<"$found"
+}
+
+# Settles KEEP for a script about to work on the cluster: AUDIOCOOL_KIND_KEEP, or the folder the
+# cluster was made with, so that a run that doesn't name it can't install the chart onto new,
+# empty volumes. A node's mounts can't be changed, so another folder than its own, or one for a
+# cluster made without, is refused. A kept instance has no logins file (LOGINS is emptied): every
+# login is made by login.sh, with a one-time password.
+resolve_keep() {
+  local made node=0
+  made="$(made_keep)"
+  docker inspect "$CLUSTER-control-plane" >/dev/null 2>&1 && node=1
+  if [ -z "$KEEP" ]; then
+    KEEP="$made"
+  elif [ -n "$made" ] && [ "$made" != "$KEEP" ]; then
+    echo "The cluster $CLUSTER was made with the kept folder $made, not $KEEP: a node's mounts can't be changed. Leave AUDIOCOOL_KIND_KEEP unset (or the same)." >&2
+    return 1
+  elif [ -z "$made" ] && [ $node = 1 ]; then
+    echo "The cluster $CLUSTER was made without a kept folder, and a node's mounts can't be changed: down.sh, then up.sh with AUDIOCOOL_KIND_KEEP (a test cluster's volumes don't move into it)." >&2
+    return 1
+  fi
+  if [ -n "$KEEP" ]; then
+    if [ -n "${AUDIOCOOL_KIND_LOGINS:-}" ]; then
+      echo "A kept instance (AUDIOCOOL_KIND_KEEP) takes no logins file, whose passwords are known: make each login with deploy/kind/login.sh add NAME [--admin]." >&2
+      return 1
+    fi
+    LOGINS=""
+  fi
+}
+
+# Stops unless the kept folder may be this cluster's: a plain absolute path, and not a folder
+# another cluster uses or was made from (two Keycloaks on one database, or two servers on one
+# library, would spoil both), nor one made under another issuer (each person's space is keyed by
+# the issuer and their subject: under another, nobody would find theirs). Once a cluster has been
+# made from it, the state folder's secrets must be there too: Keycloak's database holds the
+# proxy's client secret and the admin's password, and new ones wouldn't match it.
+kept_folder_ok() {
+  local owner issuer name missing=""
+  [[ "$KEEP" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "AUDIOCOOL_KIND_KEEP must be an absolute path of letters, digits and ._-/ ($KEEP)" >&2; return 1; }
+  # (down.sh empties the node's own data, its images and a test cluster's volumes: never the kept folder's place.)
+  if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ]; then
+    case "$KEEP/" in "${AUDIOCOOL_KIND_NODE_DATA%/}"/*)
+      echo "AUDIOCOOL_KIND_KEEP ($KEEP) is inside AUDIOCOOL_KIND_NODE_DATA, which down.sh empties: give it a folder of its own." >&2
+      return 1 ;;
+    esac
+  fi
+  owner="$(cat "$KEEP/$NODE_DATA_OWNER" 2>/dev/null || true)"
+  if [ -n "$owner" ] && [ "$owner" != "$CLUSTER" ]; then
+    echo "$KEEP is the kept folder of the cluster $owner (its $NODE_DATA_OWNER), not of $CLUSTER: left alone." >&2
+    return 1
+  fi
+  issuer="$(cat "$KEEP/issuer" 2>/dev/null || true)"
+  if [ -n "$issuer" ] && [ "$issuer" != "$ISSUER" ]; then
+    echo "$KEEP was made under the issuer $issuer, not $ISSUER: every person's space is keyed by it. Use the Keycloak port and realm it was made with." >&2
+    return 1
+  fi
+  if [ -n "$issuer" ]; then
+    for name in $KEPT_SECRETS; do [ -s "$STATE/$name" ] || missing+=" $name"; done
+    if [ -n "$missing" ]; then
+      echo "$KEEP has been a cluster's, but the state folder $STATE lacks$missing: put back the state folder it was made with (Keycloak's database holds the same secrets). Stopping before anything is made." >&2
+      return 1
+    fi
+  fi
+}
+
+# Writes down whose the kept folder is and under which issuer (kept_folder_ok checks both).
+claim_kept() {
+  printf '%s\n' "$CLUSTER" > "$KEEP/$NODE_DATA_OWNER"
+  printf '%s\n' "$ISSUER" > "$KEEP/issuer"
+}
+
+# The PersistentVolumes of the kept folders, each bound to its claim alone, and the claims, on
+# stdout. Retained: a claim deleted leaves its folder as it is. type Directory: a folder that
+# isn't there is an error the pod reports, never an empty one made in its place.
+kept_volumes() {
+  local name ns claim size _
+  for name in $KEPT; do
+    read -r ns claim size _ <<<"$(kept_claim "$name")"
+    cat <<EOF
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: audiocool-kept-$name
+  labels: {audiocool.test/kept: "$name"}
+spec:
+  capacity: {storage: $size}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: audiocool-kept
+  claimRef: {namespace: $ns, name: $claim}
+  hostPath: {path: $KEEP_MOUNT/$name, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $claim
+  namespace: $ns
+  labels: {audiocool.test/kept: "$name"}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: audiocool-kept
+  volumeName: audiocool-kept-$name
+  resources: {requests: {storage: $size}}
+EOF
+  done
+}
+
+# Keycloak's Deployment (keycloak.yaml) as up.sh applies it, on stdout: $1 the realm's sum. A test
+# cluster's runs in development mode with its data in the pod; a kept instance's runs in
+# production mode (plain http inside the cluster, as the test realm is), its file database on
+# the kept folder's volume.
+keycloak_manifest() {
+  local mode=start-dev data="emptyDir: {}" kept_args=""
+  if [ -n "$KEEP" ]; then
+    mode=start data="persistentVolumeClaim: {claimName: keycloak-data}"
+    kept_args='            - --http-enabled=true\n            - --db=dev-file\n            - --cache=local'
+  fi
+  sed -e "s|KEYCLOAK_IMAGE|$KEYCLOAK_IMAGE|" -e "s|ISSUER_BASE|http://$KEYCLOAK_HOST:$KEYCLOAK_PORT|" \
+      -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" -e "s|REALM_SUM|$1|" -e "s|KEYCLOAK_MODE|$mode|" -e "s|KEYCLOAK_DATA|$data|" \
+      -e "s|^ *# KEYCLOAK_KEPT_ARGS\$|$kept_args|" -e '/^$/d' "$KIND_DIR/keycloak.yaml"
 }
 
 # NVIDIA's device plugin's manifest ($1, as released) into $2: its image by digest, run with the
