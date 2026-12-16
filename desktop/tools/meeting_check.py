@@ -30,7 +30,8 @@ generated WAV in which "you" speak for a while. Then the page is used as a perso
    the page says of the sound and of what else is in it, and the notice that most of the sound
    hasn't sounded like speech, shown while the server's live text says so and gone after, and
    with the page not in front, in a silent notification (a stand-in for the browser's) and the
-   tab's title.
+   tab's title; and then a share whose sound is nothing at all, which the page has to say after
+   ten seconds, and the title and a notification after thirty.
 
 What it can't do: play sound. Chrome runs muted here, so that nothing comes out of this
 computer's loudspeakers, and a muted Chrome hands a page that shares a tab silence in place of
@@ -297,7 +298,9 @@ def check_window(app, tab, check, shot, say, record_button, wait_recording, stop
     and what else is in it, and the session the same. Then the server's live text hears the meeting as music (a
     stand-in detector that takes nothing for speech, and a stretch of 3 s): the page has to show
     the notice that most of the sound hasn't sounded like speech while that holds, and not once
-    it has gone; with the page not in front, a silent notification and the tab's title say it too."""
+    it has gone; with the page not in front, a silent notification and the tab's title say it too.
+    Then nobody speaks, and the share's sound is nothing at all: the page has to say so after ten
+    seconds, the title and a notification after thirty, and none of them once there is sound again."""
     from audiocool_desktop.engines import live
     from test_live import NeverSpeech
 
@@ -351,6 +354,27 @@ def check_window(app, tab, check, shot, say, record_button, wait_recording, stop
         made = tab.js("__notified.made")
         check(len(made) == 1 and made[0]["closed"] and tab.js("document.title") == title,
               f"and with it the notification and the title's warning ({made}, {tab.js('document.title')!r})")
+        # Nobody speaks now, and the share's sound is nothing at all (every sample zero): what a
+        # window brings whose meeting plays through a device that isn't the computer's default output.
+        silent = "(document.querySelector('#rec-loss') || {textContent: ''}).textContent.includes('completely silent')"
+        tab.wait(silent, timeout=25, what="the page to say that the meeting's sound is silent")
+        said = " ".join(tab.text("#rec-loss").split())
+        print(f"       the page says: {said}")
+        check(said.startswith("The meeting's sound has been completely silent for 1") and "If the others are talking, they aren't being recorded." in said
+              and "default output device plays" in said and "share the meeting's browser tab instead" in said,
+              "after ten seconds of a meeting's sound that is nothing at all, the page says so, and what to check")
+        check(tab.js("document.title") == title and len(tab.js("__notified.made")) == 1, "the tab's title and the notifications don't say it yet")
+        shot("9-silent")
+        tab.wait("document.title.startsWith('⚠ No sound · ')", timeout=40, what="the tab's title to say that the meeting's sound is silent")
+        made = tab.js("__notified.made")
+        check(tab.js("document.title") == "⚠ No sound · " + title and len(made) == 2 and made[1]["silent"] is True and made[1]["tag"] == "audiocool-silent"
+              and made[1]["title"] == "AudioCool: the meeting's sound is silent" and made[1]["body"].startswith("The meeting's sound has been completely silent for 3")
+              and "default output device" in made[1]["body"] and not made[1]["closed"],
+              f"after thirty seconds the tab's title starts with a warning, and one silent notification says it ({made[1:]})")
+        say(ADA)
+        tab.wait("!" + silent, timeout=10, what="the notice to go once the meeting has sound again")
+        tab.wait(f"document.title.split('⚠ Not speech · ').join('') === {title!r}", timeout=10, what="the title's warning to go")
+        check(tab.js("__notified.made")[1]["closed"], "once the meeting has sound again, the notice, the title's warning and the notification go")
         tab.js("__notified.away = false")
         sid = stop_and_open()
     finally:
@@ -653,6 +677,8 @@ def main() -> int:
         check(abs(int(clock[:2]) * 60 + int(clock[3:]) - (time.monotonic() - started - pause)) < 2, f"the clock shows the time recorded, the pause left out ({clock})")
         meeting["tab"].call("Page.bringToFront")  # and the rest of it with the meeting in front
         time.sleep(max(YOU_TO + 1.5 - (time.monotonic() - opened), 0))
+        check("completely silent" not in tab.text("#rec-loss"),
+              "a tab that has had sound isn't said to be silent while nobody in the meeting speaks (nothing has come from it since the pause)")
         say(GRACE)
         grace_from = time.monotonic() - started - pause
         time.sleep(11.0)

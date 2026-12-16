@@ -58,6 +58,11 @@
   const LOSS_MS = 500, LOSS_SHARE = 0.01, LOSS_RECENT_MS = 60000;
   /** No sound at all from the capture for this long (ms) while it records, and the page says so. */
   const QUIET_MS = 3000;
+  // A meeting's recorded sound that is nothing at all (every sample zero) for this long is said on
+  // the page; for SILENT_TELL_MS, in the tab's title and a notification too.
+  const SILENT_MS = 10000;
+  const SILENT_TELL_MS = 30000;
+  const SILENT_PEAK = 0.5 / 32767; // below it a sample is sent as 0 (16-bit PCM)
   /** A recording's clock starts once the capture hands its sound over at the pace it is made:
    * this many pieces in a row, over about as long as the sound in them (a graph that has just
    * started can stand still for a couple of seconds although it says it is running). It starts
@@ -105,6 +110,8 @@
     paced: null, // waits for the pieces to come at their pace (soundAtPace)
     waits: {}, // what waits for the capture's answer: {flushed: fn, begun: fn}
     lastPieceAt: 0, // when the capture's last piece came
+    silentSince: null, // since when a meeting's recorded sound has been nothing at all (heardLevel)
+    heard: false, // whether a meeting's recorded sound has had any since the recording began
     muted: [], // the sources whose track the browser says is muted ('the microphone', 'the meeting\'s sound')
     gone: null, // a source of a meeting whose track ended while the recording goes on
     warm: null, // an audio graph started ahead of a meeting's recording (warmAudio)
@@ -136,6 +143,7 @@
     listeners.forEach((fn) => fn(what));
     if (what === 'state') navBadge();
     if (what === 'state' || what === 'text') alertNotSpeech();
+    if (what === 'state' || what === 'delivery') alertSilent();
   }
 
   /** What the page says of the server's notice that most of the sound hasn't been speech, while
@@ -148,7 +156,20 @@
   // The notice in the tab's title and in a notification, whatever page is open.
   const notSpeechAlerts = notSpeechAlert({ doc: document, win: window, Notification: window.Notification, answered: () => changed() });
   function alertNotSpeech() { notSpeechAlerts.update(noticeWords()); }
+  /** What the tab's title and a notification say once a meeting's recorded sound has been
+   * nothing at all for SILENT_TELL_MS, and the page says so (lossState); '' otherwise. Only of a
+   * window or the screen, whose sound depends on the device the meeting plays through: a tab's
+   * is silent whenever nobody in it makes a sound, which the page alone says. */
+  function silentNotice() {
+    const ms = silentFor();
+    return ms >= SILENT_TELL_MS && allTheSound(rec.screen) && lossState() === 'silent' ? silentWords(rec.screen, ms) : '';
+  }
+  const silentAlerts = notSpeechAlert({ doc: document, win: window, Notification: window.Notification,
+    marks: () => ({ title: SILENT_TITLE, heading: SILENT_HEADING, tag: SILENT_TAG }) });
+  function alertSilent() { silentAlerts.update(silentNotice()); }
   document.addEventListener('visibilitychange', alertNotSpeech);
+  document.addEventListener('visibilitychange', alertSilent);
+  window.addEventListener('focus', alertSilent);
   window.addEventListener('focus', alertNotSpeech);
 
   const active = () => rec.state === 'recording' || rec.state === 'paused' || rec.state === 'stopping' || rec.state === 'starting';
@@ -387,11 +408,40 @@
         const m = e.data;
         if (m.type === 'format') { clearTimeout(giveUp); resolve({ channels: m.channels, sampleRate: m.sampleRate }); }
         else if (m.type === 'audio') onAudio(m);
-        else if (m.type === 'level') { if (rec.state !== 'paused') rec.levels = m.peaks; }
+        else if (m.type === 'level') { if (rec.state !== 'paused') rec.levels = m.peaks; heardLevel(m.peaks); }
         else if (m.type === 'flushed' || m.type === 'begun') { const done = rec.waits[m.type]; rec.waits[m.type] = null; if (done) done(); }
         else if ((m.type === 'ended' || m.type === 'error') && rec.cap && rec.cap.port === port) micLost(m.type === 'error' ? m.message || 'it couldn\'t be read' : null);
       };
     });
+  }
+
+  /** The channel that is a meeting's sound, where it is recorded; -1 where none is. */
+  function meetingChannel() {
+    return rec.alone ? 0 : rec.roles ? rec.roles.indexOf('meeting') : -1;
+  }
+
+  /** Keeps since when a meeting's sound, while it is recorded, has been nothing at all: the
+   * browser gave a track for what was shared, and every sample on it is zero. A window or the
+   * screen brings what the computer's default output device plays, so a meeting heard through
+   * another device comes as exactly that. And whether any sound has come since the recording
+   * began (rec.heard). `peaks` are the capture's, for each channel. */
+  function heardLevel(peaks) {
+    const c = meetingChannel();
+    if (c < 0 || rec.state !== 'recording' || !rec.capturing) { rec.silentSince = null; return; }
+    if (peaks[c] >= SILENT_PEAK) { rec.silentSince = null; rec.heard = true; } else if (rec.silentSince === null) rec.silentSince = performance.now();
+  }
+
+  /** How long a meeting's recorded sound has been nothing at all, in ms; 0 where it isn't. */
+  function silentFor() {
+    return rec.silentSince === null ? 0 : performance.now() - rec.silentSince;
+  }
+
+  /** Whether to say that a meeting's recorded sound is silent: it has been nothing at all for
+   * SILENT_MS. Of a window or the screen at any time: its sound depends on the device the meeting
+   * plays through, which can change while it is recorded. Of a tab only until its first sound: a
+   * tab that has had some is silent whenever nobody in it makes a sound. */
+  function silentNow() {
+    return silentFor() >= SILENT_MS && (allTheSound(rec.screen) || !rec.heard);
   }
 
   /** A meeting's sound alone, as what is shared of the screen brings it: one channel, and no
@@ -411,7 +461,7 @@
 
   async function closeMic() {
     const { cap, media } = rec;
-    Object.assign(rec, { cap: null, media: null, format: active() ? rec.format : null, capturing: false, levels: [0, 0], delivery: active() ? rec.delivery : null, muted: [] });
+    Object.assign(rec, { cap: null, media: null, format: active() ? rec.format : null, capturing: false, levels: [0, 0], delivery: active() ? rec.delivery : null, muted: [], silentSince: null });
     if (media) media.getTracks().forEach((t) => t.stop());
     if (cap) await cap.close();
   }
@@ -509,6 +559,18 @@
       + (allTheSound(screen) ? 'Check whether something else is playing: everything this computer plays is recorded.' : 'Check whether something else is playing.');
   }
 
+  /** What the page says while a meeting's recorded sound is nothing at all (heardLevel), for `ms`
+   * so far. A window or the screen comes with what the computer's default output device plays,
+   * so a meeting heard through another device (which a meeting app may choose by itself) isn't
+   * in it; a tab's sound is silent while nothing in the tab plays. */
+  function silentWords(screen, ms) {
+    const time = ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60000)} min`;
+    const check = allTheSound(screen)
+      ? 'The browser records what this computer\'s default output device plays, so a meeting heard through another device (a headset, a conference phone, a dock) isn\'t in it: make that device the default output in the system\'s sound settings, or have the meeting app play through the default one, or share the meeting\'s browser tab instead.'
+      : 'Check that the meeting plays in the tab that was shared, and that the tab isn\'t muted.';
+    return `The meeting's sound has been completely silent for ${time}: nothing at all is coming with what was shared. If the others are talking, they aren't being recorded. ${check}`;
+  }
+
   /** The notice reaches someone looking at the meeting rather than this page in two more ways.
    * While it is on, the tab's title starts with NOT_SPEECH_TITLE. And where the page isn't in
    * front when it comes on, a desktop notification says it, once each time it comes on: silent,
@@ -518,6 +580,10 @@
   const NOT_SPEECH_TITLE = '⚠ Not speech · ';
   const NOT_SPEECH_HEADING = 'AudioCool: most of the sound isn\'t speech';
   const NOT_SPEECH_TAG = 'audiocool-not-speech';
+  // The same for a meeting's sound that is nothing at all (silentNotice).
+  const SILENT_TITLE = '⚠ No sound · ';
+  const SILENT_HEADING = 'AudioCool: the meeting\'s sound is silent';
+  const SILENT_TAG = 'audiocool-silent';
 
   /** What does the above, given the page's `document`, `window` and `Notification` (or stand-ins
    * for them) and what to call when the browser has answered whether it may notify. update(words)
@@ -525,9 +591,12 @@
    * the browser, in a click (the one that starts a recording, or the page's button for it), where
    * it hasn't been answered; notifications() says whether they can be shown: 'on', 'ask' (not
    * allowed yet: never asked, or the question put away unanswered) or 'off' (refused, not in
-   * this browser, or a page that isn't secure; then nothing is asked again). Nothing in it throws. */
+   * this browser, or a page that isn't secure; then nothing is asked again). Nothing in it throws.
+   * `marks`, where the page gives it, answers with another notice's title mark, heading and tag
+   * (asked when they are used: the silent share's are declared after the page first asks). */
   function notSpeechAlert(page) {
     const { doc, win, Notification: N, answered = () => {} } = page;
+    const marks = () => (page.marks ? page.marks() : { title: NOT_SPEECH_TITLE, heading: NOT_SPEECH_HEADING, tag: NOT_SPEECH_TAG });
     let on = false, shown = null;
     const permission = () => { try { return N && win.isSecureContext !== false ? N.permission : 'denied'; } catch (e) { return 'denied'; } };
     const inFront = () => doc.visibilityState === 'visible' && (typeof doc.hasFocus !== 'function' || doc.hasFocus());
@@ -555,7 +624,7 @@
         if (now && !on && !inFront() && permission() === 'granted') {
           close();
           try {
-            shown = new N(NOT_SPEECH_HEADING, { body: brief(words), tag: NOT_SPEECH_TAG, silent: true });
+            shown = new N(marks().heading, { body: brief(words), tag: marks().tag, silent: true });
             shown.onclick = () => {
               try { win.focus(); } catch (e) { /* the browser may not let it */ }
               close();
@@ -564,8 +633,8 @@
         }
         if (!now || inFront()) close();
         on = now;
-        const bare = doc.title.startsWith(NOT_SPEECH_TITLE) ? doc.title.slice(NOT_SPEECH_TITLE.length) : doc.title;
-        const title = on ? NOT_SPEECH_TITLE + bare : bare;
+        const mark = marks().title; // (it stays where it stands: another notice's mark may be before it)
+        const title = !on ? doc.title.split(mark).join('') : doc.title.includes(mark) ? doc.title : mark + doc.title;
         if (doc.title !== title) doc.title = title;
       },
     };
@@ -578,7 +647,7 @@
   function notificationsNote(state, notifications) {
     const recording = ['starting', 'recording', 'paused', 'stopping'].includes(state);
     if (notifications === 'on' || !(recording || (state === 'ready' && notifications === 'ask'))) return null;
-    return { words: 'This page may not show notifications, so a warning that most of the sound isn\'t speech shows only here and in the tab\'s title.', ask: notifications === 'ask' };
+    return { words: 'This page may not show notifications, so a warning (that most of the sound isn\'t speech, or that a meeting\'s sound is silent) shows only here and in the tab\'s title.', ask: notifications === 'ask' };
   }
 
   // -- frames of the screen ---------------------------------------------------------------
@@ -879,7 +948,8 @@
 
   /** What there is to say of the sound arriving, in a word: '' (nothing), 'muted' (the browser
    * says a source is), 'gone' (a meeting's sound ended), 'quiet' (no sound has come for a few
-   * seconds), 'losing' (sound is being lost: more than LOSS_MS of it over the last minute while
+   * seconds), 'silent' (a meeting's recorded sound is nothing at all: silentNow),
+   * 'losing' (sound is being lost: more than LOSS_MS of it over the last minute while
    * recording, or of what the test has heard), 'lost' (some was lost earlier while recording:
    * enough for the session to say so, sessionWillSay, or a hundredth of the recording so far). */
   function lossState() {
@@ -890,6 +960,7 @@
     if (rec.muted.length) return 'muted';
     if (rec.gone) return 'gone';
     if (performance.now() - rec.lastPieceAt > QUIET_MS) return 'quiet';
+    if (!testing && silentNow()) return 'silent';
     if (testing) return lossNotable(d.lostMs, d.passedMs) ? 'losing' : '';
     if (d.recentMs >= LOSS_MS) return 'losing';
     const report = reportOf(d);
@@ -960,6 +1031,7 @@
       return alert(html`No sound has come from ${rec.alone ? 'the meeting' : rec.screen ? 'the capture' : 'the microphone'} for ${missing(performance.now() - rec.lastPieceAt)}.
         ${testing ? '' : 'The recording goes on. '}If it doesn't come back, stop and save, and check the microphone.`);
     }
+    if (state === 'silent') return alert(silentWords(rec.screen, silentFor()));
     if (!testing) {
       if (!state) return '';
       // What the session will say is promised only where it will say it however long the
@@ -1136,7 +1208,7 @@
       if (rec.state === 'starting') { rec.state = 'idle'; changed(); }
       return;
     }
-    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notSpeech: null, notes: [], net: null, roles: null, picture: null });
+    Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notSpeech: null, notes: [], net: null, roles: null, picture: null, heard: false });
     try {
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
@@ -1159,6 +1231,7 @@
     rec.delivery = newDelivery(performance.now());
     if (rec.cap && rec.cap.how === 'track' && rec.muted.length) pauseDelivery(); // (until it is no longer muted)
     rec.capturing = true;
+    rec.silentSince = null;
     rec.lastAudioAt = performance.now();
     rec.state = 'recording';
     keepAlive();
@@ -1250,6 +1323,7 @@
     // (The capture ran on during the pause: what it held from then is let go.)
     await begin();
     rec.capturing = true;
+    rec.silentSince = null;
     rec.lastAudioAt = performance.now();
     resumeDelivery();
     rec.state = 'recording'; changed();

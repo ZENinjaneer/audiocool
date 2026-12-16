@@ -285,3 +285,155 @@ def test_the_page_scripts_have_no_lookbehind():
     for script in sorted(STATIC.glob("*.js")):
         text = script.read_text()
         assert "(?<=" not in text and "(?<!" not in text, script.name
+
+
+# -- a meeting's sound that is nothing at all ------------------------------------------------
+
+SILENT = ["const SILENT_MS", "const SILENT_TELL_MS", "const SILENT_PEAK", "function meetingChannel(", "function heardLevel(", "function silentFor(",
+          "function allTheSound(", "function silentNow("]
+
+
+def silence(steps: str, rec: dict):
+    """`steps` (JavaScript) run in Node on the page's own count of how long a meeting's sound has
+    been nothing at all, with `rec` as the page's state and a clock `t` (ms) the steps set; what
+    `out` holds at the end."""
+    source = (STATIC / "record.js").read_text()
+    code = "\n".join(declaration(source, start) for start in SILENT)
+    program = f"'use strict';\nlet t = 0; const performance = {{ now: () => t }};\nconst rec = {json.dumps(rec)};\n{code}\n" \
+              f"const out = [];\n{steps}\nprocess.stdout.write(JSON.stringify(out));\n"
+    return json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+
+
+ALONE = {"state": "recording", "capturing": True, "alone": True, "roles": None, "silentSince": None, "heard": False, "screen": shared(WINDOW, True)}
+BOTH = {"state": "recording", "capturing": True, "alone": False, "roles": ["recorder", "meeting"], "silentSince": None, "heard": False, "screen": shared(WINDOW, True)}
+MIC = {"state": "recording", "capturing": True, "alone": False, "roles": None, "silentSince": None, "heard": False, "screen": None}
+# Zeros every 40 ms for `ms`, as the capture gives its levels.
+ZEROS = "const zeros = (ms, mic = 0) => { for (let end = t + ms; t < end; t += 40) heardLevel([mic, 0]); };\n"
+
+
+def test_a_meeting_sound_of_zeros_counts_as_silent_from_its_first_zero():
+    # What a browser gives for a window "with all the computer's sound" whose meeting plays through
+    # a device that isn't the computer's default output: a track, every sample of it zero.
+    out = silence(ZEROS + "zeros(9000); out.push(silentFor() >= SILENT_MS); zeros(1100); out.push(silentFor() >= SILENT_MS, Math.round(silentFor() / 1000));"
+                  "out.push(SILENT_MS, SILENT_TELL_MS);", {**ALONE, "roles": None})
+    assert out == [False, True, 10, 10000, 30000]
+
+
+def test_any_sound_ends_the_silence_and_the_quietest_sample_that_is_sent_counts_as_sound():
+    out = silence(ZEROS + "zeros(20000); heardLevel([1 / 32768, 1 / 32768]); out.push(silentFor()); zeros(5000); out.push(Math.round(silentFor() / 1000));"
+                  "heardLevel([0.4 / 32768, 0.4 / 32768]); out.push(silentFor() > 0);", dict(ALONE))
+    assert out == [0, 5, True]
+
+
+def test_with_the_microphone_beside_it_only_the_meetings_channel_counts():
+    # The person recording talks on channel 0 the whole time; the meeting, channel 1, is zeros.
+    out = silence("for (let end = 12000; t < end; t += 40) heardLevel([0.3, 0]); out.push(silentFor() >= SILENT_MS);"
+                  "heardLevel([0, 0.01]); out.push(silentFor());", dict(BOTH))
+    assert out == [True, 0]
+
+
+def test_a_microphone_alone_a_pause_and_a_recording_not_begun_are_never_silent():
+    assert silence(ZEROS + "zeros(60000); out.push(silentFor());", dict(MIC)) == [0]
+    for state in ({"state": "paused"}, {"capturing": False}, {"state": "ready"}):
+        out = silence(ZEROS + "zeros(60000); out.push(silentFor());", {**ALONE, **state})
+        assert out == [0], state
+    # Silent, then paused: it starts from nothing again when the recording goes on.
+    out = silence(ZEROS + "zeros(15000); rec.state = 'paused'; heardLevel([0, 0]); out.push(silentFor()); rec.state = 'recording'; zeros(4000);"
+                  "out.push(Math.round(silentFor() / 1000));", dict(ALONE))
+    assert out == [0, 4]
+
+
+def test_what_the_page_says_of_a_silent_share():
+    source = (STATIC / "record.js").read_text()
+    code = "\n".join(declaration(source, f"function {name}(") for name in ("allTheSound", "silentWords"))
+    calls = [[shared(WINDOW, True), 12000], [shared(SCREEN, True), 95000], [shared(TAB, True), 10400], [shared(None, True), 31000]]
+    program = f"'use strict';\n{code}\nprocess.stdout.write(JSON.stringify({json.dumps(calls)}.map(([s, ms]) => silentWords(s, ms))));\n"
+    window, screen, tab, unknown = json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+    start = "The meeting's sound has been completely silent for 12 s: nothing at all is coming with what was shared. If the others are talking, they aren't being recorded. "
+    assert window.startswith(start)
+    # A window or the screen: what the default output device plays, and what to do about it.
+    for words in (window, screen):
+        assert "default output device plays" in words and "a headset, a conference phone, a dock" in words
+        assert "share the meeting's browser tab instead" in words
+    assert "silent for 1 min:" in screen
+    # A tab (or a share the browser doesn't name): nothing about the system's devices.
+    for words in (tab, unknown):
+        assert "default output" not in words and words.endswith("Check that the meeting plays in the tab that was shared, and that the tab isn't muted.")
+    assert "silent for 10 s:" in tab and "silent for 31 s:" in unknown
+
+
+def test_the_silent_share_has_a_mark_of_its_own_in_the_title_beside_the_other_notices():
+    source = (STATIC / "record.js").read_text()
+    code = "\n".join(declaration(source, start) for start in (
+        "const NOT_SPEECH_TITLE", "const NOT_SPEECH_HEADING", "const NOT_SPEECH_TAG", "const SILENT_TITLE", "const SILENT_HEADING",
+        "const SILENT_TAG", "function notSpeechAlert("))
+    program = f"""'use strict';
+{code}
+const doc = {{ title: 'Record · AudioCool', visibilityState: 'hidden', hasFocus: () => false }};
+const made = [];
+function Shown(heading, options) {{ made.push([heading, options.tag, options.silent, options.body]); this.close = () => {{}}; }}
+Shown.permission = 'granted';
+const page = {{ doc, win: {{ isSecureContext: true, focus() {{}} }}, Notification: Shown }};
+const speech = notSpeechAlert(page);
+const silent = notSpeechAlert({{ ...page, marks: () => ({{ title: SILENT_TITLE, heading: SILENT_HEADING, tag: SILENT_TAG }}) }});
+const out = [];
+silent.update('Silent for 30 s. More. Do this.'); out.push(doc.title);
+speech.update('Not speech.'); out.push(doc.title);
+silent.update(''); out.push(doc.title);
+silent.update('Silent again.'); speech.update(''); out.push(doc.title);
+silent.update(''); out.push(doc.title);
+process.stdout.write(JSON.stringify([out, made]));
+"""
+    titles, made = json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+    assert titles == ["⚠ No sound · Record · AudioCool", "⚠ Not speech · ⚠ No sound · Record · AudioCool", "⚠ Not speech · Record · AudioCool",
+                      "⚠ No sound · Record · AudioCool", "Record · AudioCool"]
+    assert made[0] == ["AudioCool: the meeting's sound is silent", "audiocool-silent", True, "Silent for 30 s. Do this."]
+    assert made[1][:3] == ["AudioCool: most of the sound isn't speech", "audiocool-not-speech", True]
+    assert [m[1] for m in made] == ["audiocool-silent", "audiocool-not-speech", "audiocool-silent"]
+
+
+def test_the_page_counts_the_silence_says_it_and_marks_the_title():
+    source = (STATIC / "record.js").read_text()
+    assert "heardLevel(m.peaks)" in declaration(source, "function heardFrom(")
+    state = declaration(source, "function lossState(")
+    assert state.index("return 'quiet'") < state.index("if (!testing && silentNow()) return 'silent'") < state.index("return 'losing'")
+    assert "if (state === 'silent') return alert(silentWords(rec.screen, silentFor()))" in declaration(source, "function deliveryWords(")
+    # It starts from nothing where a recording begins, goes on after a pause, or its capture closes.
+    assert source.count("rec.capturing = true;\n    rec.silentSince = null;") == 2
+    assert "muted: [], silentSince: null });" in declaration(source, "async function closeMic(")
+    assert "roles: null, picture: null, heard: false });" in source  # (where a recording starts)
+    assert "if (what === 'state' || what === 'delivery') alertSilent();" in source
+
+
+def test_the_title_and_a_notification_say_it_after_thirty_seconds_and_only_of_a_window_or_the_screen():
+    # A tab's sound doesn't depend on the device the meeting plays through, and is silent whenever
+    # nobody in it makes a sound: of a tab only the page says it.
+    source = (STATIC / "record.js").read_text()
+    code = "\n".join(declaration(source, start) for start in ("const SILENT_TELL_MS", "function allTheSound(", "function silentWords(", "function silentNotice("))
+    cases = [[shared(WINDOW, True), 29000, "silent"], [shared(WINDOW, True), 30000, "silent"], [shared(SCREEN, True), 45000, "silent"],
+             [shared(TAB, True), 45000, "silent"], [shared(WINDOW, True), 45000, "gone"], [shared(WINDOW, True), 45000, ""]]
+    program = f"""'use strict';
+let ms = 0, state = '';
+const rec = {{ screen: null }};
+function silentFor() {{ return ms; }}
+function lossState() {{ return state; }}
+{code}
+process.stdout.write(JSON.stringify({json.dumps(cases)}.map(([screen, forMs, loss]) => {{ rec.screen = screen; ms = forMs; state = loss; return silentNotice(); }})));
+"""
+    early, window, screen, tab, gone, nothing = json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+    assert [early, tab, gone, nothing] == ["", "", "", ""]
+    assert window.startswith("The meeting's sound has been completely silent for 30 s:") and "silent for 45 s:" in screen
+
+
+def test_a_tab_is_said_to_be_silent_only_until_its_first_sound_a_window_or_the_screen_at_any_time():
+    # A tab that has had sound is silent whenever nobody in it makes one. A window's or the screen's
+    # sound depends on the device the meeting plays through, which can change while it is recorded.
+    steps = ZEROS + "zeros(9000); out.push(silentNow()); zeros(2000); out.push(silentNow(), rec.heard);" \
+                    "heardLevel([0.2, 0.2]); out.push(silentNow(), rec.heard); zeros(60000); out.push(silentNow());"
+    for surface in (WINDOW, SCREEN):
+        assert silence(steps, {**ALONE, "screen": shared(surface, True)}) == [False, True, False, False, True, True], surface
+    for surface in (TAB, None):
+        assert silence(steps, {**ALONE, "screen": shared(surface, True)}) == [False, True, False, False, True, False], surface
+    # Sound before the recording runs, or in a pause, isn't the recording's.
+    out = silence("rec.state = 'starting'; heardLevel([0.2, 0.2]); rec.state = 'paused'; heardLevel([0.2, 0.2]); out.push(rec.heard);", {**ALONE, "screen": shared(TAB, True)})
+    assert out == [False]

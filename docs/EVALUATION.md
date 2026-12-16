@@ -20,6 +20,7 @@ has no measurement on open data behind it, the page says so
 - [Microsoft Teams' layout on a meeting's screen](#microsoft-teams-layout-on-a-meetings-screen)
 - [Every sample from the Record page](#every-sample-from-the-record-page)
 - [Sound that isn't speech](#sound-that-isnt-speech)
+- [A meeting's sound that is nothing at all](#a-meetings-sound-that-is-nothing-at-all)
 - [The desktop's packages](#the-desktops-packages)
 - [Signing in, through a browser](#signing-in-through-a-browser)
 - [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)
@@ -1555,6 +1556,67 @@ runs it](#the-hybrid-as-the-app-runs-it) gave for these two meetings (6.77 and 8
 section gives only pooled with four others), which checks the setup and nothing more. Not
 agent-checked, not person-checked.
 
+## A meeting's sound that is nothing at all
+
+**Question.** A browser can give the Record page a track for the sound of what was shared whose
+every sample is zero, and nothing fails: a window or the screen shared with the system's sound
+brings what the computer's default output device plays, and a meeting app that plays through another
+device (a headset, a conference phone) is not in it. Does the page say so, how soon, and does it
+keep quiet where nothing is wrong: a microphone alone, a pause, a tab between people's turns?
+
+**Data.** Nothing recorded. The share's sound is made in the page by the check
+(`desktop/tools/meeting_check.py`): a track out of an audio graph, a tone while somebody in the
+drawn meeting speaks and a gain of 0, so exact zeros, while nobody does. The tests give the page's
+functions their levels directly.
+
+**Method.** (1) The page's own functions, run in Node (`desktop/tests/test_share_sound.py`, nine
+tests): the count of how long the meeting's channel has been nothing at all, from levels given every
+40 ms as the capture gives them; what ends it (the quietest sample that is sent as other than 0);
+the microphone talking beside it; a pause; a tab against a window or the screen; the words; the
+title's mark beside the other notice's; and when the title and a notification say it. The same tests
+were run against the page as it was before the change. (2) `meeting_check.py` in headless Chrome
+159, muted, on Linux. In its step 9 a share said to be a window with all the computer's sound,
+recorded alone, has nobody speaking: the check waits for the warning in the recorder's strip, sees
+that the tab's title and the notifications (a stand-in for the browser's) don't say it yet, waits
+for those, and then has somebody speak. In its step 3, a tab recorded beside the microphone, the
+meeting has had sound and then has none while the person recording speaks, for some 20 s: the check
+sees that nothing is said. The check was run seven times while the change was made: three times on
+the code as committed, and four on earlier states of it, all before the rule for a tab and so
+without the look at step 3's silence (two of them also before the title's warning was kept to a
+window or the screen). As a control, the check as it was before the change was run three times on
+the code before it. (3) Which sound a browser's system audio is was read in Chromium's source (its
+main branch on 16 December 2026), not measured: `media/audio/audio_device_description.h` (the
+loopback device, "capturing audio currently being played on the default playback device"),
+`chrome/browser/media/webrtc/desktop_capture_devices_util.cc` (which gives that device to a screen,
+and to a window where the page didn't ask for the window's own sound) and
+`media/audio/win/audio_low_latency_input_win.cc` (which opens Windows' default render endpoint for
+it, as a loopback).
+
+**Result.** (1) The nine pass; against the page as it was, all nine fail. The desktop's fast suite:
+1335 passed. (2) In all seven runs, in step 9, the strip said *The meeting's sound has been
+completely silent for 10 s* when first seen, and neither the title nor a notification did then; the
+title's mark and one notification, silent and under a tag of its own, came with the words *for 30 s*
+(*31 s* in two runs); and all three went once the share had a tone again. The three runs on the code
+as committed: 112 checks each, all of them right, step 3's among them: nothing was said of the tab.
+Of the four earlier runs, two had all 111 right, and two failed one check of step 3 that is not
+about the sound: the first speaker's tile was read as marked from 11.0 to 11.5 s of the recording,
+where she spoke from 0 to 11 s. The three control runs passed (107 checks each); the same check
+failed in the same way in a run of 11 December 2026 on that day's code, and the change touches
+neither the picture that is sent nor how it is read. That makes it likely an older fault of the
+check's timing, not shown to be one: three controls can't rule the change out.
+
+**Caveats.** Nothing here was done on a Windows computer. The silent share is a stand-in, and that a
+window or the screen comes as exact zeros there while the meeting plays through another device is
+read from the source, not recorded; Edge's source was not read. The 10 s and the 30 s are chosen,
+not measured: how long a meeting app's sound is nothing at all while a meeting runs (between turns,
+or with everybody muted), and so how often the warning comes where nothing is wrong, has not been
+measured on open data. A tab is warned of only until its first sound for that reason; a window or
+the screen at any time.
+
+**Marks.** Agent-run, 16 December 2026, by the agent that wrote the change. The page's rules and
+words are automated (`test_share_sound.py`). No reference: what a page said, and when. Not
+agent-checked, not person-checked.
+
 ## The desktop's packages
 
 **Question.** (1) Whether raising PyAV from 19.0.0 to 19.0.2 changes anything the desktop does
@@ -2668,6 +2730,11 @@ Stated plainly, so that nothing above is taken for more than it is.
   shared with all of a Windows computer's sound while music plays, and a room recorded on a
   laptop's microphone. It was measured only on AMI's meetings with music laid under them, at
   three levels made by scaling them ([Sound that isn't speech](#sound-that-isnt-speech)).
+- **A silent share on a real computer**: what a Windows computer's Chrome or Edge gives for a window
+  or the screen shared with the system's sound while the meeting plays through a device that isn't
+  the default output, and how long a meeting app's sound is nothing at all while a meeting runs. The
+  warning was checked only against a silent track made in the page ([A meeting's sound that is
+  nothing at all](#a-meetings-sound-that-is-nothing-at-all)).
 - **The Record page's capture on a real computer**: how much a Windows laptop's Chrome or Edge
   loses through the old graph, whether the new capture is whole there, what a muted
   microphone's track hands over in Chrome, and Safari at all. The runs above are on Linux, with

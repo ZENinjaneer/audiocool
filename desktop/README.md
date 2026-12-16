@@ -968,6 +968,34 @@ loud as the speech took the finished transcript's word error from 7 and 8 % to 4
 three models that separate voices from music, run over the recording first, made it no better
 ([docs/EVALUATION.md](../docs/EVALUATION.md#what-music-costs-the-finished-transcript-and-taking-it-out-first)).
 
+**When the meeting's sound is silent.** A browser can hand over a track for the sound of what was
+shared that carries nothing at all, every sample zero, and nothing fails. A window or the screen
+shared with the system's sound brings what the computer's *default output device* plays, and only
+that (Chromium's own source says so: `media/audio/audio_device_description.h`), while a meeting app
+chooses its loudspeaker itself: with a headset, a conference phone or a dock attached, which Windows
+may make its default for calls alone (*Default Communication Device*, beside the *Default Device*),
+the meeting is heard in the room and the recording gets silence. A tab brings its own sound, which
+is nothing while nothing in the tab plays. So while a meeting's sound is recorded, alone or beside
+the microphone (where only the meeting's channel counts), the Record page keeps count, from the
+capture's levels, of how long that sound has been nothing at all. After 10 s it says so in the
+recorder's strip: *The meeting's sound has been completely silent for 12 s: nothing at all is coming
+with what was shared. If the others are talking, they aren't being recorded*, and what to check: for
+a window or the screen, to make the device the meeting plays through the default output in the
+system's sound settings, or to have the meeting app play through the default one, or to share the
+meeting's browser tab instead; for a tab, that the meeting plays in the tab that was shared and that
+the tab isn't muted. Of a window or the screen it says so at any time in a recording, since the
+device can change while it runs (a headset plugged in); of a tab only until the tab's first sound,
+since a tab that has had some is silent whenever nobody in it makes a sound. After 30 s of it with a
+window or the screen, the tab's title starts with *⚠ No sound*, and where the page isn't in front a
+desktop notification says it once, without a sound, as for the notice above; of a tab only the page
+says it. All of it goes with the first sample that isn't zero, and a pause starts the count again.
+This is silence in the strict sense: a quiet room or a hum is sound, and a meeting in which nobody
+speaks is silent only where its app plays nothing at all meanwhile, which is why the page says *if
+the others are talking*. The recording goes on throughout, and nothing is added to the session. How
+often a meeting app's sound is nothing at all for ten seconds while a meeting runs has not been
+measured on open data, and the fault has not been reproduced on a Windows computer
+([docs/EVALUATION.md](../docs/EVALUATION.md#a-meetings-sound-that-is-nothing-at-all)).
+
 **Headphones or loudspeakers.** The meeting's sound is taken from the browser, not through the air,
 so it is clean either way; what differs is what else reaches your microphone. With headphones,
 tick *I'm wearing headphones*: the microphone is recorded as it is. On loudspeakers leave it
@@ -2792,7 +2820,9 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   brings everything the computer plays, asks about headphones, and while recording shows a small
   view of what is shared beside a level for *You* and one for *Meeting*, and says what sound came
   with it. While most of the sound of the last minute hasn't sounded like speech to the live
-  text, it says so ([When most of the sound isn't speech](#recording-a-meeting)).
+  text, it says so ([When most of the sound isn't speech](#recording-a-meeting)); while a meeting's
+  recorded sound is nothing at all, it says that, and what to check ([When the meeting's sound is
+  silent](#recording-a-meeting)).
 
   *Every sample.* In Chrome and Edge the microphone by itself is read straight from its track
   (`MediaStreamTrackProcessor`, in a worker: `pcm-reader.js`), with no audio graph in between;
@@ -3006,7 +3036,8 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   page's player plays of each channel), the shared tab closed while recording, the server killed
   and started again, the meeting's sound alone and the microphone alone, and a window shared with
   all the computer's sound and the notice that most of it isn't speech (on the page, in the tab's
-  title and in a stand-in for the browser's notifications). Chrome runs muted,
+  title and in a stand-in for the browser's notifications), and the same of a share whose sound is
+  nothing at all. Chrome runs muted,
   which silences a shared tab, so the meeting's sound is a tone made in the page in its place.
 - `tools/signin_check.py`: the web UI of a server people sign in to, in headless Chrome (muted),
   with stand-ins for the provider and its tokens, and people taking turns on one browser profile.
