@@ -247,6 +247,16 @@ else started while they spoke. The transcript has a mark at each of those places
 both of them said then. It gives the facts only: whether it was called for is for whoever reads
 the words to judge ([Talking at once](../desktop/README.md#talking-at-once)).
 
+The desktop can also be a server a team signs in to through its provider, Keycloak for one
+([Signing in with a provider](../desktop/README.md#signing-in-with-a-provider)). Each person then
+has a space of their own, which nobody else sees ([Each person's space](../desktop/README.md#each-persons-space)),
+and shares a meeting from its page, or when they set up a recording, with somebody else there or
+with one of their groups, to read it or to change it too; only its owner and the server's admins
+delete it or change whom it is shared with, and each time an admin opens somebody's meeting, its
+owner is shown that they did ([Sharing a meeting](../desktop/README.md#sharing-a-meeting)). People
+can make teams on the Teams page and run their own, which the server keeps as the provider's groups
+([Teams](../desktop/README.md#teams)).
+
 ## Backup and sharing
 
 - **Backup:** pick a folder (⋮ › Backup & restore) and every session (audio, notes, transcript) is

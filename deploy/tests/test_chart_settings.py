@@ -21,11 +21,13 @@ from audiocool_desktop import gpuhold  # noqa: E402
 from audiocool_desktop.gpus import HOLD, WAIT_FOR_ROOM, Gpu, waits_for_room  # noqa: E402
 from audiocool_desktop.server import fixed_address, signout_address, trusted_networks  # noqa: E402
 from audiocool_desktop.spaces import lapse_days  # noqa: E402
+from audiocool_desktop.teams import CREATORS, ENV as TEAMS_ENV, Settings as TeamsSettings, keycloak_address  # noqa: E402
 
 CHART = DEPLOY / "helm" / "audiocool"
 SCHEMA = json.loads((CHART / "values.schema.json").read_text())
 APP = SCHEMA["properties"]["app"]["properties"]
 PROXY = SCHEMA["properties"]["oauth2Proxy"]["properties"]
+TEAMS = SCHEMA["properties"]["teams"]["properties"]
 
 
 def takes(check, value) -> bool:
@@ -54,6 +56,52 @@ PROXIES = ["127.0.0.1", "10.244.0.0/16", "0.0.0.0/0", "::1", "fd00:10:244::/56",
            "1::", "1:2:3:4:5:6:7:8", "fd00::10:244:0:0:0/64",
            "999.1.2.3", "10.0.0.0/33", "010.0.0.1", "1.2.3", "fd00::/129", "10.0.0.1/08", "example.test",
            "1:::2", "1::2::3", ":1:2", "1:2:", "1:2:3:4:5:6:7:8:9", "12345::1"]
+
+
+PARENTS = ["/audiocool-teams", "/groups/teams", "/audiocool-teams/", "/a b/c d", "/ä/ö", "/audiocool-users-teams",
+           # (and what the server refuses)
+           "", "/", "//", "/a//b", "audiocool-teams", " /a", "/ a", "/a/ b", "/a\tb", "/audiocool-users", "/audiocool-users/teams"]
+KEYCLOAKS = ["https://sso.corp.test", "https://sso.corp.test/", "https://sso.corp.test:8443/auth", "http://keycloak.keycloak.svc.cluster.local:8080",
+             "https://[fd00::1]:8443", "https://sso.corp.test/a@b",
+             # (and what the server refuses)
+             "https://someone@sso.corp.test", "https://sso.corp.test?x=1", "https://sso.corp.test#x", "https://", "https://:8443",
+             "ftp://sso.corp.test", "sso.corp.test", "//sso.corp.test", "https://sso corp.test", "https://sso.corp.test/a b"]
+
+
+def teams_with_parent(parent: str) -> TeamsSettings:
+    return TeamsSettings(keycloak="https://sso.corp.test", realm="demo", client_id="audiocool-teams", client_secret_file=Path("unused"),
+                         users_group="/audiocool-users", admins_group="/audiocool-admins", parent=parent)
+
+
+@pytest.mark.parametrize("value", PARENTS)
+def test_a_parent_group_the_chart_takes_the_server_takes(value):
+    # The schema takes the form; validate.yaml refuses the users and admins groups, and the
+    # groups above and under them, as the server does (teams_validate_test.yaml).
+    if schema_takes("parentGroup", value, TEAMS) and value.rstrip("/") not in ("/audiocool-users", "/audiocool-admins") \
+            and not value.startswith(("/audiocool-users/", "/audiocool-admins/")):
+        assert takes(teams_with_parent, value), value
+
+
+@pytest.mark.parametrize("value", KEYCLOAKS)
+def test_a_keycloak_address_the_chart_takes_the_server_takes(value):
+    # (An http address is the server's only with auth.oidc.insecureHttp, which validate.yaml asks for.)
+    if value and schema_takes("keycloakUrl", value, TEAMS):
+        assert takes(lambda v: keycloak_address(v, insecure_http=True), value), value
+
+
+def test_the_teams_settings_the_chart_renders_are_the_servers():
+    """Every AUDIOCOOL_TEAMS_ name the deployment renders is one the server reads (it stops on
+    any other), and who makes teams is one of the server's two choices."""
+    rendered = set(re.findall(r"name: (AUDIOCOOL_TEAMS_[A-Z_]+)", (CHART / "templates" / "deployment.yaml").read_text()))
+    assert rendered == set(TEAMS_ENV.values())
+    assert set(TEAMS["creators"]["enum"]) == set(CREATORS)
+    assert takes(teams_with_parent, yaml_default("parentGroup"))
+
+
+def yaml_default(name: str) -> str:
+    found = re.search(rf"^  {name}: (\S+)$", (CHART / "values.yaml").read_text(), re.M)
+    assert found is not None, name
+    return found.group(1)
 
 
 @pytest.mark.parametrize("value", SIGN_OUT)

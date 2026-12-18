@@ -57,7 +57,11 @@ person: the maintainer's review was of behaviour, in the running apps. A figure 
 checks later gets the mark, with what was checked.
 
 The code was reviewed once as a whole, in December 2026, by a team of AI agents: one read each
-part, and a second had to confirm a finding before it was kept.
+part, and a second had to confirm a finding before it was kept. Sharing and teams were reviewed
+for security on 18 December 2026 by three more agents, one each for the server's sharing, the
+teams and the pages, none of them the agent that wrote the part; each finding was proven with a
+test or a probe that failed, and fixed, and the last runs on a kind cluster below are of the
+fixed code.
 
 ## The data
 
@@ -2659,6 +2663,270 @@ the node off and went through the features are not in the repository. People's r
 number of speakers, from AMI's annotation. Agent-checked in part: a second agent ran
 both stages once more from the final package, and the suites. Not person-checked.
 
+## Teams kept in Keycloak, on a kind cluster
+
+**Question.** Whether teams (the chart's `teams.*`: Keycloak groups under `/audiocool-teams`, run
+from inside AudioCool through Keycloak's admin API) do through the whole stack what
+`desktop/README.md`'s "Teams" says, with the teams client holding no role and only the
+fine-grained admin permissions the chart README's "Teams" gives it: what owners and admins may
+do, what everybody else may not, and what Keycloak itself refuses that client; and whether
+`login.sh teams` gives a realm made before teams what `realm.json` has.
+
+**Data.** The test realm's three invented people (ada, an admin; grace, a user; mallory, neither)
+and its group outside the parent, `other-team`; two logins made up for a throwaway realm. No
+recording.
+
+**Method.** On 18 December 2026, on the kind cluster made by `deploy/kind/up.sh` with the cpu
+image built from this change's working tree (on commit `8287607`, not yet committed), with
+Keycloak 26.8.2.
+
+- `deploy/kind/check.sh`. Its `check.py` goes through teams by the browser's API, through
+  oauth2-proxy and the ingress, as ada, grace and mallory, and asks Keycloak's admin API with the
+  teams client's own token for what Keycloak must refuse it. In the server's pod it asks
+  `teams.current_groups`, with the server's own settings, for each of the three and for an id
+  Keycloak hasn't.
+- `login.py teams`, twice, on a throwaway realm in the same Keycloak, made as a kept instance's
+  realm from before teams would be: the users and admins groups, another group, two logins, no
+  admin permissions. Then that realm's teams client's token was tried on what it may and may not
+  do, and the realm was deleted (a script not in the repository).
+
+**Result.**
+
+- `check.sh` passed on its last run (`check.py`'s 90 checks, then the rest, 0 failed), and
+  `check.py`'s part on the run before it too. Ada
+  made a team (201); the login search found grace and not mallory; grace, put on it, had it on
+  her Teams page, and her next token named it. Grace, no owner, was refused changing anybody
+  (403). Ada, its only owner, could be neither taken off nor made a member only (409); she made
+  grace an owner, grace made ada a member only, and grace, then the last owner, was refused
+  leaving (409). Mallory got 403 from each teams route tried (the page's, the login search, making
+  a team, putting somebody on one) and could not be put on a team (400). The users group, the
+  admins group, the parent and `other-team` were no team to AudioCool, even for an admin (404).
+  Keycloak refused the teams client's own token (403) putting grace in the admins, users, parent
+  or `other-team` group, taking ada out of the admins group, putting mallory on the team, and
+  making a group under the users group. Grace, an owner, could not delete the team (403); ada,
+  an admin, did (204, then 404). `current_groups` gave ada her two groups and grace hers, and
+  mallory and the unknown id none.
+- Runs before those failed, each in the checks' own code: a list compared before it was sorted;
+  a shell pattern that needed a space between two names; one `check.sh` cut short, its script
+  edited while it ran; and the first check of `current_groups`, which looked the people up by
+  name: Keycloak refuses that client a search of the realm's logins (403), so the check now
+  takes their ids from `realm.json`.
+- The throwaway realm: the first run of `login.py teams` turned on the admin permissions and made
+  the parent group, the client and 8 policies and permissions, and left out the one on
+  `other-team`, which that realm hasn't; the second made nothing and set 9 again as they were. The
+  client's token then read the parent (200), made a team and its `owners` group (201, 201), put a
+  login on the team and took it off (204, 204), read the users group's members and a login's
+  groups (200, 200), and deleted the team (204). It was refused (403) putting a login in the admins
+  group, taking one out of the admins or the users group, putting one in the parent itself,
+  renaming the users group and making a group under it. Its service account had the realm's
+  default roles only.
+- After a security review's fixes to `teams.py` later that day, `check.sh` passed to the end with
+  the image built from the fixed tree, on each of its runs (see [Keycloak's admin API kept from the
+  realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)
+  for how many). Mallory, not in the users group, could not be put on a team, and grace, who tried,
+  was told only that there is no such login (404; before the fixes, 400, with mallory's username). The
+  login search found nobody by a part of an address (`@audiocool.test`) and grace by her whole
+  address with a capital letter. Grace was refused a team of the team's name in capitals and in
+  Unicode's fullwidth letters (409, the same name). The team's group, read with the teams client's
+  token, kept ada's id as who made it and a 64-character key of its name.
+
+**What was not measured.** A kept instance itself: the team instance's realm was not touched.
+A Keycloak other than 26.8.2. A server of more than one process (the chart runs one), which the
+lock on one team's changes would not cover. Many teams or members (the paging has unit tests
+only). How soon a change reaches a token, as a time. The Teams pages on this cluster. The
+throwaway realm's steps were run once.
+
+**Marks.** Agent-run, 18 December 2026, by the agent that wrote the change; the throwaway realm's
+script is not in the repository. Not agent-checked. Not person-checked.
+
+## Meetings shared, on a kind cluster
+
+**Question.** Whether a meeting its owner shares does through the whole stack what
+`desktop/README.md`'s "Sharing a meeting" says: for a person it is shared with as a viewer and as
+an editor; for a team it is shared with, by that person's token and by their agent token, which
+names no groups; for somebody it isn't shared with; and for an admin who opens a meeting that
+isn't theirs.
+
+**Data.** The JFK clip (public domain), imported as a meeting of ada's and as one of grace's. The
+test realm's three invented people, and a team the check makes.
+
+**Method.** On 18 December 2026, on the kind cluster made by `deploy/kind/up.sh` from the merged
+change (the server's sharing, its pages and teams, in the lead's integration tree on commit
+`8287607`, not yet committed), with the cpu image built from that tree and Keycloak 26.8.2.
+`deploy/kind/check.sh`, whose `check.py` goes through sharing (`shared()`) as ada, grace and
+mallory: by their browsers' API through oauth2-proxy and the ingress, by command-line tokens,
+and by grace's agent token at `/mcp`. It deletes what it makes.
+
+**Result.**
+
+- `check.sh` passed to the end on the first two runs (`check.py`'s 133 checks each, then the
+  rest, 0 failed). The check was changed twice after: its agent asks for the meeting by a word of
+  its title, as the agents' list gives 20 meetings at a time and earlier runs' meetings stay;
+  and the teams check leaves alone the teams of others under the parent, after a check of the
+  pages from a browser on another machine, running at the same time, put grace on a team of its
+  own and that check failed on it (the third run: 1 of 133). With both changes it passed to the
+  end twice more (133 checks each, 0 failed); its wait for the agent was then made 90 s, from 75.
+- The server transcribed the import on the CPU. Before it was shared, grace neither listed nor
+  opened it (404). Shared with her by name as a viewer: she listed it among the meetings shared
+  with her (ada's, by name), read it and its words with nothing in the answer that is its
+  owner's alone (no folder, no `adminOpens`), had its sound, and her search found its words,
+  marked as shared with her. Changing its title, deleting it, and reading or changing whom it is
+  shared with were refused (403), and it wasn't in her own space (404). As an editor she changed
+  its title, which ada's meeting then had; deleting it and changing whom it is shared with were
+  refused (403). Mallory's token got 403 for the list of shared meetings, the meeting, its sound
+  and the search, and her browser 403 for the meeting.
+- Shared with the team instead, by a token of ada's that named the team: grace's own token that
+  named it listed the meeting, shared through the team, read it, and couldn't change it (403).
+  Her agent token listed and opened it after 40 s and 55 s on the first two runs and 60 s on the
+  last two: the server had an answer of Keycloak's about her groups from the run's earlier
+  checks of her agent, seconds before, which it keeps for a minute (its log has the times).
+- Taken back: grace got 404 for it and no longer listed it, and her agent no longer had it.
+- Ada, an admin, found grace's meeting in grace's list of meetings, given without its title,
+  and opened it as an admin, her answer without `adminOpens`; changing its title was refused
+  (403); grace's answer for it then named ada in its `adminOpens`.
+- The two meetings and the team were deleted each time.
+
+**What was not measured.** The pages of sharing (U's check, from a browser on another machine).
+How long somebody taken off a team keeps seeing through their agent what is shared with it (up
+to the minute the server keeps an answer of Keycloak's). An editor's other changes (a
+transcript's lines, voices, jobs), exports, sharing with the users group, and more than one
+server process.
+
+**Marks.** Agent-run, 18 December 2026, by the agent that wrote teams and the check (not the
+sharing). Not agent-checked. Not person-checked.
+
+## Keycloak's admin API kept from the realm's people, on a kind cluster
+
+**Question.** A security review of teams found that the kind realm's denies (each a permission
+with only the negative user policy that names the teams client's service account) permitted
+everybody else: any login of the realm, with a token from the realm's `admin-cli`, could make
+groups under the users, admins and `other-team` groups, rename them and move them, and so move the
+users group under the admins group. Whether the mended realm (each deny with both user policies,
+decided unanimously, and `admin-cli` taking no password) keeps every login but Keycloak's own
+administrator from those groups and the parent of teams, whether `login.sh teams` mends a kept
+realm made before, and whether `check.py`'s new check (`guarded()`) finds the fault where it is.
+
+**Data.** The test realm's invented people (grace, a user; mallory, neither), a login the check
+makes (switched off, no password) and deletes, and groups it makes and deletes. No recording.
+
+**Method.** On 18 December 2026, Keycloak 26.8.2 on the kind cluster.
+
+- Two throwaway realms in that Keycloak, imported through its admin API from `realm.json` as
+  `fill-realm.py` fills it (the ids made new): one from the realm before the mending (commit
+  `a3b10f5` of the integration tree), one from the mended. On the first, `guarded()`, then
+  `login.py teams` twice with the mended `realm.json`, then `guarded()` again; on each, the
+  permissions' policies read back, and the teams client's token tried on a team of its own. Both
+  realms were deleted (a script not in the repository).
+- `deploy/kind/up.sh` from the mended tree (its `realm.json` imported afresh into the realm
+  `demo`), with the cpu image of the integration tree's server (`a3b10f5`), then
+  `deploy/kind/check.sh`, whose `check.py` runs `guarded()` after the sharing checks. Then the
+  same with the images of this tree's own server as the review's other fixes to teams came in:
+  three images, four runs of `check.sh` (the last with the image of the tree as handed on, whose
+  `teams.py` and `__main__.py` in the pod were the tree's, byte for byte).
+- `guarded()`: grace's and mallory's passwords at `admin-cli`; then tokens of theirs from the
+  realm's admin console (Keycloak's `security-admin-console` client, which signs in any login of
+  the realm: the authorization code flow with PKCE), and an `admin-cli` token where one was given;
+  with each, Keycloak's admin API asked for the users group's members, a group under each of the
+  users, admins and `other-team` groups and the parent, each one's name set (to its own), each
+  moved under another of them, the check's login put in each, the person in the admins group and
+  ada out of it. What Keycloak let through was put back by its administrator. Then Keycloak's own
+  administrator did each of those (a group made under each, moved and deleted; the name set; the
+  login put in and taken out), and the four groups were read back at the top of the realm.
+
+**Result.**
+
+- The realm from before: `guarded()` failed 14 of its 35 checks. `admin-cli` gave grace and
+  mallory tokens (200). With those and with their console tokens, a group was made under each of
+  the users, admins and `other-team` groups (201), each renamed (204), the users and `other-team`
+  groups moved under the admins group (204), and the admins group's move under the users group,
+  which was under it by then, failed in Keycloak (500); 20 changes were put back, and the groups
+  read back as they were. The parent, and putting a login in a group, were refused them (403).
+- `login.py teams` mended that realm in place: its first run set the 10 policies and permissions
+  again as the mended `realm.json` has them and switched `admin-cli`'s password grant off, the
+  second changed nothing. Read back, each deny had both policies, unanimous: Keycloak's update of
+  a permission replaces its policies. `guarded()` then passed 23 of 23: `admin-cli` refused both
+  passwords (400); each console token got 403 for all of the above; Keycloak's administrator did
+  each (201, 204, 204, 204, 204, 204). The teams client still made a team (201), put grace on it
+  (204) and deleted it (204), and was refused (403) grace into the admins group or onto the parent
+  and a group under the users group. The realm imported from the mended `realm.json` gave the same,
+  23 of 23.
+- `check.sh` on the cluster passed to the end on each of its five runs, `guarded()`'s 23 checks
+  among them (the last three with 180 checks passed of `check.py`'s and the rest's, none failed).
+- Any login of the realm can have a token for the admin API from the admin console, with
+  `admin-cli` closed or not: what keeps them out is that no permission permits them.
+
+**What was not measured.** A kept instance's realm (the team instance was not touched; `login.py
+teams` was tried on the throwaway realm only). Other ways in to the admin API than these two
+clients, and other scopes than those tried (impersonation, a login's own details). A Keycloak
+other than 26.8.2. The throwaway realms' script was run twice, its first run's moves not counted
+(they lacked the group's name, which Keycloak wants with a move: 400); the cluster's check was run
+five times from this tree, on one cluster, and never with the integration tree's merge of every
+builder's fixes.
+
+**Marks.** Agent-run, 18 December 2026, by the agent that wrote teams and the mending; the fault
+was found and shown by an agent's security review, which also said how to mend it. Not
+agent-checked. Not person-checked.
+
+## What Keycloak's admin API gives the teams client
+
+**Question.** What Keycloak 26.8.2 answers the teams client for what `teams.py` now relies on: a
+team made with attributes, the search of groups by attribute, the roles and access in a group's
+representation, and whether a group's members say if they are switched on. And whether the
+server's look at roles as it starts (`Teams.audit`) finds the groups it is meant to.
+
+**Data.** Two groups made under the parent and one at the top of the realm, with a realm role
+(`offline_access`) and a client's role (the `account` client's `view-applications`), in the kind
+cluster's realm `demo`, made and deleted by a script (not in the repository). For the roles of a
+group under another, a group at the top with one under it carrying the client's role and one under
+that carrying the realm role. For the look at roles: a group at the top carrying `offline_access`,
+the same three-deep groups, a group of the same name as the middle one under another top-level
+group with no role, and `other-team` (which the realm denies the client) given `offline_access`;
+all taken out again. The realm's invented people.
+
+**Method.** On 18 December 2026, Keycloak 26.8.2 on the kind cluster, with the teams client's own
+token, and Keycloak's administrator's for comparison; the role groups made and deleted by Keycloak's
+administrator. The look at roles was run in the server's pod (its own settings and secret), against
+the realm as it is, with the groups above, and after they were taken out: first the version that
+read the roles of a group under another from its parent's list of children, then the one that
+searches by name.
+
+**Result.**
+
+- A group made with attributes keeps them (`POST .../children` with `attributes`).
+- `GET /groups?q=key:value` matches a value whole (a part of one found nothing), and answers with
+  each matching group under its ancestors (the parent, its matches as `subGroups`); `first` and
+  `max` count the matches (`max=1`: the parent with one of two matches). With
+  `briefRepresentation=false` the matches have their attributes and the ancestors don't.
+- `GET /groups/{id}/children?search=` is a search by a part of the name, case aside; with
+  `exact=true` the whole name, case and all.
+- Every group's representation has `access` (view, viewMembers, manageMembers, manage,
+  manageMembership) as Keycloak decides it for the asker: for the teams client, manage and
+  manageMembership false on the users and admins groups, true on a group nobody denies it.
+- For the teams client, a top-level group's roles were in the list of the top level (`GET
+  /groups?briefRepresentation=false`) and in the search by name, and not in its own `GET
+  /groups/{id}`, nor in its role mappings. A group under another had none in its parent's list of
+  children (`GET /groups/{id}/children?briefRepresentation=false`: `realmRoles` and `clientRoles`
+  empty, at both depths), and the one under the top-level group none in its own `GET` nor in its
+  role mappings (`{}`); it had them in the search of the groups by name (`GET
+  /groups?search=readers&briefRepresentation=false`, the match under its ancestors). Keycloak's
+  administrator had them in all of these. So the look at roles reads the top level's list and
+  searches each name below it (`exact=true`).
+- The look at roles that read the children's lists warned of the top-level group only: it missed
+  the group under another, as the answers above say it would. The one that searches by name warned
+  of the three groups that carry a role (the top-level one, the one under it and the one under
+  that), and not of the group of the same name without one, nor of `other-team`. Against the realm
+  as it is, and after the groups were taken out, both found nothing, and the server's log at start
+  said so (`no group outside /audiocool-teams carries a role that the teams client could give
+  anybody`).
+- A group's members, in brief, say `enabled`.
+
+**What was not measured.** More than a few groups; more groups of one name than a page of the
+search (100), which has a unit test only.
+
+**Marks.** Agent-run, 18 December 2026, by the agent that wrote `teams.py`: the answers once each,
+the look at roles once in its first version and twice in the one that searches by name (the
+second time in the image of the tree as handed on). Not agent-checked. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -2672,8 +2940,8 @@ nothing about how accurate a model is.
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
-| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins and lockout (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
-| The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in and people kept apart through the whole stack, the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
+| The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in, people kept apart, teams and shared meetings through the whole stack, and Keycloak's admin API kept from the realm's people ([Teams kept in Keycloak, on a kind cluster](#teams-kept-in-keycloak-on-a-kind-cluster), [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster), [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)), the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:
 they need Chrome and are run before a change to those pages is committed. Nor are the kind

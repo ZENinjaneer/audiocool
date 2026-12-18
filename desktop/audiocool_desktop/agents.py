@@ -17,6 +17,11 @@ Nothing here deletes.
 
 An agent connected here reads what it asks for, and an agent that runs a cloud model sends
 that to its provider: letting one in is the choice of whoever makes the token.
+
+On a server people sign in to, an agent works for the person whose token it has. Beside their
+own meetings it reads those that others share with them (sharing.py), whose ids are the owner's
+space and the meeting's (``<space>/<id>``) and which say whose they are (``shared``); it changes
+none of those, whatever the share lets the person do on the meeting's page.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from . import __version__, recap
 from . import sessionfmt as fmt
 from .library import NotFound
 from .people import MIN_SECONDS, NotKnown
+from .sharing import SharedEntry
 
 #: The protocol's versions this speaks, newest first; a client asking for another gets the newest.
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -64,10 +70,13 @@ class Hooks:
     """What the tools take from the server, so that they do what its pages do."""
 
     detail: Callable[[Any], dict]  # a session as its page has it (server.ui_detail)
-    search: Callable[[str, int], dict]  # search.search_entries over the library
+    search: Callable[[str, int], dict]  # search.search_entries over the library (and the meetings shared with its owner)
     name_voice: Callable[[str, int, str, bool], str]  # what naming a voice on the page does; the name it got
     transcribe: Callable[[Any, str | None], list[dict]]  # the Transcribe button: the jobs queued
     tell_voices_apart: Callable[[Any], list[dict]]  # the "Tell the voices apart" button: the jobs queued
+    # The meetings of others shared with the owner (sharing.SharedEntry), and one of them by its id here.
+    shared: Callable[[], list] = lambda: []
+    shared_meeting: Callable[[str], Any] = lambda meeting: None
 
 
 @dataclass
@@ -326,20 +335,37 @@ class Agents:
 
     # -- reading ---------------------------------------------------------------------------------
 
-    def entry(self, args: dict) -> Any:
-        sid = text_arg(args, "meeting", required=True, longest=64)
-        entry = self.lib.get(sid)
+    def find(self, meeting: str) -> Any:
+        """A meeting by the id the tools give it: the library's, or one shared with the owner
+        (``<space>/<id>``: a SharedEntry). None where there is none."""
+        return self.hooks.shared_meeting(meeting) if "/" in meeting else self.lib.get(meeting)
+
+    def entry(self, args: dict, write: bool = False) -> Any:
+        """The meeting a call names. ``write``: the call changes it, which no meeting shared with
+        the owner is changed by."""
+        sid = text_arg(args, "meeting", required=True, longest=128)
+        entry = self.find(sid)
         if entry is None:
             raise BadCall(f"no meeting {sid!r}: list_meetings or search give the ids")
+        if write and isinstance(entry, SharedEntry):
+            raise BadCall(f"{entry.owner_name or 'somebody else'}'s meeting {sid!r} is shared with you to read: "
+                          "an agent changes nothing in a meeting shared with its owner")
         return entry
 
     def entries(self, since: int | None = None, until: int | None = None) -> list:
-        found = sorted(self.lib.entries(), key=lambda e: e.session.get("createdAt", 0), reverse=True)
+        found = sorted([*self.lib.entries(), *self.hooks.shared()], key=lambda e: e.session.get("createdAt", 0), reverse=True)
         return [e for e in found if (since is None or e.session.get("createdAt", 0) >= since) and (until is None or e.session.get("createdAt", 0) <= until)]
 
     @staticmethod
     def page(base_url: str, entry: Any) -> str | None:
-        return f"{base_url}/#/session/{entry.id}" if base_url else None
+        if not base_url:
+            return None
+        return f"{base_url}/#/shared/{entry.id}" if isinstance(entry, SharedEntry) else f"{base_url}/#/session/{entry.id}"
+
+    @staticmethod
+    def whose(entry: Any) -> dict:
+        """For a meeting shared with the owner: ``{"shared": {"owner": whose it is, "role"}}``."""
+        return {"shared": {"owner": entry.owner_name, "role": entry.access.role}} if isinstance(entry, SharedEntry) else {}
 
     @staticmethod
     def recap_of(entry: Any) -> dict | None:
@@ -368,12 +394,12 @@ class Agents:
                           "length": length(sum(entry.audio_duration_ms(r) for r in recs)), "people": names,
                           "summary": (summary[:280] + "…") if len(summary) > 280 else summary or None,
                           "actionItems": len((shown or {}).get("actions", [])), "transcribed": any(r.get("transcript") for r in recs),
-                          "url": self.page(base_url, entry)})
+                          "url": self.page(base_url, entry), **self.whose(entry)})
         return {"meetings": found, "more": more}
 
     def get_meeting(self, args: dict, base_url: str) -> dict:
         entry = self.entry(args)
-        d = self.hooks.detail(entry)
+        d = entry.detail() if isinstance(entry, SharedEntry) else self.hooks.detail(entry)
         s = d["session"]
         people = {}
         for row in (d.get("statistics") or {}).get("rows", []):
@@ -402,7 +428,7 @@ class Agents:
             summary = {"text": s["summary"]["text"], "keyPoints": s["summary"].get("keyPoints"), "actionItems": s["summary"].get("actionItems"), "writtenBy": "the phone"}
         recs = d["summary"]["recordings"]
         return {"id": entry.id, "title": s.get("title", ""), "date": when(s.get("createdAt")), "length": length(d["summary"]["durationMs"]),
-                "url": self.page(base_url, entry), "speakers": speakers, "summary": summary,
+                "url": self.page(base_url, entry), **self.whose(entry), "speakers": speakers, "summary": summary,
                 "summaryCanBeWritten": rc.get("possible", False), **({"whyNoSummary": rc["why"]} if not rc.get("text") and rc.get("why") else {}),
                 "notes": [{"time": fmt.note_label(s, n), "text": n.get("text", "")} for n in s.get("notes", []) if n.get("text")],
                 "recordings": [{"number": i + 1, "id": r["id"], "length": length(r["durationMs"]), "transcribedBy": r.get("modelName"),
@@ -459,12 +485,14 @@ class Agents:
         query = text_arg(args, "query", required=True)
         res = self.hooks.search(query, number_arg(args, "limit", 30, 1, 300))
         voices_of: dict[str, Any] = {}
+        # A hit in a meeting shared with the owner says so, as list_meetings does.
+        theirs = {e.id: e for e in self.hooks.shared()} if any("/" in h["sessionId"] for h in res["hits"]) else {}
         hits = []
         for h in res["hits"]:
             who = None
             if h["kind"] == "speech" and h.get("line") is not None:
                 if h["sessionId"] not in voices_of:
-                    e = self.lib.get(h["sessionId"])
+                    e = self.find(h["sessionId"])
                     voices_of[h["sessionId"]] = (e, fmt.voice_names(e.session)) if e else None
                 found = voices_of[h["sessionId"]]
                 rec = found and next((r for r in found[0].session.get("recordings", []) if r["id"] == h.get("recId")), None)
@@ -473,7 +501,8 @@ class Agents:
                     voice = voices[h["line"]] if h["line"] < len(voices) else None
                     who = found[1].get(voice) if voice is not None else None
             hits.append({"meeting": h["sessionId"], "title": h["sessionTitle"], "date": when(h["sessionCreatedAt"]), "kind": h["kind"],
-                         "time": h.get("label"), **({"speaker": who} if who else {}), "text": h["text"][:500]})
+                         "time": h.get("label"), **({"speaker": who} if who else {}), "text": h["text"][:500],
+                         **(self.whose(theirs[h["sessionId"]]) if h["sessionId"] in theirs else {})})
         return {"query": query, "hits": hits, "total": res["total"], "more": res["truncated"]}
 
     def list_action_items(self, args: dict, base_url: str) -> dict:
@@ -496,7 +525,7 @@ class Agents:
                     more = True
                     break
                 items.append({"meeting": entry.id, "meetingTitle": entry.session.get("title", ""), "date": when(entry.session.get("createdAt")),
-                              **plain_action(a), "url": self.page(base_url, entry)})
+                              **plain_action(a), "url": self.page(base_url, entry), **self.whose(entry)})
             if more:
                 break
         return {"actionItems": items, "more": more}
@@ -532,7 +561,7 @@ class Agents:
     # -- doing -----------------------------------------------------------------------------------
 
     def name_speaker(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         name = text_arg(args, "name", required=True, longest=120)
         remember = bool_arg(args, "remember")
         names = fmt.voice_names(entry.session)
@@ -563,12 +592,12 @@ class Agents:
         return answer
 
     def rename_meeting(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         self.lib.rename(entry.id, text_arg(args, "title", required=True, longest=200))
         return {"meeting": entry.id, "title": self.lib.get(entry.id).session.get("title", "")}
 
     def mark_action_item(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         item = text_arg(args, "item", required=True, longest=64)
         done = args.get("done", True)
         if not isinstance(done, bool):
@@ -581,18 +610,18 @@ class Agents:
         return {"meeting": entry.id, "queued": [{"job": j["id"], "step": JOB_STEPS.get(j.get("kind"), j.get("kind")), "status": j["status"]} for j in jobs]}
 
     def summarize(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         why = self.app.cannot_recap(entry)
         if why is not None:
             raise BadCall(why)
         return self.queued(entry, self.app.queue_recap(entry.id, again=True))
 
     def transcribe(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         return self.queued(entry, self.hooks.transcribe(entry, text_arg(args, "model", longest=120) or None))
 
     def tell_voices_apart(self, args: dict, base_url: str) -> dict:
-        entry = self.entry(args)
+        entry = self.entry(args, write=True)
         return self.queued(entry, self.hooks.tell_voices_apart(entry))
 
 

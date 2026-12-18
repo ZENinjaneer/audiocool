@@ -13,6 +13,7 @@ import threading
 import time
 import wave
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -228,7 +229,8 @@ class App:
 
     # -- people's spaces (spaces.py) ---------------------------------------------------------
 
-    def for_person(self, owner: str, config: Config, who: dict | None = None) -> App:
+    def for_person(self, owner: str, config: Config, who: dict | None = None,
+                   watch: Callable[[str, dict | None], None] | None = None) -> App:
         """The App of one person's space, on a server people sign in to: their settings
         (``config``, a PersonConfig), their library of sessions (in ``config.library``, its
         sidecars saying ``who`` owns them), their voice library (``people.json`` in
@@ -236,7 +238,9 @@ class App:
         theirs (jobs.OwnJobs, streams.OwnStreams). The models, the summary model, the reader,
         the embedder and the live engine are this App's, shared. Every method works as it does
         here, on what is theirs alone: nobody else's sessions are listed, matched, searched or
-        changed through it. Its unfinished streams are picked up. ``owner`` is the space's key."""
+        changed through it. Its unfinished streams are picked up. ``owner`` is the space's key;
+        ``watch`` is told of the library's sessions as they are read, written and go (Library's
+        ``watch``: the index of what is shared, sharing.py)."""
         if self._root is not None:
             raise RuntimeError("a person's space has no spaces of its own")
         if not owner:
@@ -245,7 +249,8 @@ class App:
         view.__dict__.update(
             _root=self, _spaces={}, owner=owner, config=config, registry=PersonRegistry(self.registry, config),
             people=people.People(config.home / people.FILE),
-            library=Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen, owner=who),
+            library=Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen, owner=who,
+                            watch=watch),
             _pictures_due={}, _talkover_due={}, _due_lock=threading.Lock(), _pictures_lock=threading.RLock(), _going_through=threading.Lock(),
             jobs=self.jobs.scoped(owner),
         )
@@ -1365,12 +1370,15 @@ class App:
           through for it).
 
         Done on the worker once the session's jobs are over (``queue_pictures``), and by
-        ``keep_all_pictures``. Returns how many pictures were kept."""
+        ``keep_all_pictures``. Returns how many pictures were kept. The names it goes by are the
+        ones the meeting's owner gave (Entry.who's ``own``): a name given by somebody the meeting
+        is shared with neither gives anybody of the owner's voice library a picture nor takes one
+        away, now or later (sharing.py)."""
         with self._pictures_lock:
             entry = self.library.get(session_id)
             if entry is None:
                 return 0
-            resolved = entry.who()
+            resolved = entry.who(own=True)
             tiles = self.work_out_portraits(entry, resolved)
             if not self.config.voice_library:
                 return 0
@@ -1417,7 +1425,7 @@ class App:
         for source in self.people.picture_sources(person_id):
             entry = self.library.get(source["session"])
             if entry is not None:
-                resolved = entry.who()
+                resolved = entry.who(own=True)
                 found = self._gives(entry, resolved, self.work_out_portraits(entry, resolved)).get(person_id)
                 if found is not None and self._keep_one(self.library.require(entry.id), person_id, *found):
                     return 1

@@ -120,6 +120,18 @@ spec:
             # Where the page's Sign out goes: the proxy's sign-out, which ends the provider's session too.
             - {name: AUDIOCOOL_SIGNOUT_URL, value: {{ . | quote }}}
             {{- end }}
+            {{- if $v.teams.enabled }}
+            # Teams, kept as groups under the parent group at Keycloak and changed through its
+            # admin API by the teams client (the README's "Teams").
+            - {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: {{ required "teams.clientId is required" $v.teams.clientId | quote }}}
+            - {name: AUDIOCOOL_TEAMS_CLIENT_SECRET_FILE, value: /etc/audiocool/teams/client-secret}
+            - {name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: {{ required "teams.parentGroup is required" $v.teams.parentGroup | quote }}}
+            - {name: AUDIOCOOL_TEAMS_CREATORS, value: {{ $v.teams.creators | quote }}}
+            - {name: AUDIOCOOL_TEAMS_MAX_PER_PERSON, value: {{ $v.teams.maxPerPerson | int | quote }}}
+            {{- with $v.teams.keycloakUrl }}
+            - {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL, value: {{ . | quote }}}
+            {{- end }}
+            {{- end }}
             {{- end }}
             # The address the Pair page shows the phone.
             - {name: AUDIOCOOL_PUBLIC_URL, value: {{ include "audiocool.publicUrl" . | quote }}}
@@ -210,6 +222,9 @@ spec:
             {{- end }}
             {{- include "audiocool.caMount" . | nindent 12 }}
             {{- include "audiocool.jwksMount" . | nindent 12 }}
+            {{- if and $v.teams.enabled $oidc.issuerUrl }}
+            - {name: teams-client, mountPath: /etc/audiocool/teams, readOnly: true}
+            {{- end }}
       volumes:
         - name: library
           persistentVolumeClaim: {claimName: {{ include "audiocool.claim" (dict "root" . "name" "library") }}}
@@ -225,6 +240,15 @@ spec:
         {{- end }}
         {{- include "audiocool.caVolume" . | nindent 8 }}
         {{- include "audiocool.jwksVolume" . | nindent 8 }}
+        {{- if and $v.teams.enabled $oidc.issuerUrl }}
+        - name: teams-client
+          secret:
+            secretName: {{ required "teams.existingSecret: name the Secret holding the teams client's secret" $v.teams.existingSecret }}
+            # Readable by the pod's group (fsGroup), not by others.
+            defaultMode: 0440
+            items:
+              - {key: {{ $v.teams.secretKey | quote }}, path: client-secret}
+        {{- end }}
       {{- with $v.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

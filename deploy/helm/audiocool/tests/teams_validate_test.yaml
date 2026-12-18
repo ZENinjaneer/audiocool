@@ -1,0 +1,101 @@
+suite: teams' values that don't fit with the others
+templates:
+  - templates/validate.yaml
+values: [values/base.yaml]
+# What the server would refuse at start (teams.py), or what would keep it from Keycloak's admin API.
+tests:
+  - it: refuses teams without sign-in
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+      allowNoSignIn: true
+    asserts:
+      - failedTemplate: {errorPattern: "teams.enabled needs sign-in"}
+
+  - it: refuses teams without the Secret of the client's secret
+    set:
+      teams.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "teams.existingSecret is required"}
+
+  - it: refuses teams without a client
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.clientId: ""
+    asserts:
+      - failedTemplate: {errorPattern: "teams.clientId is required"}
+
+  - it: refuses a parent group that is the users group
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.parentGroup: /audiocool-users/
+    asserts:
+      - failedTemplate: {errorPattern: "teams.parentGroup /audiocool-users can't be auth.oidc.usersGroup"}
+
+  - it: refuses a parent group under the admins group
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.parentGroup: /audiocool-admins/teams
+    asserts:
+      - failedTemplate: {errorPattern: "can't be auth.oidc.adminsGroup"}
+
+  - it: refuses a parent group above the users group
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.parentGroup: /org
+      auth.oidc.usersGroup: /org/audiocool-users
+    asserts:
+      - failedTemplate: {errorPattern: "teams.parentGroup /org can't be auth.oidc.usersGroup"}
+
+  - it: refuses Keycloak over plain http, but in a test cluster
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.keycloakUrl: http://keycloak.keycloak.svc.cluster.local:8080
+    asserts:
+      - failedTemplate: {errorPattern: "teams.keycloakUrl is http"}
+
+  - it: refuses the example's Keycloak
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.keycloakUrl: https://sso.example.com
+    asserts:
+      - failedTemplate: {errorPattern: "still the example: teams.keycloakUrl"}
+
+  - it: refuses an issuer that isn't Keycloak's, unless Keycloak's address is given
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      auth.oidc.issuerUrl: https://login.corp.test/tenant/v2.0
+    asserts:
+      - failedTemplate: {errorPattern: "the issuer isn't a Keycloak realm's"}
+
+  - it: refuses the teams' variables given another way
+    set:
+      app.extraEnv: [{name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: /audiocool-users}]
+    asserts:
+      - failedTemplate: {errorPattern: "app.extraEnv: AUDIOCOOL_TEAMS_PARENT_GROUP is not allowed"}
+
+  - it: refuses NetworkPolicies that would keep the server from Keycloak's admin API
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      networkPolicy.enabled: true
+      auth.oidc.jwksFile.configMap: provider-keys
+    asserts:
+      - failedTemplate: {errorPattern: "couldn't reach Keycloak's admin API for teams"}
+
+  - it: refuses Keycloak's address with the realm in it
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.keycloakUrl: https://sso.corp.test/realms/demo
+    asserts:
+      - failedTemplate: {errorPattern: "teams.keycloakUrl is Keycloak's address without the realm"}

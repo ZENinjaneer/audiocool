@@ -92,14 +92,16 @@ def test_d2_the_proxy_believes_forwarded_headers_from_the_addresses_named():
 
 # D4, the realm: filled from the state folder's files by a script that is given only their folder.
 def test_d4_the_realm_is_filled_from_the_state_folders_files(tmp_path):
-    for name, value in (("ada-password", "a" * 32), ("grace-password", "b" * 32), ("mallory-password", "c" * 32), ("client-secret", "d" * 32)):
+    for name, value in (("ada-password", "a" * 32), ("grace-password", "b" * 32), ("mallory-password", "c" * 32), ("client-secret", "d" * 32),
+                        ("teams-client-secret", "e" * 32)):
         (tmp_path / name).write_text(value)
     done = subprocess.run([sys.executable, "-I", str(KIND / "fill-realm.py"), str(tmp_path), "28480"],
                           input=(KIND / "realm.json").read_text(), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert "__" not in "".join(re.findall(r"__[A-Z_]+__", done.stdout))
     realm = json.loads(done.stdout)
-    users = {u["username"]: u["credentials"][0]["value"] for u in realm["users"]}
+    users = {u["username"]: u["credentials"][0]["value"] for u in realm["users"] if "serviceAccountClientId" not in u}
     assert users == {"ada": "a" * 32, "grace": "b" * 32, "mallory": "c" * 32}
     assert any(c.get("secret") == "d" * 32 for c in realm["clients"])
+    assert [c.get("secret") for c in realm["clients"] if c["clientId"] == "audiocool-teams"] == ["e" * 32]
     assert "28480" in done.stdout

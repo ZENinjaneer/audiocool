@@ -37,6 +37,10 @@ the recordings made on the desktop): they go when the recording is taken back
 Where a voice's picture is cut from its own tile (portraits.py) is kept there too, as
 ``portraits`` by recording, so that the page needn't look at the video to show it and shows the
 same picture each time. A version that doesn't know it leaves it as it is.
+
+On a server people sign in to, the sidecar also says whose the session is (``owner``), whom it
+is shared with (``sharing``) and when an admin opened it (``adminOpens``), as sharing.py
+describes. Those are the space's own: an imported folder's are never taken with it.
 """
 
 from __future__ import annotations
@@ -58,7 +62,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import media, naming, recap, screen, stats, talkover
+from . import media, naming, recap, screen, sharing, stats, talkover
 from . import sessionfmt as fmt
 from .config import atomic_write_text
 from .sessionfmt import AUDIO_NAME, PHOTO_NAME, BadInput
@@ -71,6 +75,10 @@ SIDECAR = "audiocool-desktop.json"
 #: Where a sidecar says whose the session is, on a server people sign in to (Library's ``owner``).
 OWNER = "owner"
 PHONE_MODEL = "phone"
+#: The longest title a session is given here (the agents' rename has the same), and the longest a
+#: transcript line's words become when corrected (one longer already may stay as long).
+TITLE_MAX = 200
+LINE_MAX = 5_000
 # A replacement audio file whose length differs by more than this is a different recording
 # (e.g. the first upload was cut short), so a transcript of the old file no longer applies.
 STALE_TRANSCRIPT_MS = 2000
@@ -453,9 +461,11 @@ class Entry:
         phone = _phone_voices(self.session.get("voices"), self.sidecar)
         return {v["id"]: v["name"] for v in fmt.voices({"voices": phone}) if "name" in v}
 
-    def who(self) -> dict[int, dict]:
-        """Each voice's name with where it came from, the evidence and the suggestions (naming.resolve)."""
-        return naming.resolve(self.sidecar, self.voice_ids(), self.phone_names())
+    def who(self, own: bool = False) -> dict[int, dict]:
+        """Each voice's name with where it came from, the evidence and the suggestions
+        (naming.resolve). ``own``: with the names as the meeting's owner left them, for their
+        passes over their voice library (sharing.owners_own: none given through a share)."""
+        return naming.resolve(sharing.owners_own(self.sidecar) if own else self.sidecar, self.voice_ids(), self.phone_names())
 
     def screen_info(self, rec_id: str) -> dict | None:
         """What is kept of a recording's picture (screen.py), if its file is here."""
@@ -1105,17 +1115,22 @@ def _apply_title_rule(base_title: str, sidecar: dict) -> bool:
 
 class Library:
     def __init__(self, root: Path, probe_duration: Callable[[Path], int] | None = None, keep_screen: Callable[[], bool] = lambda: True,
-                 owner: dict | None = None):
+                 owner: dict | None = None, watch: Callable[[str, dict | None], None] | None = None):
         """``keep_screen`` says whether an imported video's picture is kept, reduced (a setting).
 
         ``owner``, for the library of a person's space on a server people sign in to
         (spaces.py), says whose its sessions are: ``{"issuer", "subject"}``, as the provider
         names them. Each session's sidecar records it (``OWNER``), written when the session is
         read or written; whatever a sidecar brought with it (an import) is replaced. What a
-        session is somebody's by is the space it is in: the record is for what comes later
-        (sharing, which will be kept in the sidecar beside it) and for whoever reads the folder."""
+        session is somebody's by is the space it is in: the record is for whoever reads the
+        folder, and the session's sharing is kept beside it (sharing.py).
+
+        ``watch``, where given, is told of each session the library reads or writes, with its
+        sidecar, and of each one that goes, with None: that keeps the index of what is shared
+        with whom (sharing.ShareIndex) as the library is."""
         self.keep_screen = keep_screen
         self.owner = dict(owner) if owner else None
+        self.watch = watch
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()  # media files are imported one at a time
         self._entries: dict[str, Entry] = {}
@@ -1131,6 +1146,8 @@ class Library:
         with self._lock:
             self.root = Path(root).expanduser()
             self.root.mkdir(parents=True, exist_ok=True)
+            for session_id in list(self._entries):
+                self._tell(session_id, None)
             self._entries.clear()
             self._by_folder.clear()
             self.refresh(force=True)
@@ -1165,8 +1182,14 @@ class Library:
                     log.warning("Session %s is in two folders (%s, %s); using %s", entry.id, other.folder.name, folder.name, keep.folder.name)
                     entry = keep
                 found[entry.id] = entry
-            self._entries = found
+            before, self._entries = self._entries, found
             self._by_folder = by_folder
+            if self.watch is not None:
+                for session_id in before.keys() - found.keys():
+                    self._tell(session_id, None)
+                for session_id, entry in found.items():
+                    if before.get(session_id) is not entry:
+                        self._tell(session_id, entry.sidecar)
 
     def _load(self, folder: Path) -> Entry | None:
         """Reads one session folder; a damaged one is skipped (and logged), never fatal."""
@@ -1223,6 +1246,16 @@ class Library:
         entry._photos = None
         self._entries[entry.id] = entry
         self._by_folder[entry.folder] = entry
+        self._tell(entry.id, entry.sidecar)
+
+    def _tell(self, session_id: str, sidecar: dict | None) -> None:
+        """Tells ``watch`` of a session read or written (its sidecar), or gone (None)."""
+        if self.watch is None:
+            return
+        try:
+            self.watch(session_id, sidecar)
+        except Exception:  # noqa: BLE001 - what watches the library mustn't stop it working
+            log.exception("Couldn't pass on session %s's sharing", session_id)
 
     # -- writing ----------------------------------------------------------------------------
 
@@ -1261,6 +1294,16 @@ class Library:
             atomic_write_text(md_path, md)
         self._remember(entry)
         return entry
+
+    def _write_own(self, entry: Entry, sidecar: dict) -> Entry:
+        """Saves a change that is the sidecar's alone (whom the session is shared with, an admin's
+        opening of it): session.json and notes.md stay as they are."""
+        self._own(sidecar)
+        self._write_sidecar(entry.folder, sidecar)
+        fresh = copy.copy(entry)  # what was worked out from the session still holds
+        fresh.sidecar = sidecar
+        self._remember(fresh)
+        return fresh
 
     def _new_folder(self, session: dict) -> Path:
         folder = self.root / fmt.folder_name(session)
@@ -1546,6 +1589,8 @@ class Library:
             if start_ms is not None and segs[index]["s"] != start_ms:
                 raise BadInput("the transcript changed; reload and try again")
             corrected = text.strip()
+            if len(corrected) > max(LINE_MAX, len(segs[index].get("t") or "")):
+                raise BadInput(f"a transcript line's words are {LINE_MAX} characters at most")
             if corrected != segs[index]["t"]:
                 # A text edit is not a new alignment, even when its word count is unchanged.
                 segs[index].pop("w", None)
@@ -1681,6 +1726,8 @@ class Library:
         title = title.strip()
         if not title:
             raise BadInput("the title can't be empty")
+        if len(title) > TITLE_MAX:
+            raise BadInput(f"a title is {TITLE_MAX} characters at most")
         with self._lock:
             entry = self.require(session_id)
             sidecar = copy.deepcopy(entry.sidecar)
@@ -1741,44 +1788,70 @@ class Library:
         return entry, sidecar, sidecar["names"]
 
     def name_voice(self, session_id: str, voice: int, name: str, person: str | None = None, source: str | None = None,
-                   by: str | None = None) -> None:
+                   by: str | None = None, shared: bool = False) -> None:
         """Gives a voice a name, as a person does in the web UI. ``person`` is who it is in the
         voice library; ``source`` the machine source of a suggestion that was accepted; ``by``
         ``"agent"`` for a name given through the agents' tools (naming.AGENT).
 
         The name is the desktop's: it is kept in the sidecar with what the phone called the
-        voice at the time, and stays until the phone gives the voice another name itself."""
+        voice at the time, and stays until the phone gives the voice another name itself.
+
+        ``shared``: given by somebody the meeting is shared with. It is the meeting's name for the
+        voice all the same, but the owner's are kept under it (sharing.SHARED_NAME: ``"via"``, and
+        ``"was"``, the name it took the place of), for the owner's passes over their voice library
+        to read (sharing.owners_own); it is linked to nobody, and leaves what the owner said the
+        voice is not, and the names kept with lines they said were the voice's, as they were."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("the name can't be empty")
         with self._lock:
             entry, sidecar, names = self._names_of(session_id, voice)
             record: dict[str, Any] = {"name": name, "at": fmt.now_ms()}
-            if person:
+            if person and not shared:
                 record["person"] = person
-            if source in naming.MACHINES:
+            if source in naming.MACHINES and not shared:
                 record["from"] = source
             if by == naming.AGENT:
                 record["by"] = by
             phone = entry.phone_names().get(voice)
             if phone:
                 record["phoneName"] = phone
+            before = names.get("given", {}).get(str(voice)) if isinstance(names.get("given"), dict) else None
+            if shared:
+                if isinstance(before, dict) and before.get("via") == sharing.SHARED_NAME:
+                    before = before.get("was")  # (the owner's is the one kept under it, whoever named it since)
+                record.update(via=sharing.SHARED_NAME, was=copy.deepcopy(before) if isinstance(before, dict) else None)
             names.setdefault("given", {})[str(voice)] = record
-            # A name given is no longer one the voice was said not to be.
-            refused = names.get("rejected", {}).get(str(voice))
-            if refused:
-                names["rejected"][str(voice)] = [r for r in refused if not naming.same_name(r, name)]
-            _relabel(sidecar, voice, {"name": name, **({"person": person} if person else {})})
+            if not shared:
+                # A name given is no longer one the voice was said not to be.
+                refused = names.get("rejected", {}).get(str(voice))
+                if refused:
+                    names["rejected"][str(voice)] = [r for r in refused if not naming.same_name(r, name)]
+                _relabel(sidecar, voice, {"name": name, **({"person": person} if person else {})})
             self._write(entry.folder, self._base(entry), sidecar)
 
     def clear_voice_name(self, session_id: str, voice: int) -> None:
         """Takes back the name given to a voice in the web UI. What the phone or a machine
-        source calls it shows again, if they call it anything."""
+        source calls it shows again, if they call it anything; for a name given through a share,
+        the name it took the place of (``"was"``: name_voice), if there was one."""
         with self._lock:
             entry, sidecar, names = self._names_of(session_id, voice)
-            if names.get("given", {}).pop(str(voice), None) is not None:
-                _relabel(sidecar, voice, {})
-                self._write(entry.folder, self._base(entry), sidecar)
+            given = names.get("given") if isinstance(names.get("given"), dict) else {}
+            found = given.pop(str(voice), None)
+            if found is None:
+                return
+            was = found.get("was") if isinstance(found, dict) and found.get("via") == sharing.SHARED_NAME else None
+            if isinstance(was, dict) and naming.clean_name(was.get("name")):
+                given[str(voice)] = was
+            elif not (isinstance(found, dict) and found.get("via") == sharing.SHARED_NAME):
+                _relabel(sidecar, voice, {})  # (a share's name never relabelled the lines: name_voice)
+            self._write(entry.folder, self._base(entry), sidecar)
+
+    def given_through_share(self, session_id: str, voice: int) -> bool:
+        """Whether the name a voice of a session has from the web UI was given through a share."""
+        entry = self.require(session_id)
+        found = naming.section(entry.sidecar)["given"].get(str(voice))
+        return isinstance(found, dict) and found.get("via") == sharing.SHARED_NAME
 
     def reject_voice_name(self, session_id: str, voice: int, name: str) -> None:
         """Says a voice is not ``name``: no machine source applies or suggests it for that voice again."""
@@ -1871,9 +1944,11 @@ class Library:
                 names = naming.section(sidecar)
                 hit = False
                 for record in names["given"].values():
-                    if record.get("person") == person:
-                        change(record)
-                        hit = True
+                    # (The owner's name kept under one given through a share is theirs as well.)
+                    for kept in (record, record.get("was") if record.get("via") == sharing.SHARED_NAME else None):
+                        if isinstance(kept, dict) and kept.get("person") == person:
+                            change(kept)
+                            hit = True
                 # (Lines given to the person by name keep the name as it is spelled now.)
                 for found in sidecar.get("transcripts", {}).values():
                     for said in (found.get("corrections") or {}).get("lines", []):
@@ -2027,13 +2102,59 @@ class Library:
             shutil.rmtree(entry.folder)
             self._entries.pop(session_id, None)
             self._by_folder.pop(entry.folder, None)
+            self._tell(session_id, None)
+
+    # -- sharing, on a server people sign in to (see sharing.py) ----------------------------
+
+    def set_sharing(self, session_id: str, shares: list[dict]) -> Entry:
+        """Keeps whom a session is shared with: ``shares`` as sharing.checked gives them, all of
+        them (none: it is shared with nobody)."""
+        with self._lock:
+            entry = self.require(session_id)
+            sidecar = copy.deepcopy(entry.sidecar)
+            if shares:
+                sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
+            else:
+                sidecar.pop(sharing.SHARING, None)
+            return self._write_own(entry, sidecar)
+
+    def drop_group_shares(self, session_id: str, path: str) -> int:
+        """Takes away a session's shares with the group ``path`` and with every group under it (a
+        team that is gone: Spaces.drop_group_shares). Returns how many there were."""
+        path = path.rstrip("/")
+        with self._lock:
+            entry = self.get(session_id)
+            if entry is None:
+                return 0
+            shares = sharing.shares_of(entry.sidecar)
+            kept = [s for s in shares if not (s["kind"] == sharing.GROUP and (s["path"] == path or s["path"].startswith(path + "/")))]
+            if len(kept) == len(shares):
+                return 0
+            self.set_sharing(session_id, kept)
+            return len(shares) - len(kept)
+
+    def note_admin_open(self, session_id: str, who: Any, now: float) -> float:
+        """Writes down an admin's opening of a session at ``now`` (seconds since 1970), unless
+        their last one written down is from less than sharing.OPEN_EVERY_S before; ``who`` is the
+        admin (an auth.Identity). Returns when their last one written down is from: ``now``
+        where this one was."""
+        with self._lock:
+            entry = self.require(session_id)
+            opens = sharing.opened(entry.sidecar, who, now)
+            if opens is None:
+                return sharing.last_opened(entry.sidecar, who.subject)
+            sidecar = copy.deepcopy(entry.sidecar)
+            sidecar[sharing.ADMIN_OPENS] = opens
+            self._write_own(entry, sidecar)
+            return now
 
     # -- recordings that arrive as streams (see streams.py) ---------------------------------
     #
     # The sidecar's ``streams`` says, for each recording that arrived as a stream, what sent it
     # and in what form, and whether the stream is still running ("live") or has ended.
 
-    def start_recording(self, session_id: str | None, stream: dict, title: str | None = None) -> tuple[Entry, dict]:
+    def start_recording(self, session_id: str | None, stream: dict, title: str | None = None,
+                        shares: list[dict] | None = None) -> tuple[Entry, dict]:
         """Adds a recording that is about to arrive as a stream, to ``session_id`` or else to a
         new session; returns the session and the recording.
 
@@ -2041,6 +2162,7 @@ class Library:
         ``recording-N.aac`` with no length yet. ``stream`` (what is sending it, and in what
         form) is kept in the sidecar under ``streams`` with the state ``live`` until the stream
         ends, which is how a recording that a stopped server left unfinished is found again.
+        A new session is shared as ``shares`` say (set_sharing); one that is there keeps its own.
         """
         now = fmt.now_ms()
         with self._lock:
@@ -2055,6 +2177,8 @@ class Library:
                     "updatedAt": now, "recordings": [], "notes": [],
                 })
                 sidecar = new_sidecar()
+                if shares:
+                    sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
             else:
                 entry = self.require(session_id)
                 folder, base, sidecar = entry.folder, self._base(entry), copy.deepcopy(entry.sidecar)
@@ -2204,13 +2328,15 @@ class Library:
 
     # -- importing --------------------------------------------------------------------------
 
-    def import_folder(self, src: Path) -> str:
+    def import_folder(self, src: Path, shares: list[dict] | None = None) -> str:
         """Imports one session folder in the backup layout. Returns 'added', 'updated' or 'unchanged'.
 
         The newer copy of the session (by updatedAt) wins, files included: audio and photos the
         library lacks are always copied, and ones it has at a different size are replaced only
         when the imported copy is the newer one. Transcripts made on the desktop are kept (unless
         the audio they were made from is replaced by a recording of a different length).
+        A session the import adds is shared as ``shares`` say (set_sharing); whom the folder's
+        own sidecar says it was shared with doesn't come with it.
         """
         src = Path(src)
         try:
@@ -2273,6 +2399,8 @@ class Library:
                             os.replace(tmp, folder / SLIDES_DIR / name)
                         _keep_slides_here(folder, sidecar)
                     base, status, target = session, "added", folder
+                    if shares:
+                        sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
                 else:
                     sidecar, target = copy.deepcopy(entry.sidecar), entry.folder
                     if session.get("updatedAt", 0) > entry.session.get("updatedAt", 0):
@@ -2301,15 +2429,16 @@ class Library:
             with contextlib.suppress(OSError):
                 (folder / SLIDES_DIR).rmdir()  # made for pictures that weren't taken after all; only if it is empty
 
-    def import_tree(self, src: Path, max_depth: int = 3) -> dict:
-        """Imports every session folder found under ``src`` (a backup folder, or one session)."""
+    def import_tree(self, src: Path, max_depth: int = 3, shares: list[dict] | None = None) -> dict:
+        """Imports every session folder found under ``src`` (a backup folder, or one session);
+        those it adds are shared as ``shares`` say."""
         src = Path(src).expanduser()
         if not src.is_dir():
             raise BadInput(f"{src} is not a folder")
         result: dict[str, Any] = {"added": 0, "updated": 0, "unchanged": 0, "errors": [], "sessions": []}
         for folder in _session_folders(src, max_depth):
             try:
-                status = self.import_folder(folder)
+                status = self.import_folder(folder, shares=shares)
                 result[status] += 1
                 result["sessions"].append({"folder": folder.name, "status": status})
             except Exception as e:  # noqa: BLE001 - report it and go on with the other sessions
@@ -2319,7 +2448,8 @@ class Library:
             raise BadInput("no sessions found (looking for folders that contain session.json)")
         return result
 
-    def import_media(self, src: Path, name: str | None = None, modified_ms: int | None = None, move: bool = False) -> tuple[Entry, bool]:
+    def import_media(self, src: Path, name: str | None = None, modified_ms: int | None = None, move: bool = False,
+                     shares: list[dict] | None = None) -> tuple[Entry, bool]:
         """Makes a session of an audio or video file; returns it, and whether it is new.
 
         The session is what the phone would have sent had it made the recording: one recording,
@@ -2327,8 +2457,9 @@ class Library:
         else from when the file was last modified (``modified_ms`` for an upload, which has no
         date of its own). The sidecar says where the audio came from and how it was stored (see
         media.py) and, for a video, what is kept of its picture (``screen``, see screen.py). A
-        file imported before (same SHA-256) gives the session it made then.
-        ``move`` lets a temporary ``src`` be moved into the library instead of copied.
+        file imported before (same SHA-256) gives the session it made then, as it is.
+        ``move`` lets a temporary ``src`` be moved into the library instead of copied. A new
+        session is shared as ``shares`` say (set_sharing).
         """
         src = Path(src)
         name = media.file_name(src.name if name is None else name)
@@ -2374,6 +2505,8 @@ class Library:
                 }
                 if picture is not None:
                     sidecar["screen"] = {rec["id"]: picture}
+                if shares:
+                    sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
                 with self._lock:
                     self._note_new_audio(sidecar, folder, rec, kept.duration_ms)
                     entry = self._write(folder, session, sidecar)
@@ -2389,10 +2522,11 @@ class Library:
 
 
 def _imported_sidecar(src: Path) -> dict:
-    """The sidecar of a folder being imported, cleaned (a new one if it has none). Only read:
-    the folder imported from stays as it is."""
+    """The sidecar of a folder being imported, cleaned (a new one if it has none), without whom
+    its session was shared with or which admins opened it (sharing.without): those are for the
+    importer's space to say. Only read: the folder imported from stays as it is."""
     try:
-        return clean_sidecar(_read_json(src / SIDECAR))
+        return sharing.without(clean_sidecar(_read_json(src / SIDECAR)))
     except (OSError, ValueError):
         return new_sidecar()
 

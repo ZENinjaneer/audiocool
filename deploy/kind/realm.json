@@ -3,10 +3,12 @@
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 300,
+  "adminPermissionsEnabled": true,
   "groups": [
-    {"name": "audiocool-users"},
-    {"name": "audiocool-admins"},
-    {"name": "other-team"}
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000001", "name": "audiocool-users"},
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000002", "name": "audiocool-admins"},
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000003", "name": "audiocool-teams"},
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000004", "name": "other-team"}
   ],
   "users": [
     {
@@ -29,7 +31,8 @@
       "firstName": "Mallory", "lastName": "Example",
       "credentials": [{"type": "password", "value": "__MALLORY_PASSWORD__", "temporary": false}],
       "groups": ["/other-team"]
-    }
+    },
+    {"username": "service-account-audiocool-teams", "enabled": true, "serviceAccountClientId": "audiocool-teams"}
   ],
   "clients": [
     {
@@ -82,6 +85,158 @@
           "config": {"claim.name": "groups", "full.path": "true", "access.token.claim": "true", "id.token.claim": "true", "userinfo.token.claim": "true"}
         }
       ]
+    },
+    {
+      "clientId": "admin-cli",
+      "name": "${client_admin-cli}",
+      "description": "Keycloak's own command-line client, with no way to sign in: a person's password taken here would be a token for Keycloak's admin API, and nothing of AudioCool's uses it (deploy/kind/login.py signs in at the master realm's).",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "audiocool-teams",
+      "name": "AudioCool (teams)",
+      "description": "AudioCool's own client for Keycloak's admin API: it makes teams under /audiocool-teams and changes who is on them, as its service account, by the fine-grained admin permissions in admin-permissions. No role.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "__TEAMS_CLIENT_SECRET__",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "defaultClientScopes": [
+        "basic",
+        "kc-admin-api"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "admin-permissions",
+      "description": "Keycloak's own client of the realm's fine-grained admin permissions (adminPermissionsEnabled).",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": true,
+      "standardFlowEnabled": true,
+      "attributes": {
+        "realm_client": "false"
+      },
+      "authorizationSettings": {
+        "policies": [
+          {
+            "name": "AudioCool's teams client",
+            "description": "The service account of the client audiocool-teams.",
+            "type": "user",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "users": "[\"service-account-audiocool-teams\"]"
+            }
+          },
+          {
+            "name": "never AudioCool's teams client",
+            "description": "Anybody but the service account of the client audiocool-teams. A deny applies it beside AudioCool's teams client, decided unanimously, which no principal passes: alone it would let everybody else in.",
+            "type": "user",
+            "logic": "NEGATIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "users": "[\"service-account-audiocool-teams\"]"
+            }
+          },
+          {
+            "name": "teams: the users group's people",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000001\"]",
+              "scopes": "[\"view\", \"view-members\", \"manage-membership-of-members\"]",
+              "applyPolicies": "[\"AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: the parent of teams",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000003\"]",
+              "scopes": "[\"view\", \"view-members\", \"manage\"]",
+              "applyPolicies": "[\"AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: every group",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"Groups\"]",
+              "scopes": "[\"view\", \"view-members\", \"manage-membership\", \"manage\"]",
+              "applyPolicies": "[\"AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: never the users group",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000001\"]",
+              "scopes": "[\"manage\", \"manage-membership\"]",
+              "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: never the admins group",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000002\"]",
+              "scopes": "[\"manage\", \"manage-membership\"]",
+              "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: never the parent's own members",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000003\"]",
+              "scopes": "[\"manage-membership\"]",
+              "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "teams: never other-team (a group that matters)",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000004\"]",
+              "scopes": "[\"manage\", \"manage-membership\"]",
+              "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
+            }
+          }
+        ]
+      }
     }
   ]
 }

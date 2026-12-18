@@ -1,5 +1,5 @@
-"""Fills in the test realm (realm.json, on standard input) with the passwords and the client
-secret up.sh keeps in its state folder, the app's port and the logins of a logins file, and
+"""Fills in the test realm (realm.json, on standard input) with the passwords and the clients'
+secrets up.sh keeps in its state folder, the app's port and the logins of a logins file, and
 writes it to standard output.
 
     python3 -I fill-realm.py STATE APP_PORT [LOGINS] < realm.json > STATE/realm.json
@@ -33,9 +33,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-#: What in realm.json stands for each secret, and the file of the state folder that holds it.
+#: What in realm.json stands for each secret, and the file of the state folder that holds it
+#: (the proxy's client's secret, and that of AudioCool's client for teams).
 MARKS = {"__ADA_PASSWORD__": "ada-password", "__GRACE_PASSWORD__": "grace-password",
-         "__MALLORY_PASSWORD__": "mallory-password", "__CLIENT_SECRET__": "client-secret"}
+         "__MALLORY_PASSWORD__": "mallory-password", "__CLIENT_SECRET__": "client-secret",
+         "__TEAMS_CLIENT_SECRET__": "teams-client-secret"}
 
 #: The groups of realm.json a login goes in: the users', and the admins' too for an admin.
 USERS_GROUP, ADMINS_GROUP = "/audiocool-users", "/audiocool-admins"
@@ -57,7 +59,10 @@ class Login:
 
 def fill(realm: str, state: Path, app_port: str) -> str:
     for mark, name in MARKS.items():
-        value = (state / name).read_text(encoding="utf-8").strip()
+        try:
+            value = (state / name).read_text(encoding="utf-8").strip()
+        except OSError as e:
+            raise ValueError(f"{state / name} can't be read ({e.strerror}): up.sh makes it") from None
         if not value or any(c in value for c in '"\\'):
             raise ValueError(f"{state / name} isn't a secret up.sh made")
         realm = realm.replace(mark, value)

@@ -27,12 +27,21 @@ below, made for its own App (App.for_person), and the guard hands the request to
 agent token too, which takes them to that person's space. What is the server's (its name, the
 model for live text, the summary model) only an admin changes, and the admin's routes
 (``/ui/api/admin/...``) say whose each space is and take a code or a token back.
+
+A meeting its owner shares (sharing.py) is reached by the others at
+``/ui/api/shared/{space}/{id}``, followed by what follows ``/ui/api/sessions/{id}`` on its
+owner's routes. ``_SpaceRoutes`` checks the request against the meeting's sharing and an
+allowlist of those routes for each role (SHARED_ROUTES), and hands what passes to the owner's
+routes with ``request.state.shared`` set to what it may do: they answer from the owner's space,
+and leave out of their answer what is the owner's alone. Whatever else is asked there is
+refused, and a meeting not shared with the asker is answered as one that isn't there.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import functools
 import hashlib
 import html
@@ -50,7 +59,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 from urllib.parse import quote, urlsplit
 
 import segno
@@ -64,7 +73,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match, Mount
 
 from . import APP_ID, API_VERSION, __version__
-from . import agents, gpuhold, gpus, media, models_cache, naming, netinfo, people, screen, screenread, stats, talkover
+from . import agents, gpuhold, gpus, media, models_cache, naming, netinfo, people, screen, screenread, sharing, stats, talkover
 from . import sessionfmt as fmt
 from .app import App, Busy
 from .channels import mic_has_meeting
@@ -114,6 +123,22 @@ def identity_of(request: Request):
 def check_session_id(sid: str) -> None:
     if not SESSION_ID.fullmatch(sid):
         raise BadInput("invalid session id")
+
+
+def shared_of(request: Request) -> sharing.Access | None:
+    """What a request about somebody else's meeting may do with it, as ``_SpaceRoutes`` found
+    when it handed the request to the meeting's owner's routes (sharing.Access); None for the
+    owner's own requests, and on the single-user app."""
+    found = getattr(request.state, "shared", None)
+    return found if isinstance(found, sharing.Access) and found.role != sharing.OWNER else None
+
+
+def session_path(entry: Entry, view: sharing.Access | None = None) -> str:
+    """Where a session's routes are for whoever asks: ``/ui/api/sessions/{id}``, or for somebody
+    it is shared with (``view``) ``/ui/api/shared/{space}/{id}``."""
+    if view is not None:
+        return f"/ui/api/shared/{quote(view.space)}/{quote(entry.id)}"
+    return f"/ui/api/sessions/{quote(entry.id)}"
 
 
 async def read_json(request: Request, limit: int = JSON_LIMIT, required: bool = True) -> Any:
@@ -287,11 +312,13 @@ def talkover_info(entry: Entry) -> tuple[dict, bool]:
     return out, pending
 
 
-def slides_info(entry: Entry) -> dict:
+def slides_info(entry: Entry, base: str | None = None) -> dict:
     """For the session page: the slides found in each recording's picture whose slides have
     been looked for (none found: no ``items``), each with its picture at full size and small,
     and the words read on it. A slide whose picture isn't here (a sidecar that came without
-    them) is left out; one shown again whose first showing is left out stands for itself."""
+    them) is left out; one shown again whose first showing is left out stands for itself.
+    ``base`` is where the session's routes are (session_path)."""
+    base = base or session_path(entry)
     out = {}
     for rec in entry.session.get("recordings", []):
         found = entry.slides(rec["id"])
@@ -303,7 +330,7 @@ def slides_info(entry: Entry) -> dict:
                 continue
             here[item["id"]] = item
             first = here.get(item["again"])
-            url = f"/ui/api/sessions/{quote(entry.id)}/slides/{quote(rec['id'])}/{quote(item['file'])}"
+            url = f"{base}/slides/{quote(rec['id'])}/{quote(item['file'])}"
             items.append({"id": item["id"], "t": item["t"], "end": item["end"], "url": url, "thumb": f"{url}?w=320",
                           "width": item["width"], "height": item["height"],
                           "again": first["id"] if first else None, "text": first["text"] if first else item["text"]})
@@ -413,11 +440,13 @@ def recording_info(app: App, entry: Entry, rec: dict) -> dict:
     }
 
 
-def session_summary(app: App, entry: Entry, jobs: list[dict]) -> dict:
+def session_summary(app: App, entry: Entry, jobs: list[dict], base: str | None = None) -> dict:
+    """A session as the list shows it; ``base`` is where its routes are (session_path)."""
     s = entry.session
     recs = [recording_info(app, entry, r) for r in s.get("recordings", [])]
     active = [j for j in jobs if j["status"] in ("queued", "running")]
     thumb = entry.thumbnail()
+    base = base or session_path(entry)
     return {
         "id": entry.id,
         "title": s.get("title", ""),
@@ -428,7 +457,7 @@ def session_summary(app: App, entry: Entry, jobs: list[dict]) -> dict:
         # Who was in it: the names in use, how many people, and how many names wait to be confirmed.
         "people": entry.participants(),
         "photoCount": len(entry.photo_names()),
-        "thumbnail": f"/ui/api/sessions/{quote(entry.id)}/photo/{quote(thumb)}" if thumb else None,
+        "thumbnail": f"{base}/photo/{quote(thumb)}" if thumb else None,
         "recordings": recs,
         "activeJobs": active,
         # (A transcription's: latest_jobs leaves the other kinds out.)
@@ -565,7 +594,8 @@ def refusal_page(message: str, signout: str, status: int = 403, headers: dict | 
 def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Iterable[str] = (), https: bool = False,
                certificate: Path | None = None, verifier: Verifier | None = None, spaces: Spaces | None = None,
                space: Space | None = None, trusted_proxies: str | Iterable[str] = (), public_address: str | None = None,
-               signout: str | None = None, tokens_lapse_days: float | None = None) -> FastAPI:
+               signout: str | None = None, tokens_lapse_days: float | None = None, teams: Any = None,
+               peers: Callable[[Space], FastAPI] | None = None) -> FastAPI:
     """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
     server is reached by; ``https`` says the server is started with a certificate, and
     ``certificate`` is that certificate's file where it was made here (self-signed), for an
@@ -578,7 +608,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     ``public_address`` is the address the Pair page gives (fixed_address) instead of the one a
     request names, and a name of the server's own (for /mcp's Origin check); ``signout`` is the
     address the page's Sign out goes to (signout_address); ``tokens_lapse_days`` how long a
-    person's pairing code and agent token work after their last browser sign-in (spaces.py)."""
+    person's pairing code and agent token work after their last browser sign-in (spaces.py);
+    ``teams`` the teams kept in the provider's groups (teams.Teams, None while they are off),
+    whose routes the signed-in server has, and which each space's routes are given too. ``peers``,
+    for a space's routes, gives the routes of another space, whose meetings shared with this one's
+    person its agents read (sharing.py)."""
     trusted = trusted_networks(trusted_proxies)
     public_address = fixed_address(public_address)
     signout = signout_address(signout)
@@ -761,6 +795,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if identity is None:
             return refuse(path, 401, "sign in first", {"WWW-Authenticate": "Bearer"})
         request.state.identity = identity
+        # The deployment's users and admins groups, which a space's routes aren't given: the page
+        # is told which of the person's groups they are (signed_in).
+        request.state.signin_groups = (verifier.settings.users_group, verifier.settings.admins_group)
         try:
             request.state.space = await run_in_threadpool(spaces.of, identity, from_browser(identity))
         except NotTheirs as e:
@@ -802,6 +839,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             return refuse(path, 401, "missing or wrong agent token" if agent else "missing or wrong pairing code", {"WWW-Authenticate": "Bearer"})
         request.state.identity = found.identity("agent" if agent else "phone")
         request.state.space = found
+        request.state.by_code = "agent" if agent else "phone"  # (and not a provider's token: sharer)
         return await call_next(request)
 
     def refuse(path: str, status: int, message: str, headers: dict | None = None) -> Response:
@@ -872,9 +910,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return error(exc.status_code, str(exc.detail) if exc.detail else "error")
 
     if verifier is not None and space is None:
-        signed_in_routes(api, spaces, lambda each: create_app(each.app, port=port, remote_ui=remote_ui, hosts=hosts, https=https,
-                                                               certificate=certificate, space=each, spaces=spaces,
-                                                               public_address=public_address, signout=signout))
+        signed_in_routes(api, spaces, lambda each, peers: create_app(each.app, port=port, remote_ui=remote_ui, hosts=hosts, https=https,
+                                                                      certificate=certificate, space=each, spaces=spaces,
+                                                                      public_address=public_address, signout=signout, teams=teams,
+                                                                      peers=peers),
+                         teams)
         return api
 
     def entry_or_404(sid: str) -> Entry:
@@ -957,8 +997,40 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         body = {"id": entry.id, "title": entry.session.get("title", ""), "created": created, "jobs": [queued_job(j) for j in jobs]}
         return JSONResponse(body, status_code=201 if created else 200)
 
+    def asked_sharing(request: Request, asked: Any, before: list[dict] | None = None) -> list[dict]:
+        """The shares a request gives a meeting of this space's, checked (sharing.checked): the
+        person the request is from shares it, with the groups their token names or the page shows
+        them (sharing.sharable_groups), never the teams' parent, and it is this space's person's."""
+        who = identity_of(request)
+        parent = getattr(teams, "parent", None) if teams is not None else None
+        return sharing.checked(asked, who, space.profile["subject"], before or [],
+                               known=lambda subject: spaces.known(who.issuer, subject) if spaces is not None else None,
+                               groups=sharing.sharable_groups(who, teams), never=[parent] if isinstance(parent, str) else [])
+
+    def sharing_asked(request: Request, asked: Any) -> list[dict] | None:
+        """Whom the meetings a request makes (a stream's new session, an import's) are to be
+        shared with, checked: on a server people sign in to, and through the web UI's routes.
+        None where it says nothing of it. Elsewhere it is taken for nothing, as anything else a
+        request says that the route doesn't know: the phone's routes are as they were."""
+        if asked is None or space is None or not request.scope["path"].startswith("/ui/api/"):
+            return None
+        return asked_sharing(request, asked)
+
+    def sharing_in_query(request: Request) -> list[dict] | None:
+        """sharing_asked for an upload, whose sharing is in ``?sharing=`` (URL-encoded JSON, as
+        the body of PUT /ui/api/sessions/{id}/sharing)."""
+        text = request.query_params.get("sharing")
+        if text is None or space is None or not request.scope["path"].startswith("/ui/api/"):
+            return None
+        try:
+            asked = json.loads(text)
+        except ValueError as e:
+            raise BadInput('sharing is JSON: {"shares": [{"kind": "person", "subject": "...", "role": "viewer"}, ...]}') from e
+        return sharing_asked(request, asked)
+
     async def receive_import(request: Request) -> Response:
-        """Takes an uploaded audio or video file (the raw body) into the library as a session."""
+        """Takes an uploaded audio or video file (the raw body) into the library as a session,
+        shared as ``?sharing=`` says (sharing_in_query) where it is a new one."""
         query = request.query_params
         name = media.file_name(query.get("name", ""))
         if not name:
@@ -971,6 +1043,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if not (modified.isdecimal() and len(modified) <= 15 and int(modified) <= fmt.MAX_MS):
                 raise BadInput("modified must be a time in milliseconds")
             modified = int(modified)
+        shares = sharing_in_query(request)  # (checked before anything is received)
         # Received next to the library's folders, so a file kept as it is only has to be renamed.
         tmp = lib.root / f".import-{secrets.token_hex(6)}.part"
         try:
@@ -980,7 +1053,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 return Response(status_code=400)
             if size == 0:
                 raise BadInput("the request has no body: send the file's bytes")
-            entry, created = await run_in_threadpool(lib.import_media, tmp, name, modified_ms=modified, move=True)
+            entry, created = await run_in_threadpool(functools.partial(lib.import_media, tmp, name, modified_ms=modified, move=True,
+                                                                       shares=shares))
         finally:
             tmp.unlink(missing_ok=True)
         return import_result(entry, created, transcribe in ("1", "true"))
@@ -994,10 +1068,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return whole_number(request, "lines") or 0
 
     async def stream_create(request: Request):
-        rate, channels, source, sid, title, roles = check_format(await read_json(request))
+        """Starts a stream. A new session may be shared from the start: ``"sharing"``, as the
+        body of PUT /ui/api/sessions/{id}/sharing (sharing_asked)."""
+        body = await read_json(request)
+        rate, channels, source, sid, title, roles = check_format(body)
+        shares = sharing_asked(request, body.get("sharing"))
+        if sid is not None and shares is not None:
+            raise BadInput("a recording into a meeting that is there leaves whom it is shared with as it is: "
+                           "PUT /ui/api/sessions/{id}/sharing changes that")
         if sid is not None:
             entry_or_404(sid)
-        stream = await run_in_threadpool(app.streams.create, rate, channels, source, sid, title, roles)
+        stream = await run_in_threadpool(functools.partial(app.streams.create, rate, channels, source, sid, title, roles, shares=shares))
         return JSONResponse(app.streams.state(stream), status_code=201)
 
     def stream_list():
@@ -1199,6 +1280,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if space is None:
             return None
         who = identity_of(request)
+        # Which of their groups are the deployment's users group (everybody with a login) and its
+        # admins group: the page offers the first last, in words of its own, and not the other.
+        users, admins = getattr(request.state, "signin_groups", None) or (None, None)
+        groups = [{**g, "users": users is not None and g.get("path") == users, "admins": admins is not None and g.get("path") == admins}
+                  for g in sharing.groups_shown(who, teams)]
         return {"username": who.username, "name": who.name, "admin": who.admin,
                 # Their space's key, which doesn't change when their username does: the page
                 # keeps what it keeps of theirs in the browser under a mark made of it.
@@ -1207,7 +1293,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 "signOutUrl": signout,
                 # When their pairing code and agent token stop working unless they sign in
                 # through the browser again before then (ms; None: they don't lapse by days).
-                "codesLapseAt": spaces.lapses_at(space) if spaces is not None else None}
+                "codesLapseAt": spaces.lapses_at(space) if spaces is not None else None,
+                # Their groups, as their token names them, which a meeting may be shared with:
+                # [{"path", "name", "team", "owner", "users", "admins"}] (sharing.groups_shown).
+                "groups": groups}
 
     def public_url(request: Request) -> str:
         """The address a request reached the server by: its Host, and https where the proxy in
@@ -1293,15 +1382,29 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             names.setdefault(name.casefold(), name)
         return sorted(names.values(), key=str.casefold)
 
-    def voice_pictures(entry: Entry, resolved: dict) -> dict[int, dict]:
+    def meeting_names(entry: Entry) -> list[str]:
+        """The names a meeting's voices go by: what is offered when one of them is named by
+        somebody it is shared with, who is to learn nothing of its owner's other meetings."""
+        names: dict[str, str] = {}
+        for voice in fmt.voices(entry.session):
+            if isinstance(voice.get("name"), str) and voice["name"]:
+                names.setdefault(voice["name"].casefold(), voice["name"])
+        return sorted(names.values(), key=str.casefold)
+
+    def voice_pictures(entry: Entry, resolved: dict, view: sharing.Access | None = None) -> dict[int, dict]:
         """Each voice's picture, where it has one: ``{"url", "from": "screen"}``, the middle of
         its own tile in this meeting (App.own_tiles, through the frame route), or else
         ``{"url", "from": "library"}``, the picture the voice library keeps of the person it
-        stands for (App.person_for). Voices of one name have one picture."""
+        stands for (App.person_for). Voices of one name have one picture. For somebody the
+        meeting is shared with (``view``), the meeting's own pictures alone, on their routes:
+        the voice library is its owner's."""
         out = {}
+        base = session_path(entry, view)
         for voice, tile in app.own_tiles(entry, resolved).items():
-            out[voice] = {"url": f"/ui/api/sessions/{quote(entry.id)}/screen/{quote(tile['recording'])}/frame?t={tile['t']}"
+            out[voice] = {"url": f"{base}/screen/{quote(tile['recording'])}/frame?t={tile['t']}"
                                  f"&box={','.join(str(v) for v in tile['box'])}&w={FACE_PX}", "from": "screen"}
+        if view is not None:
+            return out
         for voice, found in resolved.items():
             person = app.person_for(found) if voice not in out else None
             if person is not None:
@@ -1316,16 +1419,28 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         path = app.people.picture_file(person["id"])
         return f"/ui/api/people/{quote(person['id'])}/picture?v={quote(path.stem)}" if path is not None else None
 
-    def who_is_who(entry: Entry) -> dict:
+    def who_is_who(entry: Entry, view: sharing.Access | None = None) -> dict:
         """For the session page: each voice's name with its source, evidence and suggestions
-        (naming.resolve), how much it speaks, and what is known of each recording's screen."""
+        (naming.resolve), how much it speaks, and what is known of each recording's screen.
+        For somebody the meeting is shared with (``view``), nothing of its owner's voice library:
+        no people of it, none of its pictures, no person a name stands for, nothing to remember,
+        no suggestions (names the owner's voice library has, among others, which only the owner
+        takes or turns down), nothing of what matching against it found but the name it gave
+        (its reasons name the people it was set against), and as the names to offer, this
+        meeting's own."""
         recs = entry.session.get("recordings", [])
         voices = {}
-        library = app.people.all()
+        library = app.people.all() if view is None else []
         remembered = {p["id"] for p in library}
-        standing = app.people.standing(app.embedder)
+        standing = app.people.standing(app.embedder) if view is None else {}
         resolved = entry.who()
-        pictures = voice_pictures(entry, resolved)
+        if view is not None:
+            resolved = {voice: {**found, "person": None, "suggestions": [],
+                                "evidence": [{k: v for k, v in c.items() if k != "person"} for c in found["evidence"] if c.get("source") != naming.VOICEPRINT],
+                                "why": None if naming.VOICEPRINT in str(found.get("source") or "").split("+") else found.get("why")}
+                        for voice, found in resolved.items()}
+        pictures = voice_pictures(entry, resolved, view)
+        given = naming.section(entry.sidecar)["given"]
         for voice, found in resolved.items():
             alone = max((sum(e - s for s, e in people.own_speech(fmt.speaker_turns(r), voice)) for r in recs), default=0)
             speech = sum(e - s for r in recs for s, e, v in fmt.speaker_turns(r) if v == voice)
@@ -1333,7 +1448,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # its own speech that would go into its print or sample, and where each person of the
             # library would stand if it were remembered for them (People.after: the seconds that
             # would count, and whether they would be recognized); null if its audio isn't here.
-            source = app.remembered_from(entry, voice)
+            source = app.remembered_from(entry, voice) if view is None else None
             keep = None
             if source:
                 keep = {"seconds": people.tenths(min(people.own_seconds(source[1], voice), people.MAX_SECONDS)), "after": {}}
@@ -1341,8 +1456,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                     keep["after"] = {p["id"]: app.people.after(p["id"], entry.id, source[0]["id"], voice, keep["seconds"], app.embedder) for p in library}
             # ``remembered``: the name stands for a person of the voice library, who is still there.
             # ``picture``: the voice's picture, its own tile's here or its person's (voice_pictures).
+            # ``via``: "share" for a name given by somebody the meeting is shared with (sharing.py),
+            # the one name they may take back.
+            via = sharing.SHARED_NAME if found["source"] == naming.YOU and given.get(str(voice), {}).get("via") == sharing.SHARED_NAME else None
             voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered,
-                                  "picture": pictures.get(voice), "keep": keep}
+                                  "picture": pictures.get(voice), "keep": keep, "via": via}
         screens = {}
         evidence = naming.section(entry.sidecar)["evidence"]
         for r in recs:
@@ -1364,29 +1482,43 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         # The speaker turns a model that tells voices apart found, by recording, apart from the transcript.
         heard = {r["id"]: {k: entry.audio_turns(r["id"]).get(k) for k in ("model", "modelName", "voices", "at")} for r in recs if entry.audio_turns(r["id"])}
         speaker = app.registry.speaker_model
-        return {"voices": voices, "rooms": naming.rooms(entry.who()), "screens": screens, "turns": heard,
+        return {"voices": voices, "rooms": naming.rooms(resolved), "screens": screens, "turns": heard,
                 "speakerModel": {"id": speaker, "name": app.registry.name_of(speaker)} if speaker else None,
                 # Whether that model can be run on this session for its speaker turns, picture or
                 # not, and whether it has been: {"possible", "done", "automatic", "recordings"}.
                 "tellVoices": app.tell_voices(entry),
                 # How much of a person's speech has them recognized, and the least kept as a sample.
-                "people": known_names(), "voiceLibrary": app.config.voice_library, "rememberSeconds": people.MIN_SECONDS,
+                "people": known_names() if view is None else meeting_names(entry),
+                "voiceLibrary": app.config.voice_library and view is None, "rememberSeconds": people.MIN_SECONDS,
                 "sampleSeconds": people.SAMPLE_MIN_SECONDS,
                 # The people of the voice library, for giving a line to one of them, with the
                 # seconds of their speech it has and whether they are recognized (People.standing).
                 "library": [{"id": p["id"], "name": p["name"], **standing.get(p["id"], {"seconds": 0, "recognized": False})} for p in library]}
 
-    def ui_detail(entry: Entry) -> dict:
+    def ui_detail(entry: Entry, view: sharing.Access | None = None) -> dict:
+        """A session as its page has it. ``view``: what somebody it is shared with, or an admin,
+        may do with it (shared_of); their answer has nothing that is its owner's alone (its
+        folder, the voice library: who_is_who, recordings streaming into it now) and gives the
+        addresses of its routes for them. Signed in, ``access`` says what the asker may do, and
+        its owner is shown the admins' openings of it (``adminOpens``: sharing.py)."""
         jobs = app.jobs.for_session(entry.id)
         recs = entry.session.get("recordings", [])
         over, pending = talkover_info(entry)
         if pending:
             app.queue_talkover(entry.id)  # found here without the level of the sound: the worker finds it with it
-        return {
+        base = session_path(entry, view)
+        summary = session_summary(app, entry, jobs, base)
+        if view is not None:
+            # A meeting being recorded is shared with nobody until its recording ends
+            # (sharing.recording): only an admin can open one then, who is shown no stream of it.
+            summary["streams"] = []
+            # How many names wait for a person's word counts the suggestions, which aren't shown.
+            summary["people"] = {**summary["people"], "toConfirm": 0}
+        found = {
             "session": entry.session,
-            "summary": session_summary(app, entry, jobs),
+            "summary": summary,
             "jobs": jobs,
-            "folder": str(entry.folder),
+            "folder": str(entry.folder) if view is None else None,
             # Who spoke each transcript line (a voice id for each, or null), for the recordings
             # that have speaker turns, and what each voice is called.
             "speakers": {r["id"]: fmt.line_voices(r) for r in recs if r.get("transcript") and fmt.speaker_turns(r)},
@@ -1395,7 +1527,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "corrected": {r["id"]: {str(i): was for i, was in entry.corrected_lines(r["id"]).items()} for r in recs if entry.corrected_lines(r["id"])},
             "voiceNames": {str(voice): name for voice, name in fmt.voice_names(entry.session).items()},
             # Where each voice's name comes from, the suggestions not applied, and the screen.
-            "who": who_is_who(entry),
+            "who": who_is_who(entry, view),
             # Who spoke how much: each person's time, words and turns, and the session's totals (stats.py).
             "statistics": entry.statistics(),
             # What the meeting was about and what is to happen after it (recap.py): its summary, topics,
@@ -1404,28 +1536,119 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # What to know about the model behind a transcript, as kept with it.
             "limitations": entry.limitations(),
             # Photo notes whose file is here (they come with imported backups or the upload extension).
-            "photos": {name: f"/ui/api/sessions/{quote(entry.id)}/photo/{quote(name)}"
+            "photos": {name: f"{base}/photo/{quote(name)}"
                        for name in entry.photo_names() if (entry.folder / name).is_file()},
             # The slides found in each recording's picture, by recording, once they have been looked for.
-            "slides": slides_info(entry),
+            "slides": slides_info(entry, base),
             # Where somebody started while somebody else was speaking, by recording, with both
             # people's words then (talkover.py); the counts for each person are in the statistics.
             "talkover": over,
         }
+        if space is not None:
+            # What the asker may do with it: {"role", "owner", "via", "space", "mayEdit", "mayManage"}.
+            found["access"] = (view or sharing.Access(sharing.OWNER, None, space.key, space.person, True, True)).shown()
+            if view is None:
+                found["adminOpens"] = sharing.opens_of(entry.sidecar)
+        return found
+
+    api.state.detail = ui_detail  # (for the agents of those this space's meetings are shared with: shared_entry)
 
     @api.get("/ui/api/sessions/{sid}")
-    def ui_session(sid: str):
-        return ui_detail(entry_or_404(sid))
+    def ui_session(sid: str, request: Request):
+        return ui_detail(entry_or_404(sid), shared_of(request))
+
+    @api.get("/ui/api/sessions/{sid}/search")
+    def ui_session_search(sid: str, q: str = "", limit: int = 300):
+        """The search of one session alone (search.py), as /ui/api/search does it for them all."""
+        return search_entries([entry_or_404(sid)], q, limit=max(1, min(limit, 2000)))
+
+    if space is not None:
+        @api.get("/ui/api/sessions/{sid}/sharing")
+        def ui_sharing(sid: str, request: Request):
+            """Whom a meeting is shared with: ``{"shares": [...]}`` (sharing.py). Its owner's, and
+            the admins' (through the shared routes)."""
+            entry = entry_or_404(sid)
+            if (no := not_managed(request)) is not None:
+                return no
+            return {"shares": sharing.shares_of(entry.sidecar)}
+
+        @api.put("/ui/api/sessions/{sid}/sharing")
+        async def ui_share(sid: str, request: Request):
+            """Shares a meeting, or takes it back: ``{"shares": [...]}``, all of them (sharing.checked).
+            A share taken away stops at once."""
+            entry = entry_or_404(sid)
+            if (no := not_managed(request)) is not None:
+                return no
+            shares = asked_sharing(request, await read_json(request), sharing.shares_of(entry.sidecar))
+            entry = await run_in_threadpool(lib.set_sharing, sid, shares)
+            who = identity_of(request)
+            log.info("%s set %s/%s's sharing: %d share(s)", who.username, space.key, sid, len(shares))
+            return {"shares": sharing.shares_of(entry.sidecar)}
+
+    def not_managed(request: Request) -> Response | None:
+        """A refusal for somebody who may not delete a meeting or change its sharing: only its owner
+        and the server's admins may (the shared routes have refused the others before this)."""
+        view = shared_of(request)
+        if view is None or view.manage:
+            return None
+        return error(403, "only the meeting's owner and the server's admins can do that")
+
+    # -- meetings of others shared with this space's person (sharing.py) ----------------------
+
+    def sharer(request: Request):
+        """Who a request is from, as what is shared with them is found by: as its token names
+        them, or for an agent let in by its owner's agent token, which names no group, its owner
+        in the groups the provider says they are in now (sharing.current_groups), and in none
+        where it can't say or teams are off: then only what is shared with them by name is theirs."""
+        who = identity_of(request)
+        if getattr(request.state, "by_code", None) != "agent":
+            return who
+        groups = sharing.current_groups(teams, who.subject)
+        return dataclasses.replace(who, groups=groups) if groups else who
+
+    def shared_entries(request: Request) -> list[sharing.SharedEntry]:
+        """The meetings of others that are shared with the person a request is from (sharer;
+        Spaces.shared_with), as their search and their agents have them beside their own
+        (sharing.SharedEntry). None on the single-user app."""
+        if space is None or spaces is None:
+            return []
+        return [sharing.SharedEntry(entry, view, functools.partial(detail_in, there, entry.id, view))
+                for there, entry, view in spaces.shared_with(sharer(request), space.key)]
+
+    def shared_entry(request: Request, meeting: str) -> sharing.SharedEntry | None:
+        """One of those by its id there (``<space>/<session id>``); None where it is none of them."""
+        key, _, sid = meeting.partition("/")
+        if space is None or spaces is None or not SESSION_ID.fullmatch(sid):
+            return None
+        found = spaces.access_to(sharer(request), space.key, key, sid)
+        if found is None or found[2].role not in sharing.ROLES:  # (theirs, or an admin's to open: not shared)
+            return None
+        there, entry, view = found
+        return sharing.SharedEntry(entry, view, functools.partial(detail_in, there, sid, view))
+
+    def detail_in(there: Space, sid: str, view: sharing.Access) -> dict:
+        """A meeting of another space's as its own routes answer somebody it is shared with."""
+        if peers is None:
+            raise NotFound(f"unknown session {sid}")
+        return peers(there).state.detail(there.app.library.require(sid), view)
 
     # -- agents (MCP, agents.py) ---------------------------------------------------------------
 
-    agent_tools = agents.Agents(app, agents.Hooks(
-        detail=lambda entry: ui_detail(entry),
-        search=lambda query, limit: search_entries(lib.entries(), query, limit=limit),
-        name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember, by_agent=True),
-        transcribe=lambda entry, model: submit_jobs(entry, {"model": model} if model else {}),
-        tell_voices_apart=lambda entry: tell_voices_apart(entry),
-    ))
+    def agent_hooks(request: Request | None = None) -> agents.Hooks:
+        """What the agents' tools take from the server; signed in, for the person a request is
+        from, whose agents read the meetings shared with them too (and change none of those)."""
+        shared = functools.cache(lambda: shared_entries(request)) if request is not None else (lambda: [])
+        return agents.Hooks(
+            detail=lambda entry: ui_detail(entry),
+            search=lambda query, limit: search_entries([*lib.entries(), *shared()], query, limit=limit),
+            name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember, by_agent=True),
+            transcribe=lambda entry, model: submit_jobs(entry, {"model": model} if model else {}),
+            tell_voices_apart=lambda entry: tell_voices_apart(entry),
+            shared=shared,
+            shared_meeting=(lambda meeting: shared_entry(request, meeting)) if request is not None else (lambda meeting: None),
+        )
+
+    agent_tools = agents.Agents(app, agent_hooks())
 
     @api.post("/mcp")
     async def mcp(request: Request):
@@ -1436,7 +1659,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "not JSON"}}, status_code=400)
         page = (public_url(request) if space is not None else
                 f"{url_scheme}://{request.headers.get('host')}" if (remote_ui or is_local(request)) and request.headers.get("host") else "")
-        status, found = await run_in_threadpool(agents.answer, agent_tools, body, page)
+        tools = agents.Agents(app, agent_hooks(request)) if space is not None else agent_tools
+        status, found = await run_in_threadpool(agents.answer, tools, body, page)
         return Response(status_code=202) if found is None else JSONResponse(found, status_code=status)
 
     @api.get("/mcp")
@@ -1480,14 +1704,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(body, dict) or not isinstance(body.get("title"), str):
             raise BadInput("expected {\"title\": \"...\"}")
         await run_in_threadpool(lib.rename, sid, body["title"])
-        return ui_detail(entry_or_404(sid))
+        return ui_detail(entry_or_404(sid), shared_of(request))
 
     @api.delete("/ui/api/sessions/{sid}")
-    def ui_delete(sid: str):
+    def ui_delete(sid: str, request: Request):
         entry_or_404(sid)
+        if (no := not_managed(request)) is not None:
+            return no
         app.streams.forget_session(sid)
         app.jobs.forget_session(sid)
         lib.delete(sid)
+        if shared_of(request) is not None:
+            log.info("%s deleted %s/%s, which wasn't theirs", identity_of(request).username, space.key, sid)
         return {"deleted": sid}
 
     @api.patch("/ui/api/sessions/{sid}/recordings/{rid}/transcript/{index}")
@@ -1509,7 +1737,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         times], "e": [their end times], and "voice": 1002, "person": "<voice library id>", "name":
         "Ada Lovelace" or "new": true}; or gives them back, {"lines": [...], "s": [...], "e": [...],
         "back": true}. Only those lines change (Library.set_line_speakers). Returns the session as
-        it then is; 409 if its lines are not those any more."""
+        it then is; 409 if its lines are not those any more. The owner's alone (SHARED_ROUTES): it
+        has the voices matched against their voice library again (App.correct_speakers)."""
         entry = entry_or_404(sid)
         if entry.recording(rid) is None:
             raise NotFound("no such recording in this session")
@@ -1547,8 +1776,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     async def ui_name_voice(sid: str, voice: str, request: Request):
         """Names a voice: {"name": "Ada Lovelace"}, with "remember": true to add its voice to the
         voice library as that person's (an explicit act; with 30 s of the voice's own speech it is
-        a print, with 5 s to 30 s a sample, which adds up with the person's others)."""
+        a print, with 5 s to 30 s a sample, which adds up with the person's others). Somebody the
+        meeting is shared with names it in this meeting alone, and remembers nothing: the voice
+        library is its owner's, whose passes over it read the name the owner gave instead
+        (Library.name_voice's ``shared``)."""
         number = voice_of(entry_or_404(sid), voice)
+        view = shared_of(request)
         body = await read_json(request)
         name = naming.clean_name(body.get("name")) if isinstance(body, dict) else ""
         if not name:
@@ -1556,15 +1789,20 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         remember = body.get("remember", False)
         if not isinstance(remember, bool):
             raise BadInput("remember must be true or false")
-        await run_in_threadpool(name_voice, sid, number, name, remember)
-        return ui_detail(entry_or_404(sid))
+        if remember and view is not None:
+            return error(403, "a voice goes into the voice library of the meeting's owner, who alone remembers it")
+        await run_in_threadpool(name_voice, sid, number, name, remember, False, view is not None)
+        return ui_detail(entry_or_404(sid), view)
 
-    def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False) -> str:
+    def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False, alone: bool = False) -> str:
         """Names a voice of a session (the page, and the agents' name_speaker, ``by_agent``),
         linking it to the person of the voice library of that name, or, ``remember``, adding its
         voice to the library as that person's (and seeing to what follows if that has them
         recognized, or no longer: App.recognition_changed); the name as it is spelled then. The people's
-        pictures are seen to afterwards, on the worker (App.queue_pictures): a moment later."""
+        pictures are seen to afterwards, on the worker (App.queue_pictures): a moment later.
+        ``alone``: a name of this meeting's alone, given by somebody the meeting is shared with,
+        linked to nobody of the voice library and kept apart from the owner's (Library.name_voice's
+        ``shared``): the voice library's pictures don't follow it, so nothing is seen to."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("a name is needed")
@@ -1573,30 +1811,41 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             before = app.recognized(known["id"]) if known else False
             person = app.remember_voice(sid, number, name)
             app.recognition_changed(person["id"], before, but=sid)
+        elif alone:
+            person = None
         else:
             person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
         if person:
             name = person["name"]  # as that person is spelled
-        lib.name_voice(sid, number, name, person["id"] if person else None, by=naming.AGENT if by_agent else None)
+        lib.name_voice(sid, number, name, person["id"] if person else None, by=naming.AGENT if by_agent else None, shared=alone)
         if remember:
             # Other voices here may be the same person: match again with the new print.
             for rec in entry_or_404(sid).session.get("recordings", []):
                 if fmt.speaker_turns(rec):
                     app.jobs.submit(sid, rec["id"], VOICES, kind=VOICES)
-        app.queue_pictures(sid)  # the voice may now stand for a person of the voice library, or no longer
+        if not alone:
+            app.queue_pictures(sid)  # the voice may now stand for a person of the voice library, or no longer
         return name
 
     @api.delete("/ui/api/sessions/{sid}/voices/{voice}")
-    async def ui_clear_voice(sid: str, voice: str):
-        """Takes back the name given to a voice here."""
-        await run_in_threadpool(lib.clear_voice_name, sid, voice_of(entry_or_404(sid), voice))
-        app.queue_pictures(sid)
-        return ui_detail(entry_or_404(sid))
+    async def ui_clear_voice(sid: str, voice: str, request: Request):
+        """Takes back the name given to a voice here (Library.clear_voice_name). Somebody the
+        meeting is shared with takes back only a name given through a share, which gives the
+        voice the owner's again: the owner's own stays theirs."""
+        number = voice_of(entry_or_404(sid), voice)
+        view = shared_of(request)
+        if view is not None and not lib.given_through_share(sid, number):
+            return error(403, "only a name given through a share is taken back by those it is shared with: give the voice another name instead")
+        await run_in_threadpool(lib.clear_voice_name, sid, number)
+        if view is None:
+            app.queue_pictures(sid)
+        return ui_detail(entry_or_404(sid), view)
 
     @api.post("/ui/api/sessions/{sid}/voices/{voice}/suggestion")
     async def ui_suggestion(sid: str, voice: str, request: Request):
         """Accepts or rejects a name a machine source has for a voice: {"name": "...", "accept": true}.
-        Accepted, it is a name you gave; rejected, it is not offered for that voice again."""
+        Accepted, it is a name you gave; rejected, it is not offered for that voice again. The
+        owner's alone (SHARED_ROUTES): suggestions come of their voice library, among others."""
         entry = entry_or_404(sid)
         number = voice_of(entry, voice)
         body = await read_json(request)
@@ -1734,7 +1983,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(done, bool):
             raise BadInput('expected {"done": true} or {"done": false}')
         await run_in_threadpool(lib.mark_action, sid, action, done)
-        return ui_detail(entry_or_404(sid))
+        return ui_detail(entry_or_404(sid), shared_of(request))
 
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):
@@ -1804,8 +2053,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return Response(body.encode("utf-8"), media_type=f"{media}; charset=utf-8", headers=headers)
 
     @api.get("/ui/api/search")
-    def ui_search(q: str = "", limit: int = 300):
-        return search_entries(lib.entries(), q, limit=max(1, min(limit, 2000)))
+    def ui_search(request: Request, q: str = "", limit: int = 300):
+        """The search of every session (search.py). Signed in, of the meetings shared with the
+        asker too: a hit of one says so, ``shared: {space, role, via, owner}``, beside its own
+        ``sessionId`` (which opens at /ui/api/shared/{space}/{sessionId})."""
+        theirs = {e.id: e for e in shared_entries(request)}
+        found = search_entries([*lib.entries(), *theirs.values()], q, limit=max(1, min(limit, 2000)))
+        for hit in found["hits"]:
+            shared = theirs.get(hit["sessionId"])
+            if shared is not None:
+                view = shared.access
+                hit.update(sessionId=shared.entry.id, shared={"space": view.space, "role": view.role, "via": view.via, "owner": dict(view.owner)})
+        return found
 
     @api.get("/ui/api/jobs")
     def ui_jobs():
@@ -1878,11 +2137,14 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.post("/ui/api/import/zip")
     async def ui_import_zip(request: Request):
+        """A zip of a backup folder, or of sessions' folders; those it adds are shared as
+        ``?sharing=`` says (sharing_in_query)."""
+        shares = sharing_in_query(request)
         work = Path(tempfile.mkdtemp(prefix="audiocool-import-"))
         try:
             archive = work / "upload.zip"
             await receive_to_file(request, archive)
-            return await run_in_threadpool(_import_zip, lib, archive, work / "x")
+            return await run_in_threadpool(_import_zip, lib, archive, work / "x", shares)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -2132,14 +2394,43 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     return api
 
 
-def signed_in_routes(api: FastAPI, spaces: Spaces, build) -> None:
-    """The routes of a server people sign in to, behind its guard: an admin's, which say whose
-    each space is and take its pairing code or agent token back (never showing either, nor
-    anything in the space), and then everything else, which is answered by the routes of the
-    space of whoever the request is from (``build(space)`` makes them, once for each space)."""
+def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None) -> None:
+    """The routes of a server people sign in to, behind its guard: what is shared with the person
+    a request is from; an admin's, which say whose each space is and take its pairing code or
+    agent token back (never showing either, nor what is in the space); the teams' when there are
+    ``teams`` (teams.py); and then everything else, which is answered by the routes of the space
+    of whoever the request is from, or of a meeting's owner for those it is shared with
+    (``build(space, peers)`` makes a space's, once for each, ``peers`` giving the others';
+    _SpaceRoutes)."""
 
     def refused(request: Request) -> Response | None:
         return None if identity_of(request).admin else error(403, "only an admin of this server can do that")
+
+    @api.get("/ui/api/shared")
+    def shared_with_me(request: Request):
+        """The meetings of others shared with the person the request is from, with the groups its
+        token names, newest first: ``{"sessions": [{space, id, title, startedAt, durationMs,
+        owner: {username, name}, role, via}]}``, each of which opens at /ui/api/shared/{space}/{id}."""
+        found = spaces.shared_with(identity_of(request), request.state.space.key)
+        return {"sessions": [{"space": there.key, "id": entry.id, "title": entry.session.get("title", ""),
+                              "startedAt": entry.session.get("createdAt", 0),
+                              "durationMs": sum(entry.audio_duration_ms(r) for r in entry.session.get("recordings", [])),
+                              "owner": dict(view.owner), "role": view.role, "via": view.via}
+                             for there, entry, view in found]}
+
+    @api.get("/ui/api/admin/accounts/{key}/sessions")
+    def admin_sessions(key: str, request: Request):
+        """For an admin, a person's meetings to open, newest first: when each was and how long,
+        and nothing of what it is. That an admin learns by opening it, which its owner is shown
+        (sharing.py)."""
+        if (no := refused(request)) is not None:
+            return no
+        there = spaces.get(key)
+        if there is None:
+            raise NotFound("no such account")
+        entries = sorted(there.app.library.entries(), key=lambda e: e.session.get("createdAt", 0), reverse=True)
+        return {"sessions": [{"space": there.key, "id": e.id, "startedAt": e.session.get("createdAt", 0),
+                              "durationMs": sum(e.audio_duration_ms(r) for r in e.session.get("recordings", []))} for e in entries]}
 
     @api.get("/ui/api/admin/accounts")
     def admin_accounts(request: Request):
@@ -2165,7 +2456,59 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build) -> None:
             raise NotFound("no such account")
         return {"accounts": spaces.accounts()}
 
-    api.router.routes.append(_EveryPath("", app=_SpaceRoutes(build)))
+    if teams is not None:
+        from .teams import routes as teams_routes
+
+        # (With the spaces: a team that is deleted, or made under the name of one that is gone,
+        # has the shares with it taken away, Spaces.drop_group_shares.)
+        teams_routes(api, teams, spaces)
+    api.router.routes.append(_EveryPath("", app=_SpaceRoutes(build, spaces)))
+
+
+#: Where somebody reaches a meeting of somebody else's: /ui/api/shared/{space}/{id}, followed by
+#: what follows /ui/api/sessions/{id} on its owner's routes.
+SHARED_PREFIX = "/ui/api/shared/"
+#: What may be done there, and by whom: READ by anybody it is shared with and by an admin, EDIT by
+#: an editor (and its owner), MANAGE (deleting it, its sharing) by its owner and the server's
+#: admins, and OWN by its owner alone: what would match the meeting's voices against the owner's
+#: voice library, or have their pictures seen to by it (sharing.py): transcribing it again (which
+#: tells the voices apart and matches them after), telling them apart, reading its screen, saying
+#: who said a line, taking or turning down a suggestion. Each is a method and the rest of the
+#: path, which a regular expression matches whole; a HEAD counts as a GET. Nothing else is
+#: reached there, whoever asks: what isn't in this list, a new route of the session's among it,
+#: stays its owner's.
+READ, EDIT, MANAGE, OWN = "read", "edit", "manage", "own"
+SHARED_ROUTES: tuple[tuple[str, re.Pattern, str], ...] = tuple((method, re.compile(rest), need) for method, rest, need in (
+    ("GET", r"", READ),
+    ("GET", r"/screen/[^/]+/frame", READ),
+    ("GET", r"/slides/[^/]+/[^/]+", READ),
+    ("GET", r"/photo/[^/]+", READ),
+    ("GET", r"/audio/[^/]+", READ),
+    ("GET", r"/export\.[^/]+", READ),
+    ("GET", r"/search", READ),
+    ("PATCH", r"", EDIT),
+    ("PATCH", r"/recordings/[^/]+/transcript/[^/]+", EDIT),
+    ("PUT", r"/voices/[^/]+", EDIT),
+    ("DELETE", r"/voices/[^/]+", EDIT),
+    ("PUT", r"/recap/actions/[^/]+", EDIT),
+    ("POST", r"/recap", EDIT),
+    ("POST", r"/slides", EDIT),
+    ("DELETE", r"", MANAGE),
+    ("GET", r"/sharing", MANAGE),
+    ("PUT", r"/sharing", MANAGE),
+    ("PUT", r"/recordings/[^/]+/speakers", OWN),
+    ("POST", r"/voices/[^/]+/suggestion", OWN),
+    ("POST", r"/transcribe", OWN),
+    ("POST", r"/speakers", OWN),
+    ("POST", r"/who", OWN),
+))
+
+
+def shared_need(method: str, rest: str) -> str | None:
+    """What a request to a shared meeting needs to be let through (SHARED_ROUTES): READ, EDIT,
+    MANAGE or OWN; None where it is no route of a shared meeting."""
+    method = "GET" if method == "HEAD" else method
+    return next((need for m, pattern, need in SHARED_ROUTES if m == method and pattern.fullmatch(rest)), None)
 
 
 class _EveryPath(Mount):
@@ -2180,25 +2523,88 @@ class _EveryPath(Mount):
 
 class _SpaceRoutes:
     """Hands each request on to the routes of the space the guard found for it (``build``
-    makes a space's the first time they are needed)."""
+    makes a space's the first time they are needed), and one about a meeting of somebody else's
+    (under SHARED_PREFIX) to its owner's routes, if it may go there at all (``shared``)."""
 
-    def __init__(self, build):
-        self.build = build
+    def __init__(self, build, spaces: Spaces | None = None):
+        self.build, self.spaces = build, spaces
         self._apis: dict[str, FastAPI] = {}
         self._lock = threading.Lock()
 
-    async def __call__(self, scope, receive, send) -> None:
-        space = (scope.get("state") or {}).get("space")
-        if space is None:  # only the probes have none, and they are answered before this
-            await error(404, "not found")(scope, receive, send)
-            return
+    def api(self, space: Space) -> FastAPI:
+        """A space's routes, made the first time they are needed."""
         api = self._apis.get(space.key)
         if api is None:
             with self._lock:
                 api = self._apis.get(space.key)
                 if api is None:
-                    api = self._apis[space.key] = self.build(space)
-        await api(scope, receive, send)
+                    api = self._apis[space.key] = self.build(space, self.api)
+        return api
+
+    async def __call__(self, scope, receive, send) -> None:
+        state = scope.get("state") or {}
+        space = state.get("space")
+        if space is None:  # only the probes have none, and they are answered before this
+            await error(404, "not found")(scope, receive, send)
+            return
+        if scope.get("type") == "http" and self.spaces is not None and scope.get("path", "").startswith(SHARED_PREFIX):
+            await self.shared(scope, receive, send, state)
+            return
+        await self.api(space)(scope, receive, send)
+
+    async def shared(self, scope, receive, send, state: dict) -> None:
+        """A request about a meeting of somebody else's, ``SHARED_PREFIX{space}/{id}{rest}``. A
+        meeting that isn't shared with the asker, or isn't there, or is in no space, is answered
+        alike, whatever is asked of it. What may be done with one that is is in SHARED_ROUTES:
+        a route of it the asker's role doesn't reach is refused (403), and anything else isn't
+        there (404). What passes goes to its owner's routes as ``/ui/api/sessions/{id}{rest}``,
+        with ``state.shared`` saying what the asker may do (sharing.Access; not for the owner, who
+        is answered as on their own routes). An admin's opening of one neither theirs nor shared
+        with them is written down for its owner first (Spaces.admin_opened); where it can't be,
+        the admin is refused (503), and the meeting is answered as gone where it has gone."""
+        own, identity = state["space"], state.get("identity")
+        parts = scope["path"][len(SHARED_PREFIX):].split("/", 2)
+        if len(parts) < 2 or not parts[1]:
+            await error(404, "not found")(scope, receive, send)
+            return
+        key, sid, rest = parts[0], parts[1], "/" + parts[2] if len(parts) > 2 else ""
+        if not SESSION_ID.fullmatch(sid):
+            await error(400, "invalid session id")(scope, receive, send)
+            return
+        found = await run_in_threadpool(self.spaces.access_to, identity, own.key, key, sid) if identity is not None else None
+        if found is None:
+            await error(404, f"unknown session {sid}")(scope, receive, send)
+            return
+        there, _, view = found
+        need = shared_need(scope["method"], rest)
+        if need is None:
+            await error(404, "not found")(scope, receive, send)
+            return
+        if need in (EDIT, OWN) and not view.edit:
+            why = ("an admin may open a meeting that isn't theirs, not change what is in it" if view.role == sharing.ADMIN
+                   else "this meeting is shared with you to read, not to change")
+            await error(403, why)(scope, receive, send)
+            return
+        if need == OWN and view.role != sharing.OWNER:
+            await error(403, "only the meeting's owner can do that: it uses their voice library")(scope, receive, send)
+            return
+        if need == MANAGE and not view.manage:
+            await error(403, "only the meeting's owner and the server's admins can do that")(scope, receive, send)
+            return
+        if view.role == sharing.ADMIN:
+            try:
+                await run_in_threadpool(self.spaces.admin_opened, there, sid, identity)
+            except NotFound:
+                await error(404, f"unknown session {sid}")(scope, receive, send)
+                return
+            except Exception:  # noqa: BLE001 - logged where it failed (Spaces.admin_opened)
+                await error(503, "your opening of it couldn't be written down for its owner, so it isn't opened: try again")(scope, receive, send)
+                return
+        inner = f"/ui/api/sessions/{sid}{rest}"
+        handed = {**state, "space": there}
+        if view.role != sharing.OWNER:
+            handed["shared"] = view
+        await self.api(there)({**scope, "path": inner, "raw_path": quote(inner).encode(), "state": handed}, receive, send)
 
 
 class _OnlyItsOwner:
@@ -2230,9 +2636,10 @@ class _Fresh(StaticFiles):
         return response
 
 
-def _import_zip(lib, archive: Path, dest: Path) -> dict:
+def _import_zip(lib, archive: Path, dest: Path, shares: list[dict] | None = None) -> dict:
     """Unpacks only what a session needs (session.json, notes.md, audio, photos, sidecar, and
-    the pictures of its slides in their folder), safely."""
+    the pictures of its slides in their folder), safely, and imports it; the sessions that adds
+    are shared as ``shares`` say (Library.import_tree)."""
     allowed = {"session.json", "notes.md", "audiocool-desktop.json"}
     try:
         zf = zipfile.ZipFile(archive)
@@ -2257,4 +2664,4 @@ def _import_zip(lib, archive: Path, dest: Path) -> dict:
             count += 1
     if count == 0:
         raise BadInput("no AudioCool sessions in that zip (looking for folders with session.json)")
-    return lib.import_tree(dest, max_depth=6)
+    return lib.import_tree(dest, max_depth=6, shares=shares)

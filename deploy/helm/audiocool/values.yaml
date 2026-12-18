@@ -218,6 +218,29 @@ auth:
       configMap: ""
       key: ca.crt
 
+# Teams: groups of people that AudioCool's users make and run themselves, kept as Keycloak groups
+# under parentGroup, and changed through Keycloak's admin API by a client of AudioCool's own. The
+# README's "Teams" says what that client may do at Keycloak, and why. Off unless enabled, and only
+# with sign-in (auth.oidc).
+teams:
+  enabled: false
+  # The group teams are made under, as its full path. It has to be there at Keycloak already.
+  parentGroup: /audiocool-teams
+  # Who may make a team: users (anybody in auth.oidc.usersGroup, who is then its first owner),
+  # or admins (auth.oidc.adminsGroup) only.
+  creators: users
+  # The most teams one person makes (each team keeps who made it); admins make any number.
+  maxPerPerson: 20
+  # The confidential client, with a service account, that changes the teams.
+  clientId: audiocool-teams
+  # A Secret holding that client's secret, under secretKey. The server reads it again each time
+  # it signs in, so a new secret is taken up without a restart.
+  existingSecret: ""
+  secretKey: client-secret
+  # Keycloak's address as the server reaches it, before /realms (its Service inside the cluster,
+  # say). Empty: the issuer's.
+  keycloakUrl: ""
+
 # oauth2-proxy signs people in through the provider and forwards each request with its token.
 oauth2Proxy:
   enabled: true
@@ -244,7 +267,9 @@ oauth2Proxy:
   trustedProxyIps: []
   trustedProxySetsForwardedUri: false
   # Shorter than the provider's access token lifespan (Keycloak's is 5 minutes unless changed),
-  # so the token forwarded to the server is renewed before it expires.
+  # so the token forwarded to the server is renewed before it expires. A renewed token names the
+  # person's groups as they are then, so a change of who is on a team counts for what is shared
+  # with the team by the person's first request after this long.
   cookieRefresh: 4m
   cookieExpire: 12h
   # Sign out ends the person's session at the provider too, not only the proxy's cookie: the

@@ -33,8 +33,10 @@
         <input id="search-input" type="search" placeholder="Search notes and transcripts" aria-label="Search notes and transcripts" spellcheck="false">
         <kbd class="search-kbd" aria-hidden="true">/</kbd>
       </form>
-      <!-- The two pages set up once and then left alone: icons at the end of the bar. -->
+      <!-- The pages set up now and then and left alone: icons at the end of the bar. Teams is
+           there only on a server people sign in to (app.js shows it). -->
       <nav class="nav nav-tools" aria-label="Set up">
+        <a href="#/teams" data-nav="teams" id="teams-nav" aria-label="Your teams" title="Your teams" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.6a3.2 3.2 0 0 1 0 5.8M17.5 14a6 6 0 0 1 3.5 5.5"/></svg></a>
         <a href="#/pair" data-nav="pair" aria-label="Pair a phone" title="Pair a phone"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></svg></a>
         <a href="#/settings" data-nav="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16.5 7H20M4 12h2.5M11 12h9M4 17h10M18.5 17H20"/><circle cx="14.2" cy="7" r="2.2"/><circle cx="8.8" cy="12" r="2.2"/><circle cx="16.2" cy="17" r="2.2"/></svg></a>
       </nav>

@@ -135,7 +135,7 @@ keep_secret() {  # NAME, then the command that makes a new one
   if [ -s "$STATE/$name" ]; then value="$(cat "$STATE/$name")"; else value="$("$@")"; fi
   (umask 077; printf %s "$value" > "$STATE/$name")   # (one an earlier run made may end in a newline)
 }
-for name in ada-password grace-password mallory-password client-secret keycloak-admin; do keep_secret "$name" openssl rand -hex 16; done
+for name in ada-password grace-password mallory-password client-secret keycloak-admin teams-client-secret; do keep_secret "$name" openssl rand -hex 16; done
 keep_secret cookie-secret sh -c "openssl rand -base64 32 | tr -- '+/' '-_'"
 # The kept folder is written down as this cluster's only now that the state folder has its
 # secrets: a folder claimed is refused without them (kept_folder_ok), so a first run that stopped
@@ -259,6 +259,10 @@ if [ -n "$KEEP" ]; then
     [ "$try" -lt 30 ] || { echo "The realm's brute-force detection couldn't be turned on: deploy/kind/login.sh guard says why." >&2; exit 1; }
     sleep 2
   done
+  # Teams (values.yaml's teams.*) as realm.json has them, which a database made before them hasn't:
+  # the parent group, AudioCool's client for Keycloak's admin API, and what its service account may do.
+  python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" teams \
+    || { echo "The realm's teams couldn't be set up: deploy/kind/login.sh teams says why." >&2; exit 1; }
 fi
 
 say "Namespace $NAMESPACE (restricted pod security, enforced)"
@@ -267,6 +271,9 @@ k label namespace "$NAMESPACE" --overwrite pod-security.kubernetes.io/enforce=re
   pod-security.kubernetes.io/enforce-version=latest pod-security.kubernetes.io/warn=restricted >/dev/null
 k -n "$NAMESPACE" create secret generic audiocool-oauth2-proxy --from-file=client-secret="$STATE/client-secret" \
   --from-file=cookie-secret="$STATE/cookie-secret" --dry-run=client -o yaml | k apply -f - >/dev/null
+# The secret of AudioCool's own client at Keycloak, which keeps the teams (the realm's audiocool-teams).
+k -n "$NAMESPACE" create secret generic audiocool-teams --from-file=client-secret="$STATE/teams-client-secret" \
+  --dry-run=client -o yaml | k apply -f - >/dev/null
 
 values=(-f "$KIND_DIR/values.yaml")
 wait_models=900s
@@ -311,6 +318,7 @@ h upgrade --install "$RELEASE" "$CHART_DIR" --namespace "$NAMESPACE" "${values[@
   --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" \
   --set auth.oidc.issuerUrl="$ISSUER" \
   --set auth.oidc.jwksUrl="http://keycloak.keycloak.svc.cluster.local:$KEYCLOAK_PORT/realms/$REALM/protocol/openid-connect/certs" \
+  --set teams.keycloakUrl="http://keycloak.keycloak.svc.cluster.local:$KEYCLOAK_PORT" \
   --set oauth2Proxy.redirectUrl="http://$APP_HOST:$APP_PORT/oauth2/callback" \
   --set "oauth2Proxy.extraArgs[0]=--whitelist-domain=$APP_HOST:$APP_PORT" \
   "${helm_args[@]}"

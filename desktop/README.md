@@ -644,10 +644,12 @@ aren't needed, leave the client out, and `AUDIOCOOL_OIDC_CLIENTS` unset.
 
 When sign-in is on, everybody who signs in has a space of their own, made the first time they
 sign in. It holds their meetings, their voice library (voice prints and pictures), their phone's
-pairing code, their agent token and their own settings. Nobody else sees any of it, admins
-included. Somebody else's meeting is answered as a meeting that doesn't exist, on every route:
-the web UI, the phone's API, the agents', streams, jobs, files and pictures. Voices in a
-person's meetings are matched against their own voice library only.
+pairing code, their agent token and their own settings. Nobody else sees any of it, with two
+exceptions ([Sharing a meeting](#sharing-a-meeting)): a meeting its owner has shared with them,
+and any meeting an admin opens in the web UI, which its owner is then shown. Otherwise somebody
+else's meeting is answered as a meeting that doesn't exist, on every route: the web UI, the
+phone's API, the agents', streams, jobs, files and pictures. Voices in a person's meetings are
+matched against their own voice library only.
 
 A space is a pair of folders, named by a key made from the provider's issuer and the person's
 lasting id (`sub`), so that the same id at another provider is somebody else:
@@ -659,8 +661,9 @@ lasting id (`sub`), so that the same id at another provider is somebody else:
 ```
 
 Each meeting's `audiocool-desktop.json` records its owner too (`"owner": {"issuer", "subject"}`).
-What decides who may see a meeting is which space's folder it is in. The record is there for
-when meetings can be shared. `session.json` doesn't change.
+The space a meeting's folder is in decides whose it is. Whom it is shared with, and the admins'
+openings of it, are kept beside its owner ([Sharing a meeting](#sharing-a-meeting)).
+`session.json` doesn't change.
 
 **The phone and agents.** Each person pairs their phone from their own Pair page. The pairing
 code there is theirs and has 16 letters (about 79 bits), since it is the only thing that lets
@@ -826,11 +829,31 @@ its path on the server. Both would reach outside the person's space.
 **Admins** (people in the admins group) have a list on their Settings page of the spaces on
 the server: who each belongs to and when they were last here. From there an admin can give a
 person a new pairing code (for a lost phone) or take their agent token back. The admin never
-sees a code, a token or a meeting. The same is in the web UI's API:
-`GET /ui/api/admin/accounts`, `POST /ui/api/admin/accounts/{key}/pairing` and
-`DELETE /ui/api/admin/accounts/{key}/agents`. An admin is one only when signed in through the
-browser. An admin's phone, their agents and their scripts do what any person's may: a pairing
-code or an agent token never carries an admin's rights.
+sees a code or a token. An admin may open anybody's meeting, and its owner is shown that they
+did ([Sharing a meeting](#sharing-a-meeting)). The same is in the web UI's API:
+`GET /ui/api/admin/accounts`, `POST /ui/api/admin/accounts/{key}/pairing`,
+`DELETE /ui/api/admin/accounts/{key}/agents` and `GET /ui/api/admin/accounts/{key}/sessions`.
+An admin is one only when signed in through the browser. An admin's phone, their agents and
+their scripts do what any person's may: a pairing code or an agent token never carries an
+admin's rights.
+
+**Teams and sharing.** A meeting stays its owner's, in their space. Its owner, or an admin,
+can share it with a person who has a login here, or with one of their own groups at the sign-in
+service (a team is one: a group under the server's teams group), as a viewer or as an editor. A
+viewer opens it, plays it, exports it and searches it. An editor also changes what is in it: its
+title, the words of its lines, what its voices are called in that meeting, its action items, and
+having it summarized or its slides found again. Only its owner and the admins delete it or
+change whom it is shared with. Nothing an editor does changes or uses the owner's voice library:
+what would match the meeting's voices against it (transcribing it again, telling its voices
+apart, reading its screen, saying who said a line, taking a suggested name) is its owner's to
+do, and a voice is remembered only in its owner's voice library, by its owner. A meeting being
+recorded is shared with nobody until its recording ends. What a person may do is worked out from
+their sign-in at each request: a share taken away counts at once, and a team joined or left from
+their next sign-in, which names their teams. Each person's teams are on the Teams page, where a
+team's owners add people and take them off; a team that is deleted takes its shares with it. An
+admin can open anybody's meeting, and each visit is kept with the meeting and shown to its owner
+on its page. The pages are described under [Web UI](#web-ui); on the single-user app there is
+none of it.
 
 **Moving a single-user library in.** A library used without sign-in can become one person's
 space. Stop the server. Then copy it in with the person's `sub` (from their access token, or
@@ -865,6 +888,209 @@ running it twice copies nothing more. A copy that was stopped half-way leaves a 
 which the next run deletes before it copies that meeting again. `python -m audiocool_desktop.spaces key --issuer ...
 --subject ...` prints the folder name a person's space has. Copying the two folders by hand
 works too.
+
+### Sharing a meeting
+
+On a server people sign in to, a meeting's owner can share it with other people there and with
+their own groups at the provider (with Keycloak, a team such as `/audiocool-teams/research`),
+each as a **viewer** or an **editor**. A viewer opens it, plays it, reads it, exports it and
+searches it, and their agents read it. An editor may also change what is in it: its title (200
+characters at most), the words of its lines (5,000 characters a line at most), what its voices
+are called and its action items, and have its slides found or its recap written again, which are
+its owner's jobs, queued and shown as theirs. Only the owner and the server's admins delete the
+meeting or change whom it is shared with. Somebody it isn't shared with can't tell that it is
+there.
+
+Nothing an editor does changes or uses the owner's voice library. A name an editor gives a voice
+is the meeting's, shown to everybody who opens it, but it is linked to nobody in the voice
+library, remembers no voice, and is kept apart from the owner's (`"via": "share"` among the
+sidecar's given names, with the name it took the place of in `"was"`): the owner's voice library
+goes by the names the owner gave, so the pictures it keeps of people neither follow an editor's
+naming nor are taken away by it, then or later. An editor takes back only a name given through a
+share (a voice's `"via": "share"` in a meeting's answer says which), which gives the voice the
+owner's name again. What would match the meeting's voices against the voice library, or rests on
+its suggestions, is the owner's alone: transcribing the meeting again (which tells the voices
+apart and matches them after), telling its voices apart, reading its screen, saying who said a
+line, and taking or turning down a suggested name.
+
+A meeting that is being recorded is shared with nobody until its recording ends: it is in
+nobody else's list, search or agents' tools, and opening it is answered as for one that isn't
+there. Then it is shared as its owner chose. An admin may open it meanwhile, as any meeting.
+
+A person is shared with by the provider's lasting id for them (`sub`); the username and name kept
+with it are for showing, taken from the person's space where they have one. A group is shared
+with by its full path, and only one the sharer is in, as their token names it, or, with teams on,
+a team they own by being in its `owners` group, as the Teams page shows it (a share with a group
+that was there already, made by an admin say, can stay as it is); never the teams' parent group
+itself, which every team is under. A group under the one shared with counts as in it, by the
+rule the users group follows (`/audiocool-teams/research/ml` is in `/audiocool-teams/research`,
+and `/audiocool-teams/research-old` isn't). A share never counts for whoever made it: sharing a
+meeting with yourself by name is refused (one somebody else made with you stays as it is), and
+an admin who shares one with a group they are in opens it as an admin all the same (written
+down, and with nothing to change). A team that is deleted takes its shares with it, from every
+meeting, and so does a team made under the name of one that is gone: a new team of an old name
+gets nothing of what the old one was given. What a request may do is worked out at that
+request, from its own token: a share taken away stops at once, and so does a group the person
+has left, with their next token. The shares are kept in the meeting's `audiocool-desktop.json`,
+and `session.json` doesn't change:
+
+```json
+"sharing": {"shares": [
+  {"kind": "person", "subject": "<sub>", "username": "grace", "name": "Grace Hopper",
+   "role": "viewer", "by": "<the sharer's sub>", "at": "2026-12-18T18:45:00Z"},
+  {"kind": "group", "path": "/audiocool-teams/research", "name": "research",
+   "role": "editor", "by": "<sub>", "at": "2026-12-18T18:46:10Z"}]}
+```
+
+A meeting imported from a folder or a zip, or copied in with a single-user library, doesn't
+bring whom it was shared with, nor who opened it. The server keeps an index of what is shared
+with whom, made from the sidecars when it starts and kept as they change, so that finding what
+is shared with somebody doesn't read every meeting; what a request is answered rests on the
+meeting's own sidecar as it is at that request.
+
+**An admin** may open any meeting, read it, delete it and change whom it is shared with, and
+changes nothing in it. Each visit to one that is neither theirs nor shared with them is written
+in its sidecar once (`"adminOpens": [{"subject", "username", "name", "at"}]`, the latest 500),
+and its owner's page shows them. A page left open asks for its meeting every few seconds; a
+request that comes half an hour or more after the admin's last one about it begins a new visit,
+and so does the server's restart (never two written down within a minute). Where the opening
+can't be written down, the admin isn't let in (503). An admin's list of a person's meetings
+(`/ui/api/admin/accounts/{key}/sessions`) gives each one's `space`, `id`, `startedAt` and
+`durationMs`, not its title: what a meeting is, an admin learns by opening it.
+
+In the web UI's API:
+
+- `GET /ui/api/shared`: the meetings shared with you, newest first, `{"sessions": [{"space",
+  "id", "title", "startedAt", "durationMs", "owner": {"username", "name"}, "role", "via"}]}`
+  (`via`: `"person"`, or the path of the group it is shared with).
+- `/ui/api/shared/{space}/{id}` followed by what follows `/ui/api/sessions/{id}`: a shared
+  meeting's routes, answered from its owner's space. A viewer has the meeting (`GET`),
+  `/audio/{rid}`, `/photo/{name}`, `/slides/{rid}/{name}`, `/screen/{rid}/frame`,
+  `/export.{ext}` and `/search?q=`. An editor has besides `PATCH` (its title),
+  `PATCH /recordings/{rid}/transcript/{index}`, `PUT` and `DELETE /voices/{voice}` (`DELETE`
+  only for a name given through a share), `PUT /recap/actions/{action}`, and `POST /recap` and
+  `/slides`. The owner and admins have `DELETE` and `GET` and `PUT /sharing` too. The owner
+  alone has `PUT /recordings/{rid}/speakers`, `POST /voices/{voice}/suggestion`, and `POST
+  /transcribe`, `/speakers` and `/who`. A route there that your role doesn't reach is refused
+  (403), and anything else is not found.
+- `GET` and `PUT /ui/api/sessions/{id}/sharing`: `{"shares": [...]}`, all of them at once, as
+  the sidecar keeps them; the server fills in `by`, `at` and a group's `name`. `POST
+  /ui/api/streams` takes `"sharing"` in the same shape for the new meeting it makes, and
+  `POST /ui/api/import/media` and `/ui/api/import/zip` take it in `?sharing=`, URL-encoded, for
+  the meetings they add. A file imported before keeps the meeting it made then, as it is.
+- A meeting's answer says what you may do with it, `"access": {"role", "owner": {"username",
+  "name"}, "via", "space", "mayEdit", "mayManage"}`, where `role` is `owner`, `editor`, `viewer`
+  or `admin`; its owner is also given `adminOpens`. Anybody else's answer has nothing that is its
+  owner's alone: no `folder`, nothing of the owner's voice library (`who.library` is empty,
+  `who.people` holds this meeting's names, a voice's `person` is null, `who.voiceLibrary` is
+  false, a voice's `suggestions` are empty and `summary.people.toConfirm` is 0, and of what
+  matching against the voice library found, only the name it gave: no voiceprint `evidence`, no
+  `why`) and no recording streaming into it (only an admin opens one that is being recorded);
+  its addresses (photos, slides, pictures of the screen) are under `/ui/api/shared/{space}/{id}`.
+- `GET /ui/api/search` finds in the meetings shared with you too, each hit of one marked
+  `"shared": {"space", "role", "via", "owner"}` beside its own `sessionId`.
+  `GET /ui/api/sessions/{id}/search?q=` searches one meeting (without sign-in too).
+- `signedIn.groups` in `/ui/api/info` and `/ui/api/settings`: your groups as your token names
+  them, `[{"path", "name", "team", "owner"}]`, the ones a meeting can be shared with; which are
+  teams, and whose owner you are, the teams' settings say (without them, none).
+
+**Agents** read the meetings shared with their owner beside the owner's own: `list_meetings`,
+`search` and `list_action_items` give each with the id `<space>/<id>` and `"shared": {"owner",
+"role"}`, and `get_meeting` (marked the same way) and `get_transcript` read it. No tool changes
+one, whatever the share lets its person do. An agent sees what its owner may see. One that
+brings a token of the provider's (`Authorization: Bearer`) has that token's groups. One let in
+by its owner's agent token brings no groups of its own: with teams on (the `AUDIOCOOL_TEAMS_*`
+settings), the server asks the provider which groups its owner is in now, an answer at most a
+minute old, and the agent has what is shared with those groups too. With teams off, or where the
+provider can't say (it can't be reached, say), such an agent has only what is shared with its
+owner by name. The phone has its owner's own meetings only, as before, and a meeting being
+recorded reaches nobody's agents but its owner's until its recording ends.
+
+### Teams
+
+With sign-in on, people can make teams of their own and run them from the Teams page
+(`teams.py`). A team is a group at Keycloak directly under a parent group the deployment names,
+`/audiocool-teams` unless it names another: `/audiocool-teams/research`. Its owners are the
+members of its subgroup `owners` (`/audiocool-teams/research/owners`). So an admin sees and changes
+every team, and who is on it and owns it, in Keycloak's console like any group, and a person's
+token names their teams as it names their other groups. It is off unless the settings below are
+there.
+
+- Anybody in the users group may make a team, and is then its first owner
+  (`AUDIOCOOL_TEAMS_CREATORS=admins` keeps that to admins), up to 20 teams each
+  (`AUDIOCOOL_TEAMS_MAX_PER_PERSON`; admins make any number). Each team keeps who made it, as an
+  attribute of its group, so handing a team over makes no room for another.
+- Two teams can't have the same name, and two names are the same when they are under Unicode's
+  compatibility forms and case folding: "Research", "RESEARCH" and "ｒｅｓｅａｒｃｈ" are one name. A
+  name is kept in Unicode's composed form (NFC).
+- A team's owners, and admins, put people on it, make them owners or not, and take them off. A
+  member may leave. Nobody takes off a team's last owner, nor makes them a member only; an owner
+  whose login is switched off, or who is no longer directly in the users group, doesn't count.
+- Only logins switched on and directly in the users group can be put on a team: any other id is
+  "no such login" (404), so the answer tells nobody which other logins the realm has. The page
+  finds people by username or name, or by their whole email address (never by a part of one, and
+  never shown).
+- Only an admin deletes a team. What was shared with it goes with it, and is dropped again before
+  a team of that name is made, so a new team never has an old one's meetings.
+
+The server changes the groups at Keycloak through its admin API, as a client of its own with a
+service account (the client-credentials grant), and decides every change from what Keycloak has
+at that moment, never from the request or from what the person's token remembers: whether the
+person asking owns the team or is an admin (in the admins group, signed in through the browser),
+whether the person they add is in the users group, and whether the group named is a team at all.
+A group that isn't directly under the parent is no team (404), and nothing is done to it. So the
+server changes only groups under the parent: the teams, their `owners` groups and, when somebody
+is taken off a team, any group under that team they were in. The changes to one team are made one
+at a time, so two owners leaving at once leave one. What the client may do at Keycloak, which is
+wider than that, and why, is in `deploy/helm/audiocool/README.md`, "Teams".
+
+A change of who is on a team shows on the Teams page at once. Sharing goes by the groups in a
+person's token, which Keycloak writes afresh each time the proxy renews it (`--cookie-refresh`,
+every 4 minutes): so for what is shared with a team, a change counts at the person's first
+request after that. A request let in by a person's agent token names no groups; for it the server
+asks Keycloak for that person's groups (`teams.current_groups`, through the same client), keeps
+the answer for a minute at most, and counts them as in no group where it gets none: Keycloak not
+answering, or a login it hasn't, has switched off or hasn't directly in the users group.
+
+Keycloak is waited on in at most four threads for the teams' routes, never in the server's own,
+and in at most four of the server's for agents' groups (another agent's request meanwhile counts
+as in no group): so a slow Keycloak holds up teams only. Once it can't be reached it isn't asked
+again for five seconds, and the Teams page is told so at once. As it starts, the server looks at
+the realm's groups and warns in its log of each group outside the parent that carries a role and
+that the teams client may change (`deploy/helm/audiocool/README.md`, "Teams", says to deny the
+client each one).
+
+Settings, in the server's environment, beside the `AUDIOCOOL_OIDC_*` ones (the names are examples):
+
+| Variable | | Example | What it is |
+|---|---|---|---|
+| `AUDIOCOOL_TEAMS_CLIENT_ID` | needed | `audiocool-teams` | the server's client at Keycloak: confidential, with a service account |
+| `AUDIOCOOL_TEAMS_CLIENT_SECRET_FILE` | needed | `/etc/audiocool/teams/client-secret` | a file holding its secret, read again each time the server signs in (a new secret is taken up without a restart) |
+| `AUDIOCOOL_TEAMS_PARENT_GROUP` | | `/audiocool-teams` (the default) | the group teams are made under, as its full path; never the users or admins group, nor one above or under them |
+| `AUDIOCOOL_TEAMS_CREATORS` | | `users` (the default) or `admins` | who may make a team |
+| `AUDIOCOOL_TEAMS_MAX_PER_PERSON` | | `20` (the default) | the most teams one person makes, 1 to 10000; admins make any number |
+| `AUDIOCOOL_TEAMS_KEYCLOAK_URL` | | `https://keycloak.sso.svc:8443` | Keycloak's address before `/realms`, where the server reaches it (inside a cluster, say); unless given, the issuer's |
+
+As with sign-in, teams are on as soon as any of these names is in the environment, and then a
+needed one that is missing, a name that isn't one of these, or a value that makes no sense
+(teams without sign-in among them) stops the server before it starts. The realm is the
+issuer's, which has to be a Keycloak realm's (`.../realms/NAME`). Keycloak is called over HTTPS,
+or plain HTTP with `AUDIOCOOL_OIDC_INSECURE_HTTP`, with no redirect followed and 10 seconds for
+each call; when it can't be reached, the Teams page says so (503) and the log says why. The log
+never has the client's secret or its token.
+
+The routes, in the web UI's API, are there only while teams are on (otherwise 404); refusals are
+`{"error": "..."}` in plain words:
+
+| Route | Who | |
+|---|---|---|
+| `GET /ui/api/teams` | anybody | `{teams: [{id, path, name, owner, member, canManage, members}], canCreate, parent}`: their own teams, and every team for an admin |
+| `POST /ui/api/teams` `{name}` | the users group, or admins | 201 with the team, as below; 409 when a team of the same name is there; 403 past the asker's teams |
+| `GET /ui/api/teams/{id}` | its members and owners, admins | `{id, path, name, owner, member, canManage, members: [{id, username, name, owner}], owners: [{id, username, name}]}`; anybody else gets 404 |
+| `POST /ui/api/teams/{id}/members` `{user, owner}` | its owners, admins | puts the login `user` (its id) on the team, an owner or not (`owner` left out: as they are); 404 "no such login" for any id that isn't a login switched on and directly in the users group |
+| `DELETE /ui/api/teams/{id}/members/{user}` | its owners, admins, the member themselves | 200 with the team, or 204 when the asker can no longer see it (they left); 409 for the last owner |
+| `DELETE /ui/api/teams/{id}` | admins | 204 |
+| `GET /ui/api/logins?q=` | anybody | `{people: [{id, username, name}]}`: up to 20 enabled logins directly in the users group whose username or name has `q` in it, or whose email address is `q` (for teams and for sharing with a person; `id` is the person's `sub`) |
 
 ## Recording a meeting
 
@@ -2466,7 +2692,9 @@ Doing, as the session page would: `name_speaker` (and `remember` the voice: the 
 also says what was kept, `keptAs` `voiceprint` or `sample`, and where the person stands,
 `recognized`, `voiceSeconds` of the `neededSeconds`; see [The voice library](#the-voice-library)), `rename_meeting`,
 `mark_action_item` (done, or not done after all), `summarize`, `transcribe`, `tell_voices_apart`. Nothing deletes, and the tools say so to the
-agent (`readOnlyHint`, `destructiveHint` false).
+agent (`readOnlyHint`, `destructiveHint` false). On a server people sign in to, an agent also
+reads the meetings others share with its owner, and changes none of those
+([Sharing a meeting](#sharing-a-meeting)).
 
 **The protocol.** Streamable HTTP in its simplest form: a POST of one JSON-RPC 2.0 message, or a
 list of them, answered with JSON; notifications are answered 202; GET (an event stream) and
@@ -2907,6 +3135,51 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   model for live text, library folder, model status and limitations, the summary model and whether
   it summarizes a session by itself, Who is who: keeping a video's picture, the voice library and
   the people in it, and whether agents are let in: [Agents (MCP)](#agents-mcp)).
+- **Teams and sharing**, on a server people sign in to ([Each person's space](#each-persons-space));
+  the single-user app shows none of it. **Teams** is the people icon at the end of the bar, and
+  Settings' top line says which teams the person is in, with a link to it. Each team says how
+  many are in it and whether the person owns it; opened, it lists its people, its owners first.
+  An owner adds a person found by name or username among the logins of the server (Enter adds
+  the one person found for what is typed, and nobody where more than one is), makes somebody an
+  owner or not, and takes somebody off; anybody can leave. What the server refuses
+  (a team keeps one owner at least, a team's name that is taken) is said under it in the
+  server's own words. **Make a team** is there where the server lets the person make one, who
+  is then its first owner. A team that a person's sign-in doesn't name yet says that it counts for
+  sharing from their next sign-in. An admin sees every team, under "Other teams on this server",
+  and can delete one. Where the server doesn't manage teams, the page lists the groups the
+  sign-in service names the person in. The **Library** has two lists, **Yours** and **Shared with
+  you**: each shared meeting with whose it is, whether it is shared with the person or with one of
+  their teams, and **Can view** or **Can edit**. A shared meeting opens at
+  `#/shared/<space>/<id>`, and every request its page makes goes to
+  `/ui/api/shared/<space>/<id>/...` (any other address under `#/shared/`, one with `..` in it
+  say, is no page and asks for nothing); a line under its date says whose it is and what the person
+  can do ("Ada Example's · shared with research · you can edit it"). Somebody who can view it
+  plays it, reads it and exports it, and sees nothing that would change it: no pencil on the
+  lines, names that aren't buttons, no questions about names, the action items' ticks shown but
+  not to be ticked (pointing at one says why), no Transcribe, Summarize or Find the slides, no
+  "⋯" menu. An editor changes what is in it, as its owner does, but has no Delete, no Share, no
+  "Remember this voice", no Cancel for its jobs, no folder path and no deleting of its screen's
+  picture. Where a share is taken away, a page open on it says at once (at its next refresh)
+  that the meeting isn't shared with them any more, and shows nothing of it. Search finds words
+  in shared meetings too, each opening its shared page. **Share**, on a meeting's page for its
+  owner and for an admin, says how many it is shared with; its panel lists the people and groups
+  with **Can view** or **Can edit** and a way to take each off, and adds a person (the same
+  search of the logins, and Enter the same way; a group is chosen with a click) or one of the
+  person's own groups. Its owner is shown the admins' visits to it: the latest under the date
+  ("Opened by an admin: Boss Example, Dec 18, 2026 · 3:12 PM"), and in the panel a line for
+  each admin and day, with how many times ("Boss Example, 3 times on Dec 18, 2026, the last at
+  3:12 PM"). On the **Record** page, **Who can see it** offers *Only me* (as it starts every
+  time), or one of the person's groups as viewers or as editors: the teams first, then their
+  other groups, and the users group last, as "Everyone with a login here" (the admins group
+  isn't offered: admins open every meeting anyway, and its owner is shown). Two groups of one
+  name, here and everywhere a group is named, are told apart by the group each is under ("ops
+  (/departments)"). The choice goes with the new stream (`sharing` in `POST /ui/api/streams`).
+  When the recording ends, its page asks once more, "Who can see this meeting?", with what was
+  chosen: **Keep it**, or change it and **Save**. Somebody it was shared with by name meanwhile
+  keeps it whatever is chosen, and the page names them ("Only me and Grace Example"). An
+  admin's "People on this server" has **Meetings** for each person:
+  their meetings by date and length, without titles, each opening the meeting's page as an
+  admin, which its owner is then shown.
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -2962,7 +3235,12 @@ the whole-file detector, on the JFK clip), hosting (other machines refused witho
 and served with it, the Host rule, the banner's warning, a self-signed certificate and a real
 HTTPS server using it), and one end-to-end run of the phone's calls with
 the real default model on a short real clip (JFK's "ask not what your country can do for you",
-public domain, `tests/data/jfk.m4a`).
+public domain, `tests/data/jfk.m4a`). The pages' own rules for teams and sharing (what each part
+in a meeting lets a person do, where a shared meeting's page asks for it and which addresses are
+one, the words for whose it is and for the admins' openings, groups of one name told apart, what
+Enter in a search for people adds, the question of who can see it, with each recording starting
+at only me, and what the Record page sends for it) are run in Node where it is installed
+(`tests/test_sharing_pages.py`).
 
 The Record page itself is checked in a real browser by `tools/record_check.py` and, for a
 meeting on screen, `tools/meeting_check.py` (below), which are not part of the suite: they need Chrome.
@@ -3051,6 +3329,22 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   work, and their own glossary. Only oauth2-proxy's sign-out page is a stand-in; the server is
   given the sign-out address the chart gives it. `--shots DIR` saves screenshots. Needs PyJWT
   and cryptography, and Chrome or Chromium.
+- `tools/sharing_check.py`: the pages for teams and sharing in headless Chrome (muted), with the
+  stand-ins for the provider and its tokens that `tools/signin_check.py` has, and teams on, kept in
+  the stand-in for Keycloak's admin API of `tests/test_keycloak_teams.py`; everything else is the
+  server's own. First the single-user app, which shows none of them; then a team's owner on the
+  Teams page (adding a person found by the login search, the server's refusal to let a team's last
+  owner go, making an owner, taking somebody off, Enter in the search, making a team and one whose
+  name is taken), recording on the Record page with "Who can see it" set to her team, the question
+  again as it ends and the Record page back at *Only me* after it, and her Share panel, Enter in
+  its search too (nobody from what an earlier search found, nor where more than one is found);
+  somebody in the team finding the meeting under "Shared with you" and changing its title, without
+  Delete or Share; somebody it is shared with to view it, with nothing on its page to change it; an
+  admin opening it from a person's meetings on Settings, and its owner shown that he did; the
+  team's page left open when the share is taken away; and addresses under `#/shared/` that name no
+  meeting, which are no page and ask for nothing. It records, so it
+  is run under `flock /tmp/audiocool-browser-check.lock`. `--shots DIR` saves screenshots. Needs
+  PyJWT and cryptography, and Chrome or Chromium.
 - `tools/cluster_check.py`: a person's whole way through a deployment in headless Chrome
   (muted), one profile throughout: sent to the provider, a password typed, a meeting recorded
   from the fake microphone (the public-domain JFK clip) and transcribed, a phone's meeting with a
@@ -3128,6 +3422,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/tls.py` | the self-signed certificate for `--https-self-signed` |
 | `audiocool_desktop/auth.py` | sign-in through a provider: the token a request carries, its checks, the provider's keys, groups |
 | `audiocool_desktop/spaces.py` | each signed-in person's space: its folders, settings, pairing code and agent token; copying a single-user library in |
+| `audiocool_desktop/sharing.py` | meetings shared between people: the shares in a sidecar, what each role may do, the checks on a share, the admins' openings, the index of what is shared with whom |
 | `audiocool_desktop/model_volume.py` | filling a folder with the models for a server that doesn't download (a container's `/models`): fetching, checking, bundles |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
 | `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css`, `pcm-reader.js` (the capture straight from a track, in a worker) and `pcm-worklet.js` (the capture in an audio graph, on the browser's audio thread) |

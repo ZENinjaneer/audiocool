@@ -195,6 +195,20 @@
         }
       }
     },
+    "teams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "parentGroup": {"type": "string", "pattern": "^(/[^/\\s][^/]*)+/?$", "description": "Keycloak's full group path of the group teams are made under: /audiocool-teams."},
+        "creators": {"enum": ["users", "admins"], "description": "Who may make a team: anybody in the users group, or admins only."},
+        "maxPerPerson": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "The most teams one person makes; admins make any number."},
+        "clientId": {"type": "string", "pattern": "^\\S*$", "description": "The client at Keycloak, with a service account, that changes the teams."},
+        "existingSecret": {"$ref": "#/$defs/objectName"},
+        "secretKey": {"$ref": "#/$defs/fileKey", "minLength": 1},
+        "keycloakUrl": {"type": "string", "pattern": "^(https?://[^/?#@:\\s][^/?#@\\s]*(/[^?#\\s]*)?)?$", "description": "Keycloak's address as the server reaches it, before /realms. Empty: the issuer's."}
+      }
+    },
     "oauth2Proxy": {
       "type": "object",
       "additionalProperties": false,

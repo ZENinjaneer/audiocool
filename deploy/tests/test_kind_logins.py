@@ -25,15 +25,16 @@ PYTHONS = [sys.executable] + [p for p in {shutil.which("python3"), "/usr/bin/pyt
 def fill(tmp_path: Path, logins: Path | None, python: str = sys.executable) -> subprocess.CompletedProcess:
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
-    for name in ("ada-password", "grace-password", "mallory-password", "client-secret"):
+    for name in ("ada-password", "grace-password", "mallory-password", "client-secret", "teams-client-secret"):
         (state / name).write_text(name[0] * 32)
     return subprocess.run([python, "-I", str(KIND / "fill-realm.py"), str(state), "28480", *([str(logins)] if logins else [])],
                           input=(KIND / "realm.json").read_text(), capture_output=True, text=True, timeout=60)
 
 
 def users(done: subprocess.CompletedProcess) -> dict[str, dict]:
+    """The realm's people (the service account of AudioCool's teams client is none)."""
     assert done.returncode == 0, done.stderr
-    return {u["username"]: u for u in json.loads(done.stdout)["users"]}
+    return {u["username"]: u for u in json.loads(done.stdout)["users"] if "serviceAccountClientId" not in u}
 
 
 def logins_file(tmp_path: Path, *logins: dict) -> Path:

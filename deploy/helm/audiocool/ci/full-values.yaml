@@ -60,3 +60,10 @@ networkPolicy:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: sso
+teams:
+  enabled: true
+  parentGroup: /audiocool-teams
+  creators: admins
+  maxPerPerson: 50
+  existingSecret: audiocool-teams
+  keycloakUrl: https://keycloak.sso.svc:8443

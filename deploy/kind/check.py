@@ -5,9 +5,13 @@ without signing in, as each of the test realm's people, and with a forged sessio
 it checks that people are kept apart through the whole stack: ada and grace each send a meeting
 from their phone's own code, and each sees only their own, by page, phone code, agent token and
 command-line token; admin rights come with the browser's sign-in only; mallory gets nothing.
-Last, ada signs out, and her browser is asked for a password again (Keycloak's session ended
-with the proxy's), and grace, signing in next on it, has her own space. Only Python's standard
-library; the names *.audiocool.test are sent to 127.0.0.1 here.
+Then teams, the realm's groups that AudioCool changes through Keycloak's admin API (teams()),
+and a meeting shared by its owner, with a person and with a team, and opened by an admin
+(shared()), and Keycloak's admin API as the realm's people can reach it, which changes none of the
+groups that matter for them (guarded()). Last, ada signs out, and her browser is asked for a
+password again (Keycloak's session ended with the proxy's), and grace, signing in next on it, has
+her own space. Only Python's standard library; the names *.audiocool.test are sent to 127.0.0.1
+here.
 
     python3 -I check.py --state DIR --app http://audiocool.audiocool.test:28480 \\
         --issuer http://keycloak...:28481/realms/demo --clip desktop/tests/data/jfk.m4a
@@ -33,6 +37,8 @@ are known to work:
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import html
 import http.cookiejar
 import json
@@ -238,6 +244,9 @@ def main() -> int:
     check(url.startswith(issuer) and "<title>AudioCool Desktop</title>" not in body, f"a wrong password stays at Keycloak ({status})")
 
     sid, word = kept_apart(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes())
+    teams(app, issuer, browsers, lambda user: cli_token(issuer, user, password[user]), args.state / "teams-client-secret")
+    shared(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes())
+    guarded(issuer, password, (args.state / "keycloak-admin").read_text().strip())
     signed_out(app, issuer, browsers["ada"], password, sid, word)
     return summary()
 
@@ -449,6 +458,528 @@ def transcribed_apart(call: Callable[..., tuple[int, dict]], sid: str, meeting: 
           f"its transcript has {len(lines)} lines, each one voice's, of {len({v for _, v in said})} voices, "
           f"{timed} of them with their words' times")
     check(together > 0, f"and where people talk at once, lines of two voices go on at the same time ({together} pairs)")
+
+
+#: The realm's groups and people by name, with the ids realm.json gives them.
+REALM = json.loads(Path(__file__).with_name("realm.json").read_text())
+GROUP = {g["name"]: g["id"] for g in REALM["groups"]}
+PERSON = {u["username"]: u["id"] for u in REALM["users"] if "id" in u}
+
+
+def claims_of(token: str | None) -> dict:
+    """What a token says (its payload, unchecked: only to see which groups it names)."""
+    try:
+        payload = token.split(".")[1]  # type: ignore[union-attr]
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (AttributeError, IndexError, ValueError):
+        return {}
+
+
+def teams(app: str, issuer: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | None], secret_file: Path) -> None:
+    """Teams, kept as the realm's groups under /audiocool-teams and changed by AudioCool through
+    Keycloak's admin API (teams.py), through the whole stack: ada makes a team and puts grace on
+    it; grace sees it, and her next token names it; ada makes grace an owner; nobody takes off its
+    last owner; a member who is no owner changes nobody; no group outside the parent is changed
+    from AudioCool; mallory gets nothing; an admin deletes the team. Then Keycloak itself, asked
+    with the teams client's own secret, refuses that client the users and admins groups, the
+    parent's own members, other-team and anybody outside the users group."""
+    ui = {"X-AudioCool": "1", "Content-Type": "application/json"}
+    ada, grace, mallory = PERSON["ada"], PERSON["grace"], PERSON["mallory"]
+
+    def call(user: str, path: str, method: str = "GET", body: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode() if body is not None else (b"" if method != "GET" else None)
+        status, _, text = browsers[user].one(app + path, headers=ui, method=method, body=data)
+        try:
+            return status, (json.loads(text) if text.strip() else {})
+        except ValueError:
+            return status, {"error": text.strip()[:120]}
+
+    def roles(team: dict) -> list[str]:
+        return sorted(f"{m['username']}{' (owner)' if m.get('owner') else ''}" for m in team.get("members", []))
+
+    name = f"check {secrets.token_hex(3)}"
+    path = f"/audiocool-teams/{name}"
+    status, made = call("ada", "/ui/api/teams", "POST", {"name": name})
+    check(status == 201 and made.get("path") == path and roles(made) == ["ada (owner)"],
+          f"ada makes the team {path}, its first owner ({status} {made.get('error', '')})")
+    if status != 201:
+        return
+    team = made["id"]
+    # The same name, however it is written, is the same team's: in capitals, and in the
+    # full-width letters of East Asian type, which Unicode's compatibility form makes the same.
+    wide = "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in name)
+    for same in (name.upper(), wide):
+        status, said = call("grace", "/ui/api/teams", "POST", {"name": same})
+        check(status == 409, f"grace can't make a team called {same!r}: it is the same name ({status} {said.get('error', '')})")
+    status, found = call("ada", "/ui/api/logins?q=gra")
+    check(status == 200 and [p["username"] for p in found.get("people", [])] == ["grace"], f"ada's login search finds grace ({status})")
+    status, found = call("ada", "/ui/api/logins?q=mallory")
+    check(status == 200 and found.get("people") == [], f"... and not mallory, who isn't in the users group ({status})")
+    status, found = call("ada", "/ui/api/logins?q=" + urllib.parse.quote("@audiocool.test"))
+    check(status == 200 and found.get("people") == [], f"... nor anybody by a part of their address ({status} {len(found.get('people', []))})")
+    status, found = call("ada", "/ui/api/logins?q=" + urllib.parse.quote("Grace@audiocool.test"))
+    check(status == 200 and [p["username"] for p in found.get("people", [])] == ["grace"], f"... but grace by her whole address ({status})")
+    status, answer = call("ada", f"/ui/api/teams/{team}/members", "POST", {"user": grace})
+    check(status == 200 and roles(answer) == ["ada (owner)", "grace"], f"ada puts grace on the team ({status}: {roles(answer)})")
+
+    # Grace sees it: at once by Keycloak's word, and in her next token (as the proxy's refresh gets one).
+    status, listed = call("grace", "/ui/api/teams")
+    mine = [t for t in listed.get("teams", []) if t.get("id") == team]
+    check(status == 200 and len(mine) == 1 and mine[0]["member"] and not mine[0]["owner"] and mine[0]["members"] == 2,
+          f"grace's page lists the team, she a member and no owner ({status})")
+    check(path in claims_of(cli("grace")).get("groups", []), "grace's next token names the team among her groups")
+    status, said = call("grace", f"/ui/api/teams/{team}/members", "POST", {"user": grace, "owner": True})
+    check(status == 403, f"grace, no owner, can't make herself one ({status} {said.get('error', '')})")
+    status, said = call("grace", f"/ui/api/teams/{team}/members/{ada}", "DELETE")
+    check(status == 403, f"... nor take ada off the team ({status})")
+
+    # The last owner.
+    status, said = call("ada", f"/ui/api/teams/{team}/members/{ada}", "DELETE")
+    check(status == 409 and "last owner" in said.get("error", ""), f"ada, its last owner, can't leave it ({status} {said.get('error', '')})")
+    status, said = call("ada", f"/ui/api/teams/{team}/members", "POST", {"user": ada, "owner": False})
+    check(status == 409, f"... nor stop being an owner ({status})")
+    status, answer = call("ada", f"/ui/api/teams/{team}/members", "POST", {"user": grace, "owner": True})
+    check(status == 200 and [o["username"] for o in answer.get("owners", [])] == ["ada", "grace"], f"ada makes grace an owner ({status})")
+    status, answer = call("grace", f"/ui/api/teams/{team}/members", "POST", {"user": ada, "owner": False})
+    check(status == 200 and roles(answer) == ["ada", "grace (owner)"], f"grace, an owner now, makes ada a member only ({status}: {roles(answer)})")
+    status, said = call("grace", f"/ui/api/teams/{team}/members/{grace}", "DELETE")
+    check(status == 409, f"grace, its last owner now, can't leave it ({status})")
+
+    # Mallory, and people and groups outside what AudioCool may change.
+    status, _, body = browsers["mallory"].one(app + "/ui/api/teams", headers=ui)
+    check(status in (401, 403) and name not in body, f"mallory's browser gets nothing of teams ({status})")
+    mallory_cli = cli("mallory") or "x"
+    for method, where in (("GET", "/ui/api/logins?q=a"), ("POST", "/ui/api/teams"), ("POST", f"/ui/api/teams/{team}/members")):
+        status, _, body = Browser().one(app + where, headers={**ui, "Authorization": f"Bearer {mallory_cli}"}, method=method,
+                                        body=json.dumps({"name": "mallory's", "user": mallory}).encode() if method == "POST" else None)
+        check(status in (401, 403) and "grace" not in body, f"mallory's token gets nothing at {method} {where.split('?')[0]} ({status})")
+    status, said = call("grace", f"/ui/api/teams/{team}/members", "POST", {"user": mallory})
+    check(status == 404 and said.get("error") == "no such login",
+          f"grace can't put mallory on the team, and isn't told she is a login: she isn't in the users group ({status} {said.get('error', '')})")
+    for group in ("audiocool-admins", "audiocool-users", "audiocool-teams", "other-team"):
+        status, _ = call("ada", f"/ui/api/teams/{GROUP[group]}/members", "POST", {"user": grace, "owner": True})
+        gone, _ = call("ada", f"/ui/api/teams/{GROUP[group]}/members/{ada}", "DELETE")
+        check(status == 404 and gone == 404, f"ada, an admin, can change nobody in /{group} from AudioCool ({status}, {gone})")
+
+    # Keycloak's own refusals, to the teams client with its secret (read from the state folder).
+    base = issuer.rsplit("/realms/", 1)[0]
+    realm = issuer.rsplit("/realms/", 1)[1]
+    status, _, body = Browser().one(issuer + "/protocol/openid-connect/token", {
+        "grant_type": "client_credentials", "client_id": "audiocool-teams", "client_secret": secret_file.read_text().strip()})
+    token = json.loads(body).get("access_token") if status == 200 else None
+    check(token is not None, f"the teams client signs in at Keycloak with its secret ({status})")
+    if token:
+        def admin_api(method: str, where: str, body: dict | None = None) -> tuple[int, str]:
+            status, _, text = Browser().one(f"{base}/admin/realms/{realm}{where}", method=method,
+                                            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                                            body=json.dumps(body).encode() if body is not None else (b"" if method != "GET" else None))
+            return status, text
+        for group in ("audiocool-admins", "audiocool-users", "audiocool-teams", "other-team"):
+            status, _ = admin_api("PUT", f"/users/{grace}/groups/{GROUP[group]}")
+            check(status == 403, f"Keycloak refuses the teams client grace into /{group} ({status})")
+        status, _ = admin_api("DELETE", f"/users/{ada}/groups/{GROUP['audiocool-admins']}")
+        check(status == 403, f"... and ada out of /audiocool-admins ({status})")
+        status, _ = admin_api("PUT", f"/users/{mallory}/groups/{team}")
+        check(status == 403, f"... and mallory, who isn't in the users group, onto the team ({status})")
+        status, _ = admin_api("POST", f"/groups/{GROUP['audiocool-users']}/children", {"name": f"check {secrets.token_hex(3)}"})
+        check(status == 403, f"... and a group of its own under /audiocool-users ({status})")
+        status, text = admin_api("GET", f"/groups/{team}")
+        kept = (json.loads(text).get("attributes") or {}) if status == 200 else {}
+        check(kept.get("audiocool.createdBy") == [ada] and re.fullmatch(r"[0-9a-f]{64}", (kept.get("audiocool.nameKey") or [""])[0]),
+              f"the team's group keeps who made it, ada, and its name's key ({status})")
+        status, text = admin_api("GET", f"/users/{grace}/groups")
+        paths = sorted(g.get("path") for g in json.loads(text)) if status == 200 else []
+        # Teams of others under the parent are let be: another check (the pages', from a browser)
+        # may have put grace on one of its own meanwhile. The parent itself and every group outside
+        # it count.
+        others = [p for p in paths if p.startswith("/audiocool-teams/") and p.split("/")[2] != name]
+        mine = [p for p in paths if p not in others]
+        check(mine == sorted(["/audiocool-users", path, f"{path}/owners"]),
+              f"grace is in the users group and the team only ({mine}{f'; teams of others let be: {others}' if others else ''})")
+
+    # Only an admin deletes a team.
+    status, said = call("grace", f"/ui/api/teams/{team}", "DELETE")
+    check(status == 403, f"grace, an owner, can't delete the team ({status} {said.get('error', '')})")
+    status, _ = call("ada", f"/ui/api/teams/{team}", "DELETE")
+    gone, _ = call("grace", f"/ui/api/teams/{team}")
+    check(status == 204 and gone == 404, f"ada, an admin, deletes it, and grace has it no more ({status}, {gone})")
+
+
+#: The realm's groups that matter and the parent of teams (realm.json), each with the group the
+#: checks try to move it under: nobody of the realm changes them through Keycloak's admin API but
+#: Keycloak's own administrator, AudioCool's teams client included (teams()).
+GUARDED = {"audiocool-users": "audiocool-admins", "audiocool-admins": "audiocool-users",
+           "other-team": "audiocool-admins", "audiocool-teams": "audiocool-users"}
+
+
+def console_token(issuer: str, user: str, password: str) -> tuple[str | None, str]:
+    """A person's token for Keycloak's admin API, as the realm's admin console gets one for anybody
+    who signs in at it (the authorization code flow with PKCE, at Keycloak's own client of the
+    console): the token, or None, and how it went."""
+    base, realm = issuer.rsplit("/realms/", 1)
+    redirect = f"{base}/admin/{realm}/console/"
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    b = Browser()
+    status, _, body = b.one(issuer + "/protocol/openid-connect/auth?" + urllib.parse.urlencode({
+        "client_id": "security-admin-console", "redirect_uri": redirect, "response_type": "code", "scope": "openid",
+        "state": secrets.token_hex(8), "code_challenge": challenge, "code_challenge_method": "S256"}))
+    form = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', body)
+    if status != 200 or form is None:
+        return None, f"no sign-in form: {status}"
+    status, headers, _ = b.one(html.unescape(form.group(1)), {"username": user, "password": password, "credentialId": ""})
+    location = headers.get("Location") or headers.get("location") or ""
+    code = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query).get("code", [""])[0]
+    if status not in (302, 303) or not location.startswith(redirect) or not code:
+        return None, f"no code: {status}"
+    status, _, body = b.one(issuer + "/protocol/openid-connect/token", {
+        "grant_type": "authorization_code", "client_id": "security-admin-console", "code": code, "redirect_uri": redirect,
+        "code_verifier": verifier})
+    return (json.loads(body).get("access_token") if status == 200 else None), str(status)
+
+
+def guarded(issuer: str, password: dict[str, str], admin_password: str) -> None:
+    """Keycloak's admin API, as the realm's people can reach it. The realm's command-line client
+    (admin-cli) takes nobody's password. Any login may sign in at the realm's admin console, whose
+    token is one for the admin API; with it neither grace nor mallory reads who is in the users
+    group, or changes a group of GUARDED: none made under one, none renamed or moved, nobody put
+    in or taken out. A permission of the realm that denied with a negative policy alone would let
+    them (it permits everybody that policy doesn't name). Keycloak's own administrator still does
+    each. What a refusal missed is put back as it was, and the check's own login and groups go."""
+    base, realm = issuer.rsplit("/realms/", 1)
+    run = secrets.token_hex(3)
+
+    def api(token: str, method: str, where: str, body: dict | None = None) -> tuple[int, str, str]:
+        """The answer's status and text, and the id of what it made (201's Location)."""
+        status, headers, text = Browser().one(f"{base}/admin/realms/{realm}{where}", method=method,
+                                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                                              body=json.dumps(body).encode() if body is not None else (b"" if method in ("POST", "PUT") else None))
+        made = (headers.get("Location") or headers.get("location") or "").rstrip("/").rsplit("/", 1)[-1] if status == 201 else ""
+        return status, text, made
+
+    tokens = []
+    for user in ("grace", "mallory"):
+        status, _, body = Browser().one(issuer + "/protocol/openid-connect/token", {
+            "grant_type": "password", "client_id": "admin-cli", "username": user, "password": password[user]})
+        given = json.loads(body).get("access_token") if status == 200 else None
+        check(given is None, f"the realm's admin-cli takes no password: {user}'s gets no token for Keycloak's admin API ({status})")
+        if given:
+            tokens.append((f"{user}'s admin-cli token", user, given))
+    status, _, body = Browser().one(base + "/realms/master/protocol/openid-connect/token", {
+        "grant_type": "password", "client_id": "admin-cli", "username": "admin", "password": admin_password})
+    root = json.loads(body).get("access_token") if status == 200 else None
+    check(root is not None, f"Keycloak's own administrator signs in at the master realm ({status})")
+    if root is None:
+        return
+    ids = {}
+    for name in GUARDED:
+        status, text, _ = api(root, "GET", f"/group-by-path/{name}")
+        ids[name] = json.loads(text).get("id") if status == 200 else None
+
+    def person(username: str) -> str | None:
+        status, text, _ = api(root, "GET", "/users?" + urllib.parse.urlencode({"username": username, "exact": "true"}))
+        found = [u["id"] for u in (json.loads(text) if status == 200 else []) if u.get("username") == username]
+        return found[0] if found else None
+
+    me = {user: person(user) for user in ("ada", "grace", "mallory")}
+    # A login of the check's own, switched off and without a password, to put in groups and take out.
+    status, _, nobody = api(root, "POST", "/users", {"username": f"check-{run}", "enabled": False})
+    check(all(ids.values()) and all(me.values()) and status == 201 and nobody,
+          f"the realm has the groups {', '.join('/' + n for n in GUARDED)}, its people, and a login of the check's own ({status})")
+    if not (all(ids.values()) and all(me.values()) and nobody):
+        return
+    undo: list[tuple] = []
+    try:
+        for user in ("grace", "mallory"):
+            token, how = console_token(issuer, user, password[user])
+            check(token is not None, f"{user} signs in at the realm's admin console, and so has a token for Keycloak's admin API ({how})")
+            if token:
+                tokens.append((f"{user}'s console token", user, token))
+        for n, (who, user, token) in enumerate(tokens):
+            status, _, _ = api(token, "GET", f"/groups/{ids['audiocool-users']}/members")
+            check(status == 403, f"Keycloak's admin API doesn't tell {who} who is in /audiocool-users ({status})")
+            for name, under in GUARDED.items():
+                group, said = ids[name], []
+                status, _, child = api(token, "POST", f"/groups/{group}/children", {"name": f"check {run} {n}"})
+                said.append(status)
+                if child:
+                    undo.append(("DELETE", f"/groups/{child}"))
+                said.append(api(token, "PUT", f"/groups/{group}", {"name": name})[0])
+                status, _, _ = api(token, "POST", f"/groups/{ids[under]}/children", {"id": group, "name": name})
+                said.append(status)
+                if status in (201, 204):
+                    undo.append(("POST", "/groups", {"id": group, "name": name}))  # back at the top
+                status, _, _ = api(token, "PUT", f"/users/{nobody}/groups/{group}")
+                said.append(status)
+                if status == 204:
+                    undo.append(("DELETE", f"/users/{nobody}/groups/{group}"))
+                check(said == [403] * 4, f"Keycloak refuses {who} /{name}: a group made under it, its name set, it moved "
+                                         f"under /{under}, a login put in ({', '.join(map(str, said))})")
+            status, _, _ = api(token, "PUT", f"/users/{me[user]}/groups/{ids['audiocool-admins']}")
+            if status == 204:
+                undo.append(("DELETE", f"/users/{me[user]}/groups/{ids['audiocool-admins']}"))
+            out, _, _ = api(token, "DELETE", f"/users/{me['ada']}/groups/{ids['audiocool-admins']}")
+            if out == 204:
+                undo.append(("PUT", f"/users/{me['ada']}/groups/{ids['audiocool-admins']}"))
+            check(status == 403 and out == 403, f"... and {user} into /audiocool-admins, and ada out of it ({status}, {out})")
+    finally:
+        for step in reversed(undo):
+            api(root, *step)
+    if undo:
+        print(f"     (what was changed that shouldn't have been is put back: {len(undo)} changes)", flush=True)
+
+    # Keycloak's own administrator: a group made under each, its name set, the one made moved
+    # under another, the check's login put in and taken out, the group made deleted.
+    try:
+        for name, under in GUARDED.items():
+            group, said = ids[name], []
+            status, _, child = api(root, "POST", f"/groups/{group}/children", {"name": f"check {run}"})
+            said.append(status)
+            said.append(api(root, "PUT", f"/groups/{group}", {"name": name})[0])
+            said.append(api(root, "POST", f"/groups/{ids[under]}/children", {"id": child, "name": f"check {run}"})[0] if child else 0)
+            said.append(api(root, "PUT", f"/users/{nobody}/groups/{group}")[0])
+            said.append(api(root, "DELETE", f"/users/{nobody}/groups/{group}")[0])
+            said.append(api(root, "DELETE", f"/groups/{child}")[0] if child else 0)
+            check(said == [201, 204, 204, 204, 204, 204], f"Keycloak's own administrator still changes /{name}: a group made under it, "
+                                                          f"its name set, that group moved under /{under}, a login put in and taken out "
+                                                          f"({', '.join(map(str, said))})")
+        # As they were: each at the top, by its name, the same group.
+        same = {name: api(root, "GET", f"/group-by-path/{name}") for name in GUARDED}
+        same = [n for n, (status, text, _) in same.items() if status != 200 or json.loads(text).get("id") != ids[n]]
+        check(not same, f"the groups are as they were, each at the top of the realm by its name ({same or 'all'})")
+    finally:
+        api(root, "DELETE", f"/users/{nobody}")
+
+
+#: How long the check waits for the server to transcribe the clip it imports, on the CPU.
+TRANSCRIBED_WITHIN = 300
+#: How long it waits for an agent to see what is shared with its owner's team: the server keeps
+#: an answer of Keycloak's about a person's groups for a minute (teams.GROUPS_FRESH), and the
+#: run's earlier checks of grace's agent (kept_apart) asked for hers a few seconds before.
+GROUPS_WITHIN = 90
+
+
+def shared(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | None], clip: bytes) -> None:
+    """Sharing a meeting (sharing.py), through the whole stack. Ada imports the public-domain clip,
+    which the server transcribes, and shares the meeting with grace by name as a viewer: grace
+    lists it, reads it, its sound and its words, and changes nothing. Then as an editor: grace
+    changes its title, and neither deletes it nor changes whom it is shared with. Then with a team
+    the check makes instead, by a token of ada's that names it: grace sees it through the team
+    with a token that names it, and her agent token sees it by her groups at Keycloak (within the
+    minute the server keeps them). Taken back, it is not there for grace (404). Mallory gets
+    nothing of it anywhere. Ada, an admin, opens a meeting of grace's: grace's answer shows it
+    (adminOpens), and ada's doesn't. Everything the check makes is deleted at the end."""
+    run = secrets.token_hex(3)
+    ui = {"X-AudioCool": "1"}
+
+    def answer(status: int, text: str) -> tuple[int, dict]:
+        try:
+            return status, (json.loads(text) if text.strip() else {})
+        except ValueError:
+            return status, {"error": text.strip()[:120]}
+
+    def page(user: str, path: str, method: str = "GET", body: dict | None = None, raw: bytes | None = None,
+             headers: dict | None = None) -> tuple[int, dict]:
+        """As ``user``'s browser (their session at the proxy)."""
+        headers = {**ui, **(headers or {})}
+        if body is not None:
+            raw, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        status, _, text = browsers[user].one(app + path, headers=headers, method=method,
+                                             body=raw if raw is not None else (b"" if method != "GET" else None))
+        return answer(status, text)
+
+    def bearer(token: str | None, path: str, method: str = "GET", body: dict | None = None) -> tuple[int, dict]:
+        """With ``token`` (a command-line token, as a script holds one)."""
+        headers = {**ui, "Authorization": f"Bearer {token or 'x'}"}
+        raw = None
+        if body is not None:
+            raw, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        status, _, text = Browser().one(app + path, headers=headers, method=method,
+                                        body=raw if raw is not None else (b"" if method != "GET" else None))
+        return answer(status, text)
+
+    def mcp(token: str, tool: str, arguments: dict) -> dict:
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        status, _, text = Browser().one(app + "/mcp", method="POST", body=json.dumps(message).encode(), headers={
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+        return answer(status, text)[1].get("result", {}) if status == 200 else {}
+
+    def share(token_or_user: str, sid: str, shares: list[dict], by_token: bool = False) -> tuple[int, dict]:
+        where = f"/ui/api/sessions/{sid}/sharing"
+        return (bearer(token_or_user, where, "PUT", {"shares": shares}) if by_token
+                else page(token_or_user, where, "PUT", {"shares": shares}))
+
+    def words(meeting: dict) -> str:
+        return " ".join(line.get("t", "") for r in (meeting.get("session") or {}).get("recordings", [])
+                        for line in (r.get("transcript") or []) if isinstance(line, dict))
+
+    made: dict[str, str] = {}  # what to delete at the end: ada's meeting, grace's, the team
+    try:
+        # Ada's meeting: the clip imported (a file the library has already gives that meeting).
+        status, imported = page("ada", f"/ui/api/import/media?name=kind-share-{run}.m4a&transcribe=1", "POST", raw=clip,
+                                headers={"Content-Type": "application/octet-stream"})
+        sid = imported.get("id")
+        check(status in (200, 201) and bool(sid), f"ada imports the public-domain clip as a meeting of hers ({status} {imported.get('error', '')})")
+        if not sid:
+            return
+        made["ada"] = sid
+        deadline = time.monotonic() + TRANSCRIBED_WITHIN
+        while True:
+            status, mine = page("ada", f"/ui/api/sessions/{sid}")
+            if words(mine).strip() or time.monotonic() > deadline or status != 200:
+                break
+            time.sleep(3)
+        access = mine.get("access") or {}
+        space = access.get("space")
+        check(status == 200 and access.get("role") == "owner" and access.get("mayManage") is True and bool(space),
+              f"... it is hers to manage, in her space ({status}: {access.get('role')})")
+        heard = words(mine)
+        check("country" in heard.lower(), f"... and the server transcribed it ({heard[:60]!r})")
+        if not space:
+            return
+        there = f"/ui/api/shared/{space}/{sid}"
+        grace, ada = PERSON["grace"], PERSON["ada"]
+
+        # Not shared yet: grace can't tell it is there.
+        status, _ = page("grace", there)
+        listed, found = page("grace", "/ui/api/shared")
+        check(status == 404 and listed == 200 and sid not in json.dumps(found), f"before it is shared, grace neither lists nor opens it ({listed}, {status})")
+
+        # With grace by name, as a viewer.
+        status, said = share("ada", sid, [{"kind": "person", "subject": grace, "role": "viewer"}])
+        kept = said.get("shares", [])
+        check(status == 200 and [(s.get("subject"), s.get("role"), s.get("username"), s.get("by")) for s in kept] == [(grace, "viewer", "grace", ada)],
+              f"ada shares it with grace, as a viewer ({status} {said.get('error', '')})")
+        status, found = page("grace", "/ui/api/shared")
+        listed = [m for m in found.get("sessions", []) if m.get("id") == sid]
+        check(status == 200 and len(listed) == 1 and listed[0].get("space") == space and listed[0].get("role") == "viewer"
+              and listed[0].get("via") == "person" and (listed[0].get("owner") or {}).get("username") == "ada",
+              f"grace lists it among the meetings shared with her: ada's, as a viewer ({status})")
+        status, hers = page("grace", there)
+        seen = hers.get("access") or {}
+        check(status == 200 and seen.get("role") == "viewer" and seen.get("mayEdit") is False and seen.get("mayManage") is False
+              and "country" in words(hers).lower() and "adminOpens" not in hers and hers.get("folder") is None,
+              f"grace reads it and its words, as a viewer, without what is its owner's alone ({status}: {seen.get('role')})")
+        recording = (((hers.get("session") or {}).get("recordings") or [{}])[0]).get("id", "r1")
+        status, _, sound = browsers["grace"].one(app + f"{there}/audio/{recording}", headers=ui)
+        check(status in (200, 206) and len(sound) > 1000, f"... and its sound ({status}, {len(sound)} characters)")
+        status, hits = page("grace", "/ui/api/search?q=country")
+        ours = [h for h in hits.get("hits", []) if isinstance(h, dict) and (h.get("shared") or {}).get("space") == space
+                and h.get("sessionId") == sid]
+        check(status == 200 and bool(ours) and (ours[0].get("shared") or {}).get("role") == "viewer",
+              f"... and her search finds its words, marked as shared with her ({status}, {len(ours)} hits)")
+        for method, rest, body in (("PATCH", "", {"title": f"Grace's {run}"}), ("DELETE", "", None),
+                                   ("PUT", "/sharing", {"shares": []}), ("GET", "/sharing", None)):
+            status, said = page("grace", there + rest, method, body)
+            check(status == 403, f"grace, a viewer, can't {method} {rest or 'the meeting'} ({status} {said.get('error', '')})")
+        status, _ = page("grace", f"/ui/api/sessions/{sid}")
+        check(status == 404, f"it isn't in grace's own space ({status})")
+
+        # As an editor.
+        status, said = share("ada", sid, [{"kind": "person", "subject": grace, "role": "editor"}])
+        check(status == 200 and [s.get("role") for s in said.get("shares", [])] == ["editor"], f"ada makes grace an editor of it ({status})")
+        status, hers = page("grace", there, "PATCH", {"title": f"Grace's title {run}"})
+        _, mine = page("ada", f"/ui/api/sessions/{sid}")
+        check(status == 200 and (hers.get("access") or {}).get("mayEdit") is True
+              and (mine.get("session") or {}).get("title") == f"Grace's title {run}",
+              f"grace, an editor, changes its title, and ada's meeting has it ({status})")
+        for method, rest, body in (("DELETE", "", None), ("PUT", "/sharing", {"shares": []})):
+            status, said = page("grace", there + rest, method, body)
+            check(status == 403, f"... and can't {method} {rest or 'it'} ({status} {said.get('error', '')})")
+        _, still = page("ada", f"/ui/api/sessions/{sid}/sharing")
+        check([s.get("subject") for s in still.get("shares", [])] == [grace], "... which is still shared with her alone")
+
+        # Mallory, while it is shared, gets nothing of it.
+        mallory_cli = cli("mallory")
+        for path in ("/ui/api/shared", there, f"{there}/audio/r1", "/ui/api/search?q=country"):
+            status, said = bearer(mallory_cli, path)
+            check(status in (401, 403) and sid not in json.dumps(said), f"mallory's token gets nothing at {path.split('?')[0]} ({status})")
+        status, _, body = browsers["mallory"].one(app + there, headers=ui)
+        check(status in (401, 403) and "country" not in body, f"mallory's browser gets nothing of it ({status})")
+
+        # With a team instead, which the check makes, by a token of ada's that names it (her
+        # browser's names the groups she was in as it was signed in, until the proxy renews it).
+        name = f"check {run}"
+        status, team = page("ada", "/ui/api/teams", "POST", {"name": name})
+        if status == 201:
+            made["team"] = team["id"]
+        status, put = page("ada", f"/ui/api/teams/{team.get('id')}/members", "POST", {"user": grace})
+        path = team.get("path", "")
+        check(status == 200 and path == f"/audiocool-teams/{name}", f"ada makes the team {path} and puts grace on it ({status})")
+        ada_cli = cli("ada")
+        check(path in claims_of(ada_cli).get("groups", []), "ada's next token names the team")
+        status, said = share(ada_cli or "x", sid, [{"kind": "group", "path": path, "role": "viewer"}], by_token=True)
+        check(status == 200 and [(s.get("kind"), s.get("path"), s.get("name")) for s in said.get("shares", [])] == [("group", path, name)],
+              f"ada shares it with the team instead, as a viewer ({status} {said.get('error', '')})")
+        status, said = page("grace", "/ui/api/teams")  # (a team she is on, by Keycloak's word now)
+        grace_cli = cli("grace")
+        check(path in claims_of(grace_cli).get("groups", []), "grace's next token names the team")
+        status, found = bearer(grace_cli, "/ui/api/shared")
+        listed = [m for m in found.get("sessions", []) if m.get("id") == sid]
+        check(status == 200 and len(listed) == 1 and listed[0].get("via") == path and listed[0].get("role") == "viewer",
+              f"with that token grace lists it, shared with her through the team ({status}: via {listed[0].get('via') if listed else None})")
+        status, hers = bearer(grace_cli, there)
+        check(status == 200 and (hers.get("access") or {}).get("via") == path, f"... and reads it ({status})")
+        status, said = bearer(grace_cli, there, "PATCH", {"title": f"Grace's again {run}"})
+        check(status == 403, f"... and, a viewer again, can't change it ({status})")
+
+        # Grace's agent token, which names no groups: the server asks Keycloak for hers
+        # (teams.current_groups), an answer at most a minute old.
+        status, agent = page("grace", "/ui/api/agents/token", "POST")
+        token = agent.get("token")
+        check(status == 200 and bool(token), f"grace has an agent token ({status})")
+        meeting, waited, listed = f"{space}/{sid}", time.monotonic(), []
+        while token:
+            # By a word of its title (the run's), as the list gives 20 at a time and earlier runs'
+            # meetings stay.
+            asked = mcp(token, "list_meetings", {"query": run, "limit": 200})
+            listed = [m for m in (asked.get("structuredContent") or {}).get("meetings", []) if m.get("id") == meeting]
+            if listed or time.monotonic() - waited > GROUPS_WITHIN:
+                break
+            time.sleep(5)
+        opened = mcp(token, "get_meeting", {"meeting": meeting}) if token else {}
+        check(bool(listed) and (listed[0].get("shared") or {}).get("role") == "viewer" and opened.get("isError") is False,
+              f"grace's agent token lists and opens it, by her groups at Keycloak (within {time.monotonic() - waited:.0f} s)")
+
+        # Taken back.
+        status, said = share("ada", sid, [])
+        check(status == 200 and said.get("shares") == [], f"ada takes it back ({status})")
+        status, _ = bearer(grace_cli, there)
+        _, found = bearer(grace_cli, "/ui/api/shared")
+        check(status == 404 and sid not in json.dumps(found), f"grace gets 404 for it, and lists it no more ({status})")
+        gone = mcp(token, "get_meeting", {"meeting": meeting}) if token else {}
+        check(not token or gone.get("isError") is True, "... nor does her agent token have it")
+
+        # Ada, an admin, opens a meeting of grace's: the trail is grace's to see.
+        status, imported = page("grace", f"/ui/api/import/media?name=kind-grace-{run}.m4a&transcribe=0", "POST", raw=clip,
+                                headers={"Content-Type": "application/octet-stream"})
+        own = imported.get("id")
+        if own:
+            made["grace"] = own
+        _, accounts = page("ada", "/ui/api/admin/accounts")
+        key = next((a.get("key") for a in accounts.get("accounts", []) if a.get("username") == "grace"), None)
+        status, listed = page("ada", f"/ui/api/admin/accounts/{key}/sessions")
+        entry = next((s for s in listed.get("sessions", []) if s.get("id") == own), {})
+        check(bool(own) and status == 200 and entry.get("space") == key and "title" not in entry,
+              f"ada, an admin, finds grace's meeting among hers, without its title ({status})")
+        status, hers = page("ada", f"/ui/api/shared/{key}/{own}")
+        seen = hers.get("access") or {}
+        check(status == 200 and seen.get("role") == "admin" and seen.get("mayEdit") is False and "adminOpens" not in hers,
+              f"ada opens it as an admin, and her answer has no adminOpens ({status}: {seen.get('role')})")
+        status, said = page("ada", f"/ui/api/shared/{key}/{own}", "PATCH", {"title": f"Ada's {run}"})
+        check(status == 403, f"... and can't change what is in it ({status})")
+        status, mine = page("grace", f"/ui/api/sessions/{own}")
+        opens = mine.get("adminOpens") or []
+        check(status == 200 and any(o.get("subject") == ada and o.get("username") == "ada" for o in opens),
+              f"grace's answer for it says ada opened it ({status}: {[o.get('username') for o in opens]})")
+    finally:
+        for who, what in (("ada", made.get("ada")), ("grace", made.get("grace"))):
+            if what:
+                status, _ = page(who, f"/ui/api/sessions/{what}", "DELETE")
+                check(status in (200, 204), f"{who}'s meeting {what} is deleted ({status})")
+        if made.get("team"):
+            status, _ = page("ada", f"/ui/api/teams/{made['team']}", "DELETE")
+            check(status == 204, f"the team is deleted ({status})")
 
 
 def cli_token(issuer: str, user: str, password: str) -> str | None:

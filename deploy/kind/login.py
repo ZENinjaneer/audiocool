@@ -8,6 +8,7 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... list
     python3 -I login.py ... unlock NAME [NAME ...]
     python3 -I login.py ... guard
+    python3 -I login.py ... teams [--realm-file FILE]
 
 ``add`` makes a login for a person: the username, in the realm's users group, and in its admins
 group too with --admin (an admin of AudioCool). It has a one-time password, which the person
@@ -27,6 +28,19 @@ again and again is locked out for a while, its right password refused too, and l
 the wait has passed. up.sh runs it on every run of a kept instance, so that a database made
 before it, which realm.json doesn't reach, has it too. It sets nothing else: no password policy.
 ``unlock`` lets a locked-out login in again at once.
+
+``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``; its README,
+"Teams"): the realm's fine-grained admin permissions on, the parent group /audiocool-teams,
+AudioCool's client audiocool-teams with the state folder's teams-client-secret, the
+permissions that let that client's service account keep the teams, and the realm's own
+command-line client (admin-cli) taking nobody's password. up.sh runs it on every run of a kept
+instance, whose database may have been made before them (realm.json reaches only a new one).
+What is missing is made, what is there is set as realm.json has it, so a second run changes
+nothing; a permission whose groups the realm hasn't (realm.json's other-team, a group for the
+checks) is left out. A permission set again gets realm.json's policies in place of its own: an
+earlier realm.json's denies applied the negative policy alone, which let everybody but the client
+in. It ends by signing in as that client and reading the parent group with its token, as
+AudioCool does.
 
 Only Python's standard library; the names *.audiocool.test are sent to 127.0.0.1 here.
 """
@@ -58,6 +72,13 @@ socket.getaddrinfo = _local
 
 #: The realm's groups (realm.json): who may use AudioCool, and who is an admin of it.
 USERS_GROUP, ADMINS_GROUP = "/audiocool-users", "/audiocool-admins"
+#: The parent of the teams (realm.json, and the chart's teams.parentGroup by default); AudioCool's
+#: client for Keycloak's admin API (the chart's teams.clientId); and Keycloak's own client of the
+#: realm's fine-grained admin permissions, which holds them.
+TEAMS_GROUP, TEAMS_CLIENT, PERMISSIONS_CLIENT = "/audiocool-teams", "audiocool-teams", "admin-permissions"
+#: The realm's own command-line client, and what of it realm.json sets so that nobody signs in at it.
+ADMIN_CLI = "admin-cli"
+CLOSED = ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled")
 #: As fill-realm.py has it: Keycloak keeps usernames in lower case.
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
@@ -77,7 +98,8 @@ class Keycloak:
             raise Failed(f"Keycloak's administrator couldn't sign in at {self.base} ({status}): is it the state folder's keycloak-admin?")
         self.token = json.loads(body)["access_token"]
 
-    def _call(self, method: str, path: str, body=None, form: dict | None = None) -> tuple[int, str]:
+    def _call(self, method: str, path: str, body=None, form: dict | None = None, token: str | None = None) -> tuple[int, str]:
+        """``token`` is another's (``""``: none); by default, the administrator's."""
         headers = {"User-Agent": "audiocool-kind-login"}
         data = None
         if form is not None:
@@ -86,8 +108,9 @@ class Keycloak:
         elif body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        if getattr(self, "token", None):
-            headers["Authorization"] = f"Bearer {self.token}"
+        bearer = getattr(self, "token", None) if token is None else token
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -128,6 +151,15 @@ class Keycloak:
 
     def groups_of(self, uid: str) -> list[str]:
         return [g.get("path") for g in self.call("GET", f"/users/{uid}/groups")]
+
+    def group(self, path: str) -> dict | None:
+        found = self.call("GET", "/group-by-path/" + urllib.parse.quote(path.lstrip("/")), want=(200, 404))
+        return found if isinstance(found, dict) and found.get("id") and found.get("path") == path else None
+
+    def client(self, client_id: str) -> dict | None:
+        found = self.call("GET", "/clients?" + urllib.parse.urlencode({"clientId": client_id}))
+        found = [c for c in found if c.get("clientId") == client_id]
+        return found[0] if found else None
 
 
 def one_time_password() -> str:
@@ -242,6 +274,131 @@ def listed(kc: Keycloak) -> None:
         print(f"{user.get('username')}  {user['id']}  {', '.join(flags)}")
 
 
+def _paths(groups: list, parent: str = "") -> dict:
+    """realm.json's groups: each one's id there, to its path."""
+    paths = {}
+    for group in groups:
+        path = f"{parent}/{group['name']}"
+        if group.get("id"):
+            paths[group["id"]] = path
+        paths.update(_paths(group.get("subGroups", []), path))
+    return paths
+
+
+def _wanted(realm: dict, client_id: str) -> dict:
+    found = [c for c in realm.get("clients", []) if c.get("clientId") == client_id]
+    if not found:
+        raise Failed(f"the realm file has no client {client_id}")
+    return found[0]
+
+
+def teams(kc: Keycloak, realm: dict, secret: str) -> None:
+    """What ``realm`` (realm.json, as fill-realm.py fills it) has for teams, in the realm ``kc``
+    keeps: see the module's docstring."""
+    made, again, left_out = [], [], []
+    if not kc.call("GET", "").get("adminPermissionsEnabled"):
+        kc.call("PUT", "", {"adminPermissionsEnabled": True})
+        made.append("the fine-grained admin permissions")
+    if kc.group(TEAMS_GROUP) is None:
+        kc.call("POST", "/groups", {"name": TEAMS_GROUP.lstrip("/")})
+        made.append(f"the group {TEAMS_GROUP}")
+
+    rep = dict(_wanted(realm, TEAMS_CLIENT), secret=secret)
+    client = kc.client(TEAMS_CLIENT)
+    if client is None:
+        kc.call("POST", "/clients", rep)
+        client = kc.client(TEAMS_CLIENT)
+        if client is None:
+            raise Failed(f"the realm {kc.realm} didn't keep the client {TEAMS_CLIENT}")
+        made.append(f"the client {TEAMS_CLIENT}")
+    else:
+        kc.call("PUT", f"/clients/{client['id']}", dict(rep, id=client["id"]))
+        again.append(f"the client {TEAMS_CLIENT}")
+    # Its tokens need the scopes realm.json gives it (kc-admin-api: Keycloak's admin API takes no
+    # token without that audience), which a client made through the admin API may not get.
+    have = {s.get("name") for s in kc.call("GET", f"/clients/{client['id']}/default-client-scopes")}
+    for name in rep.get("defaultClientScopes", []):
+        if name not in have:
+            scope = [s for s in kc.call("GET", "/client-scopes") if s.get("name") == name]
+            if not scope:
+                raise Failed(f"the realm {kc.realm} has no client scope {name}, which {TEAMS_CLIENT}'s tokens need")
+            kc.call("PUT", f"/clients/{client['id']}/default-client-scopes/{scope[0]['id']}")
+    # The realm's own command-line client as realm.json has it, taking nobody's password: a
+    # person's token from there is one for the admin API, and nothing of AudioCool's signs in at it.
+    cli = kc.client(ADMIN_CLI)
+    if cli is not None:
+        closed = {k: v for k, v in _wanted(realm, ADMIN_CLI).items() if k in CLOSED}
+        if any(cli.get(k) != v for k, v in closed.items()):
+            kc.call("PUT", f"/clients/{cli['id']}", dict(cli, **closed))
+            made.append(f"{ADMIN_CLI} without passwords")
+
+    holder = kc.client(PERMISSIONS_CLIENT)
+    if holder is None:
+        raise Failed(f"the realm {kc.realm} has no client {PERMISSIONS_CLIENT}: its fine-grained admin permissions didn't come on")
+    server = f"/clients/{holder['id']}/authz/resource-server"
+    there = {}
+    for kind in ("policy", "permission"):
+        there.update({p.get("name"): p for p in kc.call("GET", f"{server}/{kind}?first=0&max=1000")})
+    # The service accounts realm.json names by username, each its client's (a realm made through
+    # the admin API names them so too, but finds them by their client).
+    accounts = {u["username"]: u["serviceAccountClientId"] for u in realm.get("users", []) if u.get("serviceAccountClientId")}
+
+    def user_id(username: str) -> str:
+        if username in accounts:
+            owner = kc.client(accounts[username])
+            if owner is None:
+                raise Failed(f"the realm {kc.realm} has no client {accounts[username]}, whose service account a permission names")
+            return kc.call("GET", f"/clients/{owner['id']}/service-account-user")["id"]
+        return kc.need(username)["id"]
+
+    paths = _paths(realm.get("groups", []))
+    for policy in _wanted(realm, PERMISSIONS_CLIENT).get("authorizationSettings", {}).get("policies", []):
+        config = policy.get("config", {})
+        want = {k: policy[k] for k in ("name", "description", "type", "logic", "decisionStrategy") if k in policy}
+        if policy.get("type") == "user":
+            want["users"] = [user_id(name) for name in json.loads(config.get("users", "[]"))]
+            where = f"{server}/policy/user"
+        elif policy.get("type") == "scope":
+            kind = config.get("defaultResourceType", "Groups")
+            named = json.loads(config.get("resources", "[]"))
+            want.update(resourceType=kind, scopes=json.loads(config.get("scopes", "[]")),
+                        policies=json.loads(config.get("applyPolicies", "[]")))
+            if named != [kind]:  # not every one of its kind: the groups it names, by their ids here
+                unknown = [g for g in named if g not in paths]
+                if kind != "Groups" or unknown:
+                    raise Failed(f"the realm file's permission {policy['name']!r} names what isn't one of its groups ({kind}: {unknown})")
+                found = [kc.group(paths[g]) for g in named]
+                if not any(found):
+                    left_out.append(repr(policy["name"]))
+                    continue
+                want["resources"] = [g["id"] for g in found if g]
+            where = f"{server}/permission/scope"
+        else:
+            raise Failed(f"the realm file's {policy.get('name')!r} is a policy of a type this doesn't make ({policy.get('type')})")
+        old = there.get(want["name"])
+        if old is None:
+            kc.call("POST", where, want)
+            made.append(repr(want["name"]))
+        else:
+            kc.call("PUT", f"{where}/{old['id']}", dict(want, id=old["id"]))
+            again.append(repr(want["name"]))
+
+    # As AudioCool does: the client's own token (the client-credentials grant), and with it the
+    # parent group through the admin API.
+    status, text = kc._call("POST", f"/realms/{kc.realm}/protocol/openid-connect/token", token="", form={
+        "grant_type": "client_credentials", "client_id": TEAMS_CLIENT, "client_secret": secret})
+    if status != 200:
+        raise Failed(f"{TEAMS_CLIENT} couldn't sign in with the state folder's teams-client-secret ({status})")
+    status, _ = kc._call("GET", f"/admin/realms/{kc.realm}/group-by-path/{urllib.parse.quote(TEAMS_GROUP.lstrip('/'))}",
+                         token=json.loads(text)["access_token"])
+    if status != 200:
+        raise Failed(f"{TEAMS_CLIENT}'s token can't read {TEAMS_GROUP} through Keycloak's admin API ({status})")
+    print(f"The realm {kc.realm} keeps teams under {TEAMS_GROUP}, and {TEAMS_CLIENT} (the state folder's teams-client-secret) "
+          f"signs in and reads it through Keycloak's admin API. Made: {', '.join(made) or 'nothing'}. "
+          f"Set again as realm.json has them: {len(again)}."
+          + (f" Left out, as the realm has none of their groups: {', '.join(left_out)}." if left_out else ""))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--state", type=Path, required=True, help="the cluster's state folder (keycloak-admin)")
@@ -262,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
     u = sub.add_parser("unlock", help="let locked-out logins in again at once")
     u.add_argument("usernames", nargs="+")
     sub.add_parser("guard", help="the realm's brute-force detection on (up.sh, in a kept instance)")
+    t = sub.add_parser("teams", help="the realm's teams as realm.json has them (up.sh, in a kept instance)")
+    t.add_argument("--realm-file", type=Path, help="the realm as fill-realm.py filled it (STATE/realm.json)")
     args = p.parse_args(argv)
     names = [args.username] if hasattr(args, "username") else getattr(args, "usernames", [])
     for name in names:
@@ -285,6 +444,17 @@ def main(argv: list[str] | None = None) -> int:
             unlock(kc, args.usernames)
         elif args.what == "guard":
             guard(kc)
+        elif args.what == "teams":
+            try:
+                realm = json.loads((args.realm_file or args.state / "realm.json").read_text(encoding="utf-8"))
+                secret = (args.state / "teams-client-secret").read_text(encoding="utf-8").strip()
+            except OSError as e:
+                raise Failed(f"{e.filename} can't be read ({e.strerror}): up.sh makes it") from None
+            except ValueError:
+                raise Failed("the realm file isn't JSON, or the state folder's teams-client-secret isn't text") from None
+            if not secret:
+                raise Failed("the state folder's teams-client-secret is empty")
+            teams(kc, realm, secret)
         else:
             listed(kc)
     except Failed as e:

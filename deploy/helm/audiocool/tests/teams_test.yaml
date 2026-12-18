@@ -1,0 +1,109 @@
+suite: teams, kept as Keycloak groups and changed through its admin API by a client of the server's own
+templates:
+  - templates/deployment.yaml
+values: [values/base.yaml]
+# The server keeps teams when any AUDIOCOOL_TEAMS_ variable is there and stops at start (exit 2) on
+# one it can't take (teams.py), so the chart renders all of them or none, and refuses values the
+# server would refuse rather than render a pod that never starts.
+tests:
+  - it: keeps no teams unless asked
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: audiocool-teams}}
+      - notContains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: teams-client, mountPath: /etc/audiocool/teams, readOnly: true}}
+      - notExists: {path: "spec.template.spec.volumes[?(@.name == 'teams-client')]"}
+
+  - it: gives the server the teams' settings and the client's secret as a file only its group reads
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: audiocool-teams}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CLIENT_SECRET_FILE, value: /etc/audiocool/teams/client-secret}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: /audiocool-teams}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CREATORS, value: users}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_MAX_PER_PERSON, value: "20"}}
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL}, any: true}
+      - contains: {path: "spec.template.spec.containers[0].volumeMounts", content: {name: teams-client, mountPath: /etc/audiocool/teams, readOnly: true}}
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name == 'teams-client')].secret"
+          value: {secretName: audiocool-teams, defaultMode: 0440, items: [{key: client-secret, path: client-secret}]}
+
+  - it: names Keycloak's address inside the cluster, the parent group, who makes teams and the secret's key, as given
+    set:
+      teams.enabled: true
+      teams.existingSecret: sso-clients
+      teams.secretKey: teams
+      teams.parentGroup: /groups/teams
+      teams.creators: admins
+      teams.maxPerPerson: 5
+      teams.clientId: audiocool-groups
+      teams.keycloakUrl: https://keycloak.sso.svc.cluster.local:8443
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_MAX_PER_PERSON, value: "5"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL, value: "https://keycloak.sso.svc.cluster.local:8443"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: /groups/teams}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CREATORS, value: admins}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: audiocool-groups}}
+      - equal:
+          path: "spec.template.spec.volumes[?(@.name == 'teams-client')].secret.items"
+          value: [{key: teams, path: client-secret}]
+
+  - it: takes a parent group whose name only starts as the users group's does
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.parentGroup: /audiocool-users-teams
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: /audiocool-users-teams}}
+
+  - it: refuses a parent group that isn't a full path
+    set:
+      teams.parentGroup: audiocool-teams
+    asserts:
+      - failedTemplate: {errorPattern: "parentGroup"}
+
+  - it: refuses a parent group with an empty part
+    set:
+      teams.parentGroup: /audiocool//teams
+    asserts:
+      - failedTemplate: {errorPattern: "parentGroup"}
+
+  - it: refuses anybody else as the makers of teams
+    set:
+      teams.creators: everybody
+    asserts:
+      - failedTemplate: {errorPattern: "creators"}
+
+  - it: refuses no teams at all, or more than the server takes, for one person
+    set:
+      teams.maxPerPerson: 0
+    asserts:
+      - failedTemplate: {errorPattern: "maxPerPerson"}
+
+  - it: refuses a number of teams per person that isn't a whole number
+    set:
+      teams.maxPerPerson: 2.5
+    asserts:
+      - failedTemplate: {errorPattern: "maxPerPerson"}
+
+  - it: refuses more teams per person than the server takes
+    set:
+      teams.maxPerPerson: 10001
+    asserts:
+      - failedTemplate: {errorPattern: "maxPerPerson"}
+
+  - it: takes Keycloak over plain http in a test cluster
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      teams.keycloakUrl: http://keycloak.keycloak.svc.cluster.local:8080
+      auth.oidc.insecureHttp: true
+      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/demo
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL, value: "http://keycloak.keycloak.svc.cluster.local:8080"}}
+
+  - it: refuses a Keycloak address with a name and password in it
+    set:
+      teams.keycloakUrl: https://admin:pw@sso.corp.test
+    asserts:
+      - failedTemplate: {errorPattern: "keycloakUrl"}

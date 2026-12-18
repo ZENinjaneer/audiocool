@@ -5,7 +5,7 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- $v := .Values -}}
 {{- $errors := list -}}
 {{- $example := list -}}
-{{- range $name, $value := dict "image.repository" $v.image.repository "host" $v.host "auth.oidc.issuerUrl" $v.auth.oidc.issuerUrl "auth.oidc.jwksUrl" $v.auth.oidc.jwksUrl "app.publicUrl" $v.app.publicUrl -}}
+{{- range $name, $value := dict "image.repository" $v.image.repository "host" $v.host "auth.oidc.issuerUrl" $v.auth.oidc.issuerUrl "auth.oidc.jwksUrl" $v.auth.oidc.jwksUrl "app.publicUrl" $v.app.publicUrl "teams.keycloakUrl" $v.teams.keycloakUrl -}}
 {{- if or (contains "example.com" (toString $value)) (contains "CHANGE-ME" (toString $value)) -}}
 {{- $example = append $example $name -}}
 {{- end -}}
@@ -120,6 +120,41 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- range $v.app.extraEnv -}}
 {{- if or (eq (toString .name) "AUDIOCOOL_REMOTE_UI") (hasPrefix "AUDIOCOOL_OIDC_" (toString .name)) (eq (toString .name) "AUDIOCOOL_HOST") -}}
 {{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (the chart sets how the server is reached and how it checks sign-ins)" (toString .name)) -}}
+{{- end -}}
+{{- if hasPrefix "AUDIOCOOL_TEAMS_" (toString .name) -}}
+{{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (set teams.*: the server keeps teams with every one of them, or none)" (toString .name)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Teams are groups at the provider, which the server changes through Keycloak's admin API
+     with a client of its own: never the users or admins group, nor one above or under them. */ -}}
+{{- if $v.teams.enabled -}}
+{{- if not $v.auth.oidc.issuerUrl -}}
+{{- $errors = append $errors "teams.enabled needs sign-in (auth.oidc): teams are the provider's groups, run by the people signed in" -}}
+{{- else if and (not $v.teams.keycloakUrl) (not (regexMatch "^https?://[^/]+(/.*)?/realms/[^/]+$" (toString $v.auth.oidc.issuerUrl))) -}}
+{{- $errors = append $errors "teams.enabled needs Keycloak: the issuer isn't a Keycloak realm's (.../realms/NAME); set teams.keycloakUrl if it is Keycloak at another address" -}}
+{{- end -}}
+{{- if not $v.teams.existingSecret -}}
+{{- $errors = append $errors "teams.existingSecret is required: a Secret holding the teams client's secret under teams.secretKey" -}}
+{{- end -}}
+{{- if not $v.teams.clientId -}}
+{{- $errors = append $errors "teams.clientId is required: the client at Keycloak, with a service account, that changes the teams" -}}
+{{- end -}}
+{{- $parent := trimSuffix "/" (toString $v.teams.parentGroup) -}}
+{{- range $name, $group := dict "auth.oidc.usersGroup" $v.auth.oidc.usersGroup "auth.oidc.adminsGroup" $v.auth.oidc.adminsGroup -}}
+{{- $group = trimSuffix "/" (toString $group) -}}
+{{- if and $group $parent (or (eq $group $parent) (hasPrefix (printf "%s/" $parent) $group) (hasPrefix (printf "%s/" $group) $parent)) -}}
+{{- $errors = append $errors (printf "teams.parentGroup %s can't be %s (%s), nor be above or under it: a team would let people in or change who manages the server" $parent $name $group) -}}
+{{- end -}}
+{{- end -}}
+{{- if contains "/realms/" (printf "%s/" (toString $v.teams.keycloakUrl)) -}}
+{{- $errors = append $errors "teams.keycloakUrl is Keycloak's address without the realm: what comes before /realms/" -}}
+{{- end -}}
+{{- if and (hasPrefix "http://" (toString $v.teams.keycloakUrl)) (not $v.auth.oidc.insecureHttp) -}}
+{{- $errors = append $errors "teams.keycloakUrl is http: the server calls Keycloak over https only (auth.oidc.insecureHttp is for a test cluster)" -}}
+{{- end -}}
+{{- /* (Without the keys in a file, the rule above says egressTo is empty already.) */ -}}
+{{- if and $v.networkPolicy.enabled (not $v.networkPolicy.egressTo) $v.auth.oidc.jwksFile.configMap -}}
+{{- $errors = append $errors "networkPolicy.egressTo is empty, so the server couldn't reach Keycloak's admin API for teams: name where Keycloak is (where teams.keycloakUrl, or else the issuer, points)" -}}
 {{- end -}}
 {{- end -}}
 {{- if and $v.auth.oidc.jwksUrl $v.auth.oidc.jwksFile.configMap -}}

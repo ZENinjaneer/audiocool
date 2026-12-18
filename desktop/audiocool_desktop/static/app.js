@@ -58,6 +58,9 @@
     up: '<svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>',
     slide: '<svg viewBox="0 0 24 24"><path d="M3 4h18M4.5 4v10a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V4M12 15.5V19m-3.5 2L12 19l3.5 2"/><path d="M8 8.5h8M8 11.5h5"/></svg>',
     overlap: '<svg viewBox="0 0 24 24"><path d="M3.5 4.5h11v8h-6l-3.5 3v-3H3.5z"/><path d="M14.5 8.5h6v8.5H19v3l-3.5-3H10v-4.5"/></svg>',
+    team: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.6a3.2 3.2 0 0 1 0 5.8M17.5 14a6 6 0 0 1 3.5 5.5"/></svg>',
+    share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.3 10.8 7.4-4.1M8.3 13.2l7.4 4.1"/></svg>',
+    lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -354,6 +357,8 @@
     const badge = $('#jobs-badge');
     badge.hidden = !INFO.activeJobs;
     badge.textContent = INFO.activeJobs || '';
+    // (Teams are only on a server people sign in to.)
+    $('#teams-nav').hidden = !INFO.signedIn;
     return INFO;
   }
   // (Once at the start as well: signed in, what anybody else kept in this browser goes as soon
@@ -379,7 +384,7 @@
   async function route() {
     const r = parseHash();
     const key = `${r.name}/${r.args.join('/')}`;
-    $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name || (r.name === 'session' && a.dataset.nav === 'library')));
+    $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name || ((r.name === 'session' || r.name === 'shared') && a.dataset.nav === 'library')));
     if (page && page.key === key && page.update) { page.update(r); return; }
     if (page && page.cleanup) page.cleanup();
     closeMenus();
@@ -423,6 +428,265 @@
     if (e.key === '/' && !isTyping(e.target)) { e.preventDefault(); searchInput.focus(); searchInput.select(); }
   });
   const isTyping = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+
+  // ---------------------------------------------------------------------------------------
+  // Teams and sharing: only on a server people sign in to
+  //
+  // A meeting is its owner's. They (or an admin) share it with people, and with the groups they
+  // are in (Keycloak's groups: a team is one of them), each as a viewer or an editor. Somebody it
+  // is shared with finds it under "Shared with you" in the Library and opens it at
+  // #/shared/<space>/<id>, where every request of its page goes to the server's routes for a
+  // shared meeting, /ui/api/shared/<space>/<id>/... The server decides what each may do; the
+  // page shows each what they may (sessionRights). On the single-user app none of it is shown.
+
+  /** What a person may do with a session, by their part in it (``access.role`` in its answer, on
+   * a server people sign in to). Its owner may do everything. An editor changes what is in it
+   * (its title, the names of its speakers, its lines, its action items; transcribing or
+   * summarizing it again), but neither deletes it nor changes its sharing, nor has a voice of it
+   * remembered in anybody's voice library. A viewer opens, reads, plays and exports it. An admin
+   * opening somebody else's may delete it and change its sharing, and changes nothing in it.
+   * Where the server says so (``mayEdit``, ``mayManage``: deleting and sharing) its word is
+   * taken over the role's. A session whose answer has no ``access`` is the person's own (the
+   * single-user app); sharing is only where people sign in (``signedIn``). */
+  function sessionRights(access, signedIn) {
+    const role = !access ? 'owner' : typeof access.role === 'string' ? access.role : '';
+    const owner = role === 'owner';
+    const edit = access && typeof access.mayEdit === 'boolean' ? access.mayEdit : owner || role === 'editor';
+    const manage = access && typeof access.mayManage === 'boolean' ? access.mayManage : owner || role === 'admin';
+    return { role, owner, edit, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner, dropScreen: owner };
+  }
+
+  /** Where a session's routes are, under /ui/api: its own (/sessions/<id>), or those of a
+   * session shared with the person or opened by an admin (/shared/<space>/<id>). */
+  function sessionBase(sid, space) {
+    return space ? `/shared/${encodeURIComponent(space)}/${encodeURIComponent(sid)}` : `/sessions/${encodeURIComponent(sid)}`;
+  }
+
+  /** Where a session's page is: the person's own at #/session/<id>, one shared with them
+   * (``shared``: {space}, as the search marks its hits) at #/shared/<space>/<id>. */
+  function sessionHash(sid, shared) {
+    return shared && shared.space ? `#/shared/${encodeURIComponent(shared.space)}/${encodeURIComponent(sid)}` : `#/session/${encodeURIComponent(sid)}`;
+  }
+  /** Where an admin opens a meeting ``x`` from the list of a person's (Settings, the space
+   * ``key``): one of their own (``me``, signedIn) as their own, anybody else's through the shared
+   * routes, which shows its owner that they did. */
+  function meetingHash(x, key, me) {
+    const space = x.space || key;
+    return sessionHash(x.id, me && me.key && space === me.key ? null : { space });
+  }
+
+  /** An address in a shared session's answer as the page asks for it: one of the session's own
+   * (a photo, a slide, a speaker's picture), given as its owner's routes have it, goes to the
+   * shared routes (``base``, sessionBase) instead. Anything else stays as it was given. */
+  function underBase(url, sid, base) {
+    const own = `/ui/api/sessions/${encodeURIComponent(sid)}/`;
+    return typeof url === 'string' && url.startsWith(own) && base !== sessionBase(sid) ? `/ui/api${base}/${url.slice(own.length)}` : url;
+  }
+
+  /** A session's answer with the addresses in it under ``base`` (underBase): the photos, the
+   * slides' pictures and the speakers' pictures. */
+  function sharedAnswer(d, sid, base) {
+    const fix = (url) => underBase(url, sid, base);
+    if (d && d.photos && typeof d.photos === 'object') for (const k of Object.keys(d.photos)) d.photos[k] = fix(d.photos[k]);
+    for (const set of Object.values((d && d.slides) || {})) {
+      for (const x of set && Array.isArray(set.items) ? set.items : []) { if (x.url) x.url = fix(x.url); if (x.thumb) x.thumb = fix(x.thumb); }
+    }
+    for (const v of Object.values((d && d.who && d.who.voices) || {})) if (v && v.picture && v.picture.url) v.picture.url = fix(v.picture.url);
+    return d;
+  }
+
+  /** A space's key and a session's id, as the server makes them (spaces.KEY and
+   * sessionfmt.SESSION_ID): neither has a dot or a slash in it. */
+  const SPACE_KEY = /^u[0-9a-f]{32}$/;
+  const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+  /** The meeting a #/shared/<space>/<id> address names, from its parts as parseHash decoded them:
+   * {space, sid}, or null where it isn't one (more parts or fewer, ".", "..", a slash inside a
+   * part), so that its page asks for nothing outside the shared routes. */
+  function sharedRoute(args) {
+    if (!Array.isArray(args) || args.length !== 2) return null;
+    const [space, sid] = args;
+    if ([space, sid].some((x) => typeof x !== 'string' || x === '.' || x === '..')) return null;
+    return SPACE_KEY.test(space) && SESSION_ID.test(sid) ? { space, sid } : null;
+  }
+
+  /** A group's name from its path: the last part ("/audiocool-teams/research": "research"). */
+  const groupName = (path) => String(path || '').split('/').filter(Boolean).pop() || String(path || '');
+  /** A group as the page names it among ``groups`` (the person's, signedIn.groups): by ``name``
+   * or the last part of its path, and where another of them has the same name, with the path of
+   * the group it is under too ("ops (/departments)"), so that no two read the same. (The users
+   * group, named EVERYONE, is no other's twin.) */
+  function groupCalled(path, groups, name) {
+    const own = name || groupName(path), same = own.toLowerCase();
+    const twin = (Array.isArray(groups) ? groups : []).some((g) => g && typeof g.path === 'string' && g.path !== path && g.users !== true
+      && (g.name || groupName(g.path)).toLowerCase() === same);
+    return twin ? `${own} (/${String(path || '').split('/').filter(Boolean).slice(0, -1).join('/')})` : own;
+  }
+  /** The server's words as a sentence of the page's: a capital first, a stop last. */
+  const sentence = (text) => { const t = String(text || '').trim(); return t && `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? '' : '.'}`; };
+  /** What the people a session is shared with can do with it, in words. */
+  const ROLE_WORDS = { viewer: 'can view', editor: 'can edit' };
+
+  /** Everybody with a login on the server, as the page names the deployment's users group
+   * (the one of ``signedIn.groups`` marked ``users``). */
+  const EVERYONE = 'Everyone with a login here';
+  /** A group as the page names it: the users group as EVERYONE (``groups``, the person's, say
+   * which it is), any other as groupCalled does. */
+  function groupWords(path, groups, name) {
+    if ((Array.isArray(groups) ? groups : []).some((g) => g && g.users === true && g.path === path)) return EVERYONE;
+    return groupCalled(path, groups, name);
+  }
+  /** The same, in the middle of a sentence ("shared with everyone with a login here"). */
+  const groupInWords = (path, groups) => { const w = groupWords(path, groups); return w === EVERYONE ? 'everyone with a login here' : w; };
+
+  /** Whom a share is with, as the page names them: a person by name, a group by its name, the
+   * users group as EVERYONE (``groups``: the person's, signedIn.groups). */
+  function shareName(x, groups) {
+    if (!x) return '';
+    if (x.kind === 'group') return groupWords(x.path, groups, x.name) || 'a group';
+    return x.name || x.username || 'somebody';
+  }
+
+  /** What a session's page says of whose it is and what the person may do with it, where it
+   * isn't their own: "Grace Hopper's · shared with you · you can view it", "… · shared with
+   * research · you can edit it", or for an admin, that its owner is shown the opening. '' for
+   * their own. ``groups``: the person's (signedIn.groups), which say which is the users group. */
+  function accessWords(access, groups) {
+    if (!access || !access.role || access.role === 'owner') return '';
+    const owner = access.owner || {};
+    const whose = owner.name || owner.username ? `${owner.name || owner.username}'s` : 'Somebody else\'s';
+    if (access.role === 'admin') return `${whose} · opened as an admin: its owner is shown that you did`;
+    const via = typeof access.via === 'string' && access.via && access.via !== 'person' ? `shared with ${groupInWords(access.via, groups)}` : 'shared with you';
+    return `${whose} · ${via} · you ${ROLE_WORDS[access.role] || 'can view'} it`;
+  }
+
+  /** The admin trail of a session, as its owner is shown it (``adminOpens``: [{subject,
+   * username, name, at}], ``at`` an ISO time): who opened it as an admin and when, the latest
+   * first, with the openings of one admin on one day as one line: {who, at, times}, ``at`` the
+   * last of them. */
+  function adminTrail(opens) {
+    const list = (Array.isArray(opens) ? opens : []).map((x) => ({ who: (x && (x.name || x.username)) || 'An admin', by: (x && (x.subject || x.username)) || '', at: Date.parse(x && x.at) }))
+      .filter((x) => Number.isFinite(x.at)).sort((a, b) => b.at - a.at);
+    const lines = [], day = new Map();
+    for (const x of list) {
+      const key = `${x.by || x.who}\n${fmtDate(x.at)}`, line = day.get(key);
+      if (line) line.times += 1;
+      else { day.set(key, { who: x.who, at: x.at, times: 1 }); lines.push(day.get(key)); }
+    }
+    return lines;
+  }
+  /** A line of the trail in words: "Boss Example, Dec 18, 2026 · 3:12 PM", or for more than one
+   * opening that day, "Boss Example, 3 times on Dec 18, 2026, the last at 3:12 PM". */
+  const trailLine = (x) => (x.times > 1 ? `${x.who}, ${plural(x.times, 'time')} on ${fmtDate(x.at)}, the last at ${fmtClock(x.at)}` : `${x.who}, ${fmtDateTime(x.at)}`);
+  /** The latest line of the trail, in words, and how many openings there were before it; '' for none. */
+  function trailWords(opens) {
+    const list = adminTrail(opens);
+    if (!list.length) return '';
+    const before = list.slice(1).reduce((n, x) => n + x.times, 0);
+    return `Opened by an admin: ${trailLine(list[0])}${before ? ` (and ${plural(before, 'time')} before)` : ''}`;
+  }
+
+  /** The person's groups a meeting is shared with from the page (``signedIn.groups``): the
+   * teams first, then their other groups, and the users group (everybody with a login) last;
+   * never the admins group, whose admins open every meeting anyway (and its owner is shown). */
+  function shareableGroups(groups) {
+    const rank = (g) => (g.users === true ? 2 : g.team === true ? 0 : 1);
+    return (Array.isArray(groups) ? groups : []).filter((g) => g && typeof g.path === 'string' && g.path && g.admins !== true)
+      .map((g, i) => [g, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([g]) => g);
+  }
+  /** The answers to "Who can see it?" as a recording is set up, and again when it ends: only
+   * me, or one of the person's groups (shareableGroups), which can view it or edit it. Each is
+   * [value, words, share]: the value '' for only me, else the role, a space and the path. */
+  function shareChoices(groups) {
+    const out = [['', 'Only me', null]];
+    for (const g of shareableGroups(groups)) {
+      const name = g.name || groupName(g.path), words = g.users === true ? EVERYONE : groupCalled(g.path, groups, name);
+      for (const role of ['viewer', 'editor']) out.push([`${role} ${g.path}`, `${words} ${ROLE_WORDS[role]} it`, { kind: 'group', path: g.path, name, role }]);
+    }
+    return out;
+  }
+  /** The shares a choice stands for (shareChoices): none for only me, or one it doesn't offer. */
+  function choiceShares(value, groups) {
+    const hit = shareChoices(groups).find(([v]) => v === value);
+    return hit && hit[2] ? [hit[2]] : [];
+  }
+  /** Which choice a session's shares stand for: '' (only me) where no group has it, the group's
+   * where one has it, and null where that isn't one of the choices (two groups, say). Shares with
+   * people aren't the question's. */
+  function choiceOf(shares, groups) {
+    const g = (Array.isArray(shares) ? shares : []).filter((x) => x && x.kind === 'group');
+    if (!g.length) return '';
+    const value = g.length === 1 ? `${g[0].role} ${g[0].path}` : null;
+    return value !== null && shareChoices(groups).some(([v]) => v === value) ? value : null;
+  }
+  /** A session's shares with the answer given as its recording ended put in: the groups' shares
+   * give way to the group chosen (to none for only me); its shares with people stay. */
+  function withChoice(shares, value, groups) {
+    return [...(Array.isArray(shares) ? shares : []).filter((x) => x && x.kind !== 'group'), ...choiceShares(value, groups)];
+  }
+  /** The people a session is shared with by name (its ``shares``), in a few words: "Grace
+   * Example", "Grace Example and Alan Example", "Grace Example and 2 others"; '' for nobody. They
+   * keep it whatever is answered to "Who can see it?" (withChoice). */
+  function peopleWords(shares) {
+    const names = (Array.isArray(shares) ? shares : []).filter((x) => x && x.kind !== 'group').map((x) => shareName(x));
+    return names.length > 2 ? `${names[0]} and ${plural(names.length - 1, 'other')}` : names.join(' and ');
+  }
+  /** The answer "only me" to "Who can see it?" as a recording ends, for a session whose ``shares``
+   * are these: "Only me", or with the people it stays shared with ("Only me and Grace Example");
+   * and as said once it is given ("only you can see it", "you and Grace Example can see it"). */
+  function onlyMeWords(shares) {
+    const people = peopleWords(shares);
+    return people ? { choice: `Only me and ${people}`, said: `you and ${people} can see it` } : { choice: 'Only me', said: 'only you can see it' };
+  }
+
+  /** What Enter in a search for people adds: the one person in the list ``found`` (people and
+   * groups) where it was found for exactly what the box says now (``foundFor``, ``typed``), and
+   * nobody otherwise: not from the list of something typed before, never a group (a group is
+   * chosen with a click), and nobody where it has more than one person. */
+  function enterPicks(found, foundFor, typed) {
+    const now = typeof typed === 'string' ? typed.trim() : '';
+    if (!now || foundFor !== now) return null;
+    const people = (Array.isArray(found) ? found : []).filter((x) => x && x.kind !== 'group');
+    return people.length === 1 ? people[0] : null;
+  }
+
+  /** A team's people from its answer (``GET /ui/api/teams/{id}``), each once, as {id, username,
+   * name, owner}: the owners may come as a list of their own or be marked among the members, and
+   * either is read. The owners first, then by name. */
+  function teamPeople(team) {
+    const t = team || {}, owners = Array.isArray(t.owners) ? t.owners : [], members = Array.isArray(t.members) ? t.members : [];
+    const isOwner = new Set(owners.map((p) => p && p.id).filter(Boolean));
+    const seen = new Map();
+    for (const p of [...owners, ...members]) {
+      if (!p || !p.id) continue;
+      const was = seen.get(p.id) || {};
+      seen.set(p.id, { id: p.id, username: was.username || p.username || '', name: was.name || p.name || '', owner: !!(was.owner || isOwner.has(p.id) || p.owner === true) });
+    }
+    const named = (p) => (p.name || p.username).toLowerCase();
+    return [...seen.values()].sort((a, b) => (b.owner - a.owner) || named(a).localeCompare(named(b)));
+  }
+
+  /** The groups a person is in, in a few words: "in research", "in research and design", "in
+   * 3 teams" (or groups, where they aren't all teams), "in no team yet". */
+  function groupsWords(groups) {
+    const list = (Array.isArray(groups) ? groups : []).filter((g) => g && (g.name || g.path));
+    if (!list.length) return 'in no team yet';
+    if (list.length <= 2) return `in ${list.map((g) => groupCalled(g.path, list, g.name)).join(' and ')}`;
+    return `in ${plural(list.length, list.every((g) => g.team) ? 'team' : 'group')}`;
+  }
+
+  /** The person's groups, as the server says them (``signedIn.groups``); none without sign-in. */
+  const myGroups = (about) => (about && about.signedIn && Array.isArray(about.signedIn.groups) ? about.signedIn.groups : []);
+
+  /** Where the logins of the users group are looked for (by name, username or email), to add to
+   * a team or to share with. (/ui/api/people is a person's voice library.) */
+  const LOGINS = '/logins';
+  /** The logins a search found, from the server's answer ({people: [...]}, or a list). */
+  const loginsOf = (res) => (Array.isArray(res) ? res : res && Array.isArray(res.people) ? res.people : []).filter((p) => p && p.id);
+
+  /** A session that was being recorded and has just ended, on the Record page: its id and what
+   * was chosen for who can see it then (the value of shareChoices). Its page asks again (once). */
+  let justRecorded = null;
+  function recorded(sessionId, choice) { justRecorded = sessionId ? { sessionId, choice: choice || '' } : null; }
 
   // ---------------------------------------------------------------------------------------
   // Library
@@ -497,8 +761,95 @@
     </a>`;
   }
 
-  routes.library = async (el) => {
+  /** Signed in, the Library has two lists: the person's own sessions, and those shared with them
+   * (``shared``: how many, where that is known). */
+  const libraryTabs = (which, shared) => html`<nav class="rec-tabs lib-tabs" aria-label="Whose sessions">
+    <a class="rec-tab ${which === 'mine' ? 'active' : ''}" href="#/library" ${which === 'mine' ? raw('aria-current="page"') : ''}>Yours</a>
+    <a class="rec-tab ${which === 'shared' ? 'active' : ''}" href="#/library/shared" ${which === 'shared' ? raw('aria-current="page"') : ''}>Shared with you<span id="shared-count">${shared ? ` · ${shared}` : ''}</span></a></nav>`;
+  /** A moment the server gives in ms or as an ISO time, in ms (0 where it gives neither). */
+  const whenMs = (v) => (typeof v === 'number' ? v : Date.parse(v) || 0);
+
+  /** Signed in: the sessions shared with the person (/ui/api/shared), whose each is and what they
+   * may do with it, by day as their own are. Each opens at #/shared/<space>/<id>. */
+  async function sharedLibrary(el) {
+    el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    let last = null, wanted = '', failed = '';
+    const matches = (s) => {
+      const text = `${s.title || ''} ${s.owner ? `${s.owner.name || ''} ${s.owner.username || ''}` : ''}`.toLowerCase();
+      return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+    };
+    const row = (s) => {
+      const at = whenMs(s.startedAt), who = s.owner ? s.owner.name || s.owner.username : '';
+      const via = typeof s.via === 'string' && s.via && s.via !== 'person' ? `shared with ${groupInWords(s.via, myGroups(INFO))}` : 'shared with you';
+      return html`<a class="session-card" href="#/shared/${encodeURIComponent(s.space)}/${encodeURIComponent(s.id)}" title="${at ? fmtDateTime(at) : ''}">
+        <span class="session-when">${at ? whenLabel(at) : ''}</span>
+        <span class="session-main"><div><div class="session-title">${s.title || 'Untitled'}</div><div class="session-people">${who ? `${who}'s` : 'Somebody else\'s'} · ${via}</div></div></span>
+        <span class="session-facts">${s.durationMs ? fmtDuration(s.durationMs) : ''}</span>
+        <span class="session-status"><span class="badge ${s.role === 'editor' ? 'accent' : ''}" title="${s.role === 'editor' ? 'You can change what is in it' : 'You can open, play and export it'}">${s.role === 'editor' ? 'Can edit' : 'Can view'}</span></span></a>`;
+    };
+    function draw() {
+      const list = (last || []).filter(matches), box = $('#sessions', el);
+      if (!box) return;
+      if (!(last || []).length) {
+        box.innerHTML = out(html`<div class="card empty" id="shared-none">${raw(`<svg class="big" viewBox="0 0 24 24">${ICONS.team.replace(/<\/?svg[^>]*>/g, '')}</svg>`)}<h2>Nothing is shared with you yet</h2>
+          <p>A meeting somebody shares with you, or with a team you are in, is listed here, with whose it is and whether you can edit it.</p>${failed ? html`<p class="small">${failed}</p>` : ''}</div>`);
+        return;
+      }
+      if (!list.length) { box.innerHTML = out(html`<p class="muted">No shared session's title or owner matches “${wanted}”.</p>`); return; }
+      const groups = [];
+      for (const s of list) {
+        const g = groupLabel(whenMs(s.startedAt));
+        if (!groups.length || groups[groups.length - 1].label !== g) groups.push({ label: g, rows: [] });
+        groups[groups.length - 1].rows.push(row(s));
+      }
+      box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`));
+    }
+    async function load() {
+      let list;
+      try {
+        const data = await api('/shared');
+        list = (data && Array.isArray(data.sessions) ? data.sessions : []).filter((s) => s && s.id && s.space);
+        failed = '';
+      } catch (e) {
+        if (last !== null) return; // (kept as it was: asked again shortly)
+        list = []; failed = `The server didn't say: ${e.message}`;
+      }
+      list.sort((a, b) => whenMs(b.startedAt) - whenMs(a.startedAt));
+      if (last !== null && JSON.stringify(list) === JSON.stringify(last)) return;
+      last = list;
+      if (!$('#sessions', el)) {
+        el.innerHTML = out(html`
+          <div class="page-head">
+            <div><h1>Library</h1><div class="sub" id="lib-sub"></div></div>
+            <div class="spacer"></div>
+            <div class="lib-tools"><label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or owner" aria-label="Filter the shared sessions by title or owner" spellcheck="false"></label></div>
+          </div>
+          ${libraryTabs('shared', list.length)}
+          <div id="sessions"></div>`);
+        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(); });
+      }
+      $('#shared-count', el).textContent = list.length ? ` · ${list.length}` : '';
+      $('#lib-sub', el).textContent = list.length ? `${plural(list.length, 'session')} shared with you · ${fmtDuration(list.reduce((a, s) => a + (s.durationMs || 0), 0))} of audio` : 'Shared with you';
+      draw();
+    }
+    await load();
+    return { cleanup: poll(load, 5000) };
+  }
+
+  routes.library = async (el, r) => {
     el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+    if (!INFO) { try { await loadInfo(); } catch (e) { /* drawn without it */ } }
+    const signedIn = !!(INFO && INFO.signedIn);
+    if (signedIn && r.args[0] === 'shared') return sharedLibrary(el);
+    // (How many are shared with the person, for the second list's tab: asked once, not waited for.)
+    let sharedCount = 0;
+    if (signedIn) {
+      api('/shared').then((d) => {
+        sharedCount = d && Array.isArray(d.sessions) ? d.sessions.length : 0;
+        const c = $('#shared-count', el);
+        if (c) c.textContent = sharedCount ? ` · ${sharedCount}` : '';
+      }).catch(() => { /* the tab is there all the same */ });
+    }
     let last = '';
     let wanted = ''; // what is typed in the filter: rows are shown whose title or people have every word of it
     const matches = (s) => {
@@ -528,6 +879,7 @@
       if (!list.length) {
         el.innerHTML = out(html`
           <div class="page-head"><div><h1>Library</h1><div class="sub">No sessions yet</div></div></div>
+          ${signedIn ? libraryTabs('mine', sharedCount) : ''}
           <div class="card empty">
             <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
             <h2>No sessions yet</h2>
@@ -549,6 +901,7 @@
               <a class="btn" href="#/import">${icon('upload')}Import</a>
             </div>
           </div>
+          ${signedIn ? libraryTabs('mine', sharedCount) : ''}
           <div id="sessions"></div>`);
         $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(JSON.parse(last)); });
       }
@@ -571,11 +924,13 @@
       }
       const data = await api(`/search?q=${encodeURIComponent(q)}&limit=400`);
       if (searchInput.value.trim() !== q.trim() && document.activeElement === searchInput) return; // stale
+      // (A session shared with the person is told from their own by its space: the ids are each space's.)
       const groups = [];
       const byId = new Map();
       for (const h of data.hits) {
-        if (!byId.has(h.sessionId)) { byId.set(h.sessionId, []); groups.push(h.sessionId); }
-        byId.get(h.sessionId).push(h);
+        const key = sessionHash(h.sessionId, h.shared);
+        if (!byId.has(key)) { byId.set(key, []); groups.push(key); }
+        byId.get(key).push(h);
       }
       const hitLink = (h) => {
         const p = new URLSearchParams();
@@ -585,18 +940,18 @@
         if (h.line != null) p.set('line', h.line);
         // Words on a slide: the session plays from the moment the slide came up, not a hair before.
         if (h.kind === 'slide') p.set('slide', h.slide != null ? h.slide : h.atMs);
-        return `#/session/${encodeURIComponent(h.sessionId)}?${p}`;
+        return `${sessionHash(h.sessionId, h.shared)}?${p}`;
       };
       const KIND_WORDS = { note: 'Note', speech: 'Transcript', title: 'Title', photo: 'On a photo', slide: 'On a slide' };
       const KIND_ICONS = { note: 'note', speech: 'speech', title: 'heading', photo: 'image', slide: 'slide' };
       el.innerHTML = out(html`
         <div class="page-head"><div><h1>Search</h1>
           <div class="sub">${data.total ? html`${plural(data.total, 'match')} for “${q}”${data.truncated ? ` (showing ${data.hits.length})` : ''}` : html`Nothing matches “${q}”`}</div></div></div>
-        ${groups.map((sid) => {
-          const hits = byId.get(sid);
+        ${groups.map((key) => {
+          const hits = byId.get(key), whose = hits[0].shared ? accessWords({ ...hits[0].shared, role: hits[0].shared.role || 'viewer' }, myGroups(INFO)).split(' · ').slice(0, 2).join(' · ') : '';
           return html`<div class="card hit-group">
-            <div class="hit-group-head"><a href="#/session/${encodeURIComponent(sid)}">${hits[0].sessionTitle || 'Untitled'}</a>
-              <span class="muted small">${fmtDateTime(hits[0].sessionCreatedAt)}</span><span class="muted small">· ${plural(hits.length, 'match')}</span></div>
+            <div class="hit-group-head"><a href="${key}">${hits[0].sessionTitle || 'Untitled'}</a>
+              <span class="muted small">${fmtDateTime(hits[0].sessionCreatedAt)}</span>${whose ? html`<span class="muted small">· ${whose}</span>` : ''}<span class="muted small">· ${plural(hits.length, 'match')}</span></div>
             ${hits.map((h) => html`<a class="hit" href="${hitLink(h)}">
               <span class="kind ${h.kind}" title="${KIND_WORDS[h.kind]}" role="img" aria-label="${KIND_WORDS[h.kind]}">${icon(KIND_ICONS[h.kind])}</span>
               <span class="chip">${h.kind === 'title' ? 'title' : h.label || '—'}</span>
@@ -817,19 +1172,42 @@
    * as "ss", "ς" and "Σ" as "σ", as they do there. */
   const oneName = (name) => String(name).replace(/\s+/g, ' ').trim().toUpperCase().toLowerCase();
 
-  routes.session = async (el, r) => {
-    const sid = r.args[0];
+  // A session's page: the person's own at #/session/<id>, and one shared with them (or opened
+  // by an admin) at #/shared/<space>/<id>, whose every request goes to its shared routes.
+  routes.session = (el, r) => sessionPage(el, r, r.args[0], null);
+  routes.shared = async (el, r) => {
+    const about = INFO || (await loadInfo());
+    // (The single-user app has no such page, as it had none before. Nor is an address that
+    // doesn't name a meeting by its space and id one: see sharedRoute.)
+    const at = sharedRoute(r.args);
+    if (!(about && about.signedIn) || !at) return routes.notfound(el);
+    return sessionPage(el, r, at.sid, at.space);
+  };
+
+  async function sessionPage(el, r, sid, space) {
+    /** Where the session's routes are, under /ui/api (sessionBase). */
+    const base = sessionBase(sid, space);
     hearing.visit();
     el.innerHTML = '<div class="skeleton" style="height:60px"></div><div class="skeleton" style="height:110px"></div><div class="skeleton" style="height:320px"></div>';
     let data;
     try {
-      data = await api(`/sessions/${encodeURIComponent(sid)}`);
+      data = sharedAnswer(await api(base), sid, base);
     } catch (e) {
-      el.innerHTML = out(html`<div class="card empty">${icon('alert')}<h2>Session not found</h2>
+      el.innerHTML = out(space ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you</h2>
+        <p>It may no longer be shared with you or your teams, or it was deleted (${e.message}).</p><a class="btn" href="#/library/shared">Shared with you</a></div>`
+        : html`<div class="card empty">${icon('alert')}<h2>Session not found</h2>
         <p>It may have been deleted, or the library folder changed (${e.message}).</p><a class="btn" href="#/library">Back to the library</a></div>`);
       return null;
     }
     if (!INFO) await loadInfo();
+    /** What the person may do with it (sessionRights), as the server last said. */
+    const may = () => sessionRights(data.access, INFO && INFO.signedIn);
+    /** Who it is shared with ({shares}), for its owner and an admin, once asked (null before). */
+    let sharing = null;
+    /** The question asked as a recording of it ended, who can see it (justRecorded), until it is
+     * answered: ``choice``, the answer given as it was set up, and ``pick``, the one shown now. */
+    let ended = !space && justRecorded && justRecorded.sessionId === sid && INFO && INFO.signedIn ? { ...justRecorded, pick: justRecorded.choice } : null;
+    if (ended) justRecorded = null;
     el.classList.add('view-session');
     let recIdx = 0;
     let follow = true;
@@ -884,29 +1262,36 @@
       const transcribed = data.summary.recordings.some((x) => x.transcriptSource);
       if (namingAt) { naming = null; namingAt = null; } // a name field under a name in the transcript goes with the transcript
       linePop = null; // and so does a line's menu
+      const can = may();
+      // The "⋯" menu has only what the person may do; somebody who may only view it has none.
+      const more = [
+        can.edit && recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : '',
+        can.edit && slidesFindable() ? html`<button type="button" data-find-slides>${icon('slide')}<span>${slidesLookedFor() ? 'Find the slides again' : 'Find the slides'}<span class="desc">What was shared, in the screen video kept of ${s().recordings.length > 1 ? 'each recording' : 'this meeting'}</span></span></button>` : '',
+        can.folder ? html`<button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>` : '',
+        can.delete ? html`${can.folder ? html`<div class="hr"></div>` : ''}<button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">${can.owner ? 'Removes the folder from the library' : 'Removes it from its owner\'s library'}</span></span></button>` : '',
+      ].filter(Boolean);
+      const whose = accessWords(data.access, myGroups(INFO)), trail = can.owner ? trailWords(data.adminOpens) : '';
       el.innerHTML = out(html`
         <div class="session-head">
-          <a class="back" href="#/library">${icon('left')}Library</a>
-          <h1 class="title-edit" id="title" contenteditable="true" spellcheck="false" title="Click to rename">${sess.title || 'Untitled'}</h1>
+          <a class="back" href="${space ? '#/library/shared' : '#/library'}">${icon('left')}${space ? 'Shared with you' : 'Library'}</a>
+          <h1 class="title-edit" id="title" contenteditable="${can.edit ? 'true' : 'false'}" spellcheck="false" title="${can.edit ? 'Click to rename' : 'Only its owner, and people it is shared with as editors, rename it'}">${sess.title || 'Untitled'}</h1>
           <div class="actions">
+            ${can.share ? html`<div class="menu">
+              <button class="btn" type="button" data-menu id="share-btn" aria-haspopup="dialog">${icon(sharedWith() ? 'team' : 'lock')}<span id="share-label">${shareLabel()}</span></button>
+              <div class="menu-pop share-pop" id="share-pop" role="dialog" aria-label="Who can see this session" hidden></div>
+            </div>` : ''}
             <div class="menu">
               <button class="btn" type="button" data-menu>${icon('download')}Export</button>
               <div class="menu-pop" hidden>
-                <a href="/ui/api/sessions/${encodeURIComponent(sid)}/export.md" download>${icon('note')}<span>Markdown<span class="desc">Notes and transcript (.md)</span></span></a>
-                <a href="/ui/api/sessions/${encodeURIComponent(sid)}/export.txt" download>${icon('note')}<span>Plain text<span class="desc">Notes and transcript (.txt)</span></span></a>
-                ${recs.map((x, i) => html`<a href="/ui/api/sessions/${encodeURIComponent(sid)}/export.srt?recording=${encodeURIComponent(x.id)}" download class="${x.transcript && x.transcript.length ? '' : 'disabled'}">${icon('speech')}<span>Subtitles${recs.length > 1 ? ` · recording ${i + 1}` : ''}<span class="desc">${x.transcript && x.transcript.length ? 'Transcript with timings (.srt)' : 'No transcript yet'}</span></span></a>`)}
+                <a href="/ui/api${base}/export.md" download>${icon('note')}<span>Markdown<span class="desc">Notes and transcript (.md)</span></span></a>
+                <a href="/ui/api${base}/export.txt" download>${icon('note')}<span>Plain text<span class="desc">Notes and transcript (.txt)</span></span></a>
+                ${recs.map((x, i) => html`<a href="/ui/api${base}/export.srt?recording=${encodeURIComponent(x.id)}" download class="${x.transcript && x.transcript.length ? '' : 'disabled'}">${icon('speech')}<span>Subtitles${recs.length > 1 ? ` · recording ${i + 1}` : ''}<span class="desc">${x.transcript && x.transcript.length ? 'Transcript with timings (.srt)' : 'No transcript yet'}</span></span></a>`)}
               </div>
             </div>
-            <div class="menu">
+            ${more.length ? html`<div class="menu">
               <button class="icon-btn" type="button" data-menu id="more" aria-label="More">${icon('dots')}</button>
-              <div class="menu-pop" hidden>
-                ${recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : ''}
-                ${slidesFindable() ? html`<button type="button" data-find-slides>${icon('slide')}<span>${slidesLookedFor() ? 'Find the slides again' : 'Find the slides'}<span class="desc">What was shared, in the screen video kept of ${s().recordings.length > 1 ? 'each recording' : 'this meeting'}</span></span></button>` : ''}
-                <button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>
-                <div class="hr"></div>
-                <button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">Removes the folder from the library</span></span></button>
-              </div>
-            </div>
+              <div class="menu-pop" hidden>${more}</div>
+            </div>` : ''}
           </div>
           <div class="session-meta">
             <span>${fmtDateTime(sess.createdAt)}</span><span class="sep"></span>
@@ -915,6 +1300,8 @@
             ${recs.length > 1 ? html`<span class="sep"></span><span>${recs.length} recordings</span>` : ''}
             <span id="model-by" hidden><span class="sep"></span><span class="model-label" id="model-label"></span></span>
           </div>
+          ${whose ? html`<div class="session-access" id="session-access">${icon(can.role === 'admin' ? 'alert' : 'team')}<span>${whose}</span></div>` : ''}
+          ${trail ? html`<div class="session-access trail" id="admin-trail">${icon('alert')}<span>${trail}</span>${can.share ? html` <button class="link small" type="button" id="trail-more">All of them</button>` : ''}</div>` : ''}
         </div>
         ${recs.length > 1 ? html`<div class="rec-tabs" role="tablist">${recs.map((x, i) => html`<button class="rec-tab ${i === recIdx ? 'active' : ''}" type="button" data-rec="${i}" role="tab">Recording ${i + 1} · ${fmtTime(data.summary.recordings[i].durationMs)}</button>`)}</div>` : ''}
         <div class="tabs view-tabs" role="tablist" aria-label="Parts of this session" id="view-tabs"></div>
@@ -933,6 +1320,7 @@
             </div>
           </aside>
           <section class="reading" aria-label="Transcript">
+            <div id="ended"></div>
             <div id="banner"></div>
             <div id="notices"></div>
             <div class="card transcript" id="transcript"></div>
@@ -963,37 +1351,260 @@
     }
 
     // -- header ------------------------------------------------------------------------
+    /** How many it is shared with, as last asked (0 before), and the Share button's words. */
+    const sharedWith = () => (sharing && Array.isArray(sharing.shares) ? sharing.shares.length : 0);
+    const shareLabel = () => (sharedWith() ? `Shared with ${sharedWith()}` : 'Share');
+
     function bindHead() {
       const title = $('#title', el);
       let before = title.textContent;
-      title.addEventListener('focus', () => { before = title.textContent; });
-      title.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); title.blur(); }
-        if (e.key === 'Escape') { title.textContent = before; title.blur(); }
-      });
-      title.addEventListener('blur', async () => {
-        const t = title.textContent.replace(/\s+/g, ' ').trim();
-        if (!t) { title.textContent = before; return; }
-        if (t === before) return;
-        try {
-          data = await api(`/sessions/${encodeURIComponent(sid)}`, { method: 'PATCH', json: { title: t } });
-          toast('Renamed');
-        } catch (e) { title.textContent = before; toast(e.message, 'err'); }
-      });
+      if (may().edit) {
+        title.addEventListener('focus', () => { before = title.textContent; });
+        title.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); title.blur(); }
+          if (e.key === 'Escape') { title.textContent = before; title.blur(); }
+        });
+        title.addEventListener('blur', async () => {
+          const t = title.textContent.replace(/\s+/g, ' ').trim();
+          if (!t) { title.textContent = before; return; }
+          if (t === before) return;
+          try {
+            data = sharedAnswer(await api(base, { method: 'PATCH', json: { title: t } }), sid, base);
+            toast('Renamed');
+          } catch (e) { title.textContent = before; toast(e.message, 'err'); }
+        });
+      }
       $$('[data-rec]', el).forEach((b) => b.addEventListener('click', () => {
         recIdx = Number(b.dataset.rec);
         hand = -1;
         redraw();
       }));
-      $('#copy-folder', el).addEventListener('click', async () => {
+      $('#copy-folder', el)?.addEventListener('click', async () => {
         try { await navigator.clipboard.writeText(data.folder); toast('Folder path copied'); } catch (e) { toast(data.folder); }
         closeMenus();
       });
-      $('#delete', el).addEventListener('click', async () => {
+      $('#delete', el)?.addEventListener('click', async () => {
         closeMenus();
-        if (!confirm(`Delete “${s().title}” and its audio from the library?\n\n${data.folder}\n\nThis can't be undone (the phone keeps its copy).`)) return;
-        try { await api(`/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }); toast('Session deleted'); location.hash = '#/library'; } catch (e) { toast(e.message, 'err'); }
+        const whose = may().owner ? '' : `${accessWords(data.access, myGroups(INFO)).split(' · ')[0]} `;
+        if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}\n\nThis can't be undone (the phone keeps its copy).`)) return;
+        try { await api(base, { method: 'DELETE' }); toast('Session deleted'); location.hash = space ? '#/library/shared' : '#/library'; } catch (e) { toast(e.message, 'err'); }
       });
+      const shareBtn = $('#share-btn', el);
+      if (shareBtn) {
+        // Opening it asks who the session is shared with now.
+        shareBtn.addEventListener('click', () => { if ($('#share-pop', el).hidden) openShare(); });
+        $('#share-pop', el).addEventListener('click', onShareClick);
+        $('#share-pop', el).addEventListener('change', onShareChange);
+        $('#share-pop', el).addEventListener('input', onShareInput);
+        $('#share-pop', el).addEventListener('keydown', onShareKey);
+      }
+      $('#trail-more', el)?.addEventListener('click', (e) => { e.stopPropagation(); closeMenus(); openShare(true); $('#share-pop', el).hidden = false; });
+      if (ended) renderEnded();
+    }
+
+    // -- sharing: who can see it, for its owner and an admin ---------------------------
+    let shareFound = []; // the people and groups the search in the panel found: [{kind, ...}]
+    let shareFoundFor = null; // what was typed (trimmed) that they were found for
+    let shareSearch = 0; // (a later search's answer is the one shown)
+    let shareRole = 'viewer'; // what the next person or group added may do
+    let shareBusy = false;
+    /** Asks who it is shared with (``${base}/sharing``), and brings the button up to date. (Asked
+     * by two parts of the page at once, it is asked once.) */
+    let sharingAsked = null;
+    function loadSharing() {
+      sharingAsked = sharingAsked || api(`${base}/sharing`).then((got) => {
+        sharing = { shares: got && Array.isArray(got.shares) ? got.shares : [] };
+        shareButton();
+        return sharing;
+      }).finally(() => { sharingAsked = null; });
+      return sharingAsked;
+    }
+    /** The Share button says how many it is shared with, with a lock while it is only its owner's. */
+    function shareButton() {
+      const label = $('#share-label', el), btn = $('#share-btn', el);
+      if (label) label.textContent = shareLabel();
+      if (btn && btn.querySelector('svg')) btn.querySelector('svg').outerHTML = ICONS[sharedWith() ? 'team' : 'lock'];
+    }
+    /** Opens the panel: who it is shared with, the way to add a person or a group, and for its
+     * owner who has opened it as an admin. ``trail``: with the trail in view. */
+    async function openShare(trail = false) {
+      const pop = $('#share-pop', el);
+      if (!pop) return;
+      shareFound = []; shareFoundFor = null;
+      pop.innerHTML = out(html`<div class="share-body"><p class="muted small">Asking who can see it…</p></div>`);
+      try { await loadSharing(); } catch (e) { pop.innerHTML = out(html`<div class="share-body"><p class="err-text small">${e.message}</p></div>`); return; }
+      drawShare();
+      if (trail) $('#share-trail', pop)?.scrollIntoView({ block: 'nearest' });
+      $('#share-find', pop)?.focus({ preventScroll: true });
+    }
+    /** The panel as it stands. */
+    function drawShare() {
+      const pop = $('#share-pop', el);
+      if (!pop) return;
+      const shares = (sharing && sharing.shares) || [];
+      const typed = $('#share-find', pop) ? $('#share-find', pop).value : '';
+      const opens = may().owner ? adminTrail(data.adminOpens) : [];
+      const named = (x) => shareName(x, myGroups(INFO));
+      const who = (x) => html`<span class="share-who">${icon(x.kind === 'group' ? 'team' : 'user')}<span><span class="share-name">${named(x)}</span>
+        <span class="desc">${x.kind === 'group' ? (x.path && x.path !== `/${named(x)}` ? x.path : 'a group') : x.username || ''}</span></span></span>`;
+      const roleSelect = (attrs, value) => html`<select class="select sm-select" ${raw(attrs)}>${Object.entries(ROLE_WORDS).map(([v, w]) => html`<option value="${v}" ${value === v ? 'selected' : ''}>${w[0].toUpperCase()}${w.slice(1)}</option>`)}</select>`;
+      pop.innerHTML = out(html`<div class="share-body">
+        <h3>Who can see it</h3>
+        <p class="small muted">${may().owner ? 'You, ' : 'Its owner, '}and the people and groups here: a viewer can open, play and export it; an editor can also change what is in it. Only its owner and admins delete it or change who can see it.</p>
+        <div class="share-list">${shares.length ? shares.map((x, i) => html`<div class="share-row">${who(x)}
+            ${roleSelect(`data-share-role="${i}" aria-label="What ${esc(named(x))} can do" ${shareBusy ? 'disabled' : ''}`, x.role)}
+            <button class="icon-btn sm" type="button" data-share-drop="${i}" aria-label="Stop sharing with ${named(x)}" title="Stop sharing with ${named(x)}" ${shareBusy ? 'disabled' : ''}>${icon('x')}</button></div>`)
+          : html`<div class="share-row none">${icon('lock')}<span>Only ${may().owner ? 'you' : 'its owner'}.</span></div>`}</div>
+        <h3>Add a person or a group</h3>
+        <div class="share-add"><input class="input" id="share-find" type="search" placeholder="A name, a username, a team…" aria-label="A person or a group to share it with" autocomplete="off" spellcheck="false" value="${typed}">
+          ${roleSelect('id="share-new-role" aria-label="What they can do"', shareRole)}</div>
+        <div class="share-found" id="share-found">${shareFound.map((x, i) => html`<button type="button" data-share-add="${i}" ${shareBusy ? 'disabled' : ''}>${who(x)}<span class="desc">${x.kind === 'group' ? 'your group' : ''}</span></button>`)}</div>
+        ${opens.length ? html`<div class="share-trail" id="share-trail"><h3>Opened by an admin</h3>
+          <ul class="plain small">${opens.slice(0, 20).map((x) => html`<li>${trailLine(x)}</li>`)}</ul>
+          ${opens.length > 20 ? html`<p class="muted small">And ${plural(opens.slice(20).reduce((n, x) => n + x.times, 0), 'time')} before.</p>` : ''}
+          <p class="muted small">Admins of this server can open every session. Each visit by one to yours is listed here, one line for each admin and day with how many times (a page an admin keeps open counts once).</p></div>` : ''}
+      </div>`);
+    }
+    /** Sends who it is to be shared with, and draws the panel and the button as the server then
+     * says (true if it took it). */
+    async function saveShares(shares, said) {
+      shareBusy = true;
+      drawShare();
+      let took = false;
+      try {
+        const got = await api(`${base}/sharing`, { method: 'PUT', json: { shares } });
+        sharing = { shares: got && Array.isArray(got.shares) ? got.shares : shares };
+        took = true;
+        toast(said);
+      } catch (e) { toast(e.message, 'err'); }
+      shareBusy = false;
+      drawShare();
+      shareButton();
+      return took;
+    }
+    /** Whom a share is with in the middle of a sentence ("not shared with everyone with a login here any more"). */
+    const groupInWordsOf = (x) => (x.kind === 'group' ? groupInWords(x.path, myGroups(INFO)) : shareName(x, myGroups(INFO)));
+    /** What a share is sent as: what says whom it is with, and what they may do. */
+    const shareOut = (x) => (x.kind === 'group' ? { kind: 'group', path: x.path, name: x.name || groupName(x.path), role: x.role }
+      : { kind: 'person', subject: x.subject || x.id, username: x.username || '', name: x.name || '', role: x.role });
+    /** Looks for people (the logins of the users group) and the person's own groups by what is
+     * typed. ``enter``: Enter was pressed before this was found, and adds what it finds where
+     * enterPicks says so, if the box still says the same and the panel is open. */
+    async function findShares(q, enter = false) {
+      const mine = ++shareSearch, words = q.trim().toLowerCase();
+      const shares = (sharing && sharing.shares) || [];
+      const taken = (x) => shares.some((y) => (x.kind === 'group' ? y.kind === 'group' && y.path === x.path : y.kind !== 'group' && (y.subject === x.id || (y.username && y.username === x.username))));
+      // (The person's own groups, the teams first and everybody with a login last, found by their
+      // names and paths, the users group by its words too; never the admins group.)
+      const mineToo = myGroups(INFO);
+      const groups = !words ? [] : shareableGroups(mineToo).filter((g) => `${g.users === true ? EVERYONE : ''} ${g.name || ''} ${g.path}`.toLowerCase().includes(words))
+        .map((g) => ({ kind: 'group', path: g.path, name: g.name || groupName(g.path) }));
+      let people = [];
+      if (words.length >= 2) {
+        try { people = loginsOf(await api(`${LOGINS}?q=${encodeURIComponent(q.trim())}`)); } catch (e) { people = []; }
+      }
+      if (mine !== shareSearch) return;
+      // (Not the owner: it is theirs already.)
+      const owner = (data.access && data.access.owner) || (INFO && INFO.signedIn) || {};
+      shareFound = [...groups, ...people.filter((p) => !(owner.username && p.username === owner.username)).map((p) => ({ kind: 'person', id: p.id, subject: p.id, username: p.username, name: p.name }))]
+        .filter((x) => !taken(x)).slice(0, 12);
+      shareFoundFor = q.trim();
+      const box = $('#share-found', el);
+      if (box) box.innerHTML = out(shareFound.map((x, i) => html`<button type="button" data-share-add="${i}">${html`<span class="share-who">${icon(x.kind === 'group' ? 'team' : 'user')}<span><span class="share-name">${shareName(x, mineToo)}</span>
+        <span class="desc">${x.kind === 'group' ? x.path : x.username || ''}</span></span></span>`}<span class="desc">${x.kind === 'group' ? 'your group' : ''}</span></button>`));
+      if (box && words.length >= 2 && !shareFound.length) box.innerHTML = out(html`<p class="muted small">Nobody with a login here, and none of your groups, matches “${q.trim()}”.</p>`);
+      const find = $('#share-find', el), pop = $('#share-pop', el);
+      if (enter && find && pop && !pop.hidden) addShare(enterPicks(shareFound, shareFoundFor, find.value));
+    }
+    /** Shares it with a person or a group the search found, as what the panel says they may do. */
+    function addShare(x) {
+      if (!x || shareBusy || !sharing) return;
+      shareFound = []; shareFoundFor = null;
+      const find = $('#share-find', el);
+      if (find) find.value = '';
+      saveShares([...sharing.shares.map(shareOut), shareOut({ ...x, role: shareRole })], `${shareName(x, myGroups(INFO))} ${ROLE_WORDS[shareRole]} it now`)
+        .then(() => $('#share-find', el)?.focus({ preventScroll: true }));
+    }
+    let shareTimer = 0;
+    const onShareInput = (e) => {
+      if (e.target.id !== 'share-find') return;
+      clearTimeout(shareTimer);
+      shareTimer = setTimeout(() => findShares(e.target.value), 250);
+    };
+    const onShareKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeMenus(); $('#share-btn', el)?.focus(); }
+      if (e.key === 'Enter' && e.target.id === 'share-find') {
+        e.preventDefault();
+        // Enter adds the one person found for what the box says now (enterPicks). Pressed before
+        // that has been found, it is looked for at once, and what is found then is what it adds.
+        if (shareFoundFor === e.target.value.trim()) { addShare(enterPicks(shareFound, shareFoundFor, e.target.value)); return; }
+        clearTimeout(shareTimer);
+        findShares(e.target.value, true);
+      }
+    };
+    const onShareChange = (e) => {
+      if (e.target.id === 'share-new-role') { shareRole = e.target.value; return; }
+      const i = e.target.dataset.shareRole;
+      if (i == null) return;
+      const shares = sharing.shares.map((x, k) => shareOut(k === Number(i) ? { ...x, role: e.target.value } : x));
+      saveShares(shares, `${shareName(sharing.shares[Number(i)], myGroups(INFO))} ${ROLE_WORDS[e.target.value]} it now`);
+    };
+    const onShareClick = (e) => {
+      e.stopPropagation(); // (a click in the panel keeps it open, and is nobody else's)
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      if (b.dataset.shareDrop != null) {
+        const x = sharing.shares[Number(b.dataset.shareDrop)];
+        saveShares(sharing.shares.filter((y) => y !== x).map(shareOut), `Not shared with ${groupInWordsOf(x)} any more`);
+      } else if (b.dataset.shareAdd != null) {
+        addShare(shareFound[Number(b.dataset.shareAdd)]);
+      }
+    };
+
+    // -- the question as a recording ends: who can see it, kept or changed --------------
+    /** Asks once more who can see the meeting that has just been recorded: the answer given as
+     * it was set up, kept with a click, or changed (saved through its sharing). */
+    async function renderEnded() {
+      const box = $('#ended', el);
+      if (!box || !ended) return;
+      const groups = myGroups(INFO);
+      if (shareChoices(groups).length < 2 && !ended.choice) { box.innerHTML = ''; return; } // (no group to choose: only them, as it was)
+      let now = null; // what its shares stand for now (choiceOf), where that is known
+      try { now = choiceOf((sharing || (await loadSharing())).shares, groups); } catch (e) { now = null; }
+      if (!ended || !box.isConnected) return;
+      // (Only me is said with the people it is shared with by name, who keep it whatever the
+      // answer: from the Share panel meanwhile, say.)
+      const shares = () => (sharing && sharing.shares) || [];
+      const choices = () => shareChoices(groups).map((c) => (c[0] === '' ? ['', onlyMeWords(shares()).choice, null] : c));
+      const said = (value) => (value ? (choices().find(([v]) => v === value) || [null, value])[1] : onlyMeWords(shares()).said);
+      const draw = () => {
+        const value = ended.pick, same = value === now, people = peopleWords(shares());
+        box.innerHTML = out(html`<div class="card ended-share" role="region" aria-label="Who can see this meeting">
+          <span class="ended-icon">${icon(value || people ? 'team' : 'lock')}</span>
+          <div class="grow"><strong>Who can see this meeting?</strong>
+            <span class="muted small"> You chose this as it was set up${now !== null && now !== ended.choice ? ', and it doesn\'t have it yet' : ''}: keep it, or change it. Share, above, changes it later too.${people ? ` It is shared with ${people} by name as well, whatever is chosen here.` : ''}</span>
+            <div class="row wrap"><select class="select" id="ended-who" aria-label="Who can see this meeting">${choices().map(([v, words]) => html`<option value="${v}" ${v === value ? 'selected' : ''}>${words}</option>`)}</select>
+              <button class="btn sm primary" type="button" id="ended-keep">${same ? 'Keep it' : 'Save'}</button></div></div>
+          <button class="icon-btn sm" type="button" id="ended-x" aria-label="Put this away" title="Put this away (it stays as it is now)">${icon('x')}</button></div>`);
+        const sel = $('#ended-who', box);
+        sel.value = value;
+        sel.addEventListener('change', () => { ended.pick = sel.value; draw(); $('#ended-who', box).focus(); });
+        $('#ended-x', box).addEventListener('click', () => { ended = null; box.innerHTML = ''; });
+        $('#ended-keep', box).addEventListener('click', async (e) => {
+          const chosen = sel.value, btn = e.currentTarget;
+          if (chosen === now) { ended = null; box.innerHTML = ''; toast(`Kept: ${said(chosen)}`); return; }
+          btn.disabled = true;
+          try {
+            const current = sharing ? sharing.shares : (await loadSharing()).shares;
+            const got = await api(`${base}/sharing`, { method: 'PUT', json: { shares: withChoice(current, chosen, groups).map(shareOut) } });
+            sharing = { shares: got && Array.isArray(got.shares) ? got.shares : withChoice(current, chosen, groups) };
+            ended = null; box.innerHTML = '';
+            shareButton();
+            toast(`Saved: ${said(chosen)}`);
+          } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+        });
+      };
+      draw();
     }
 
     /** The model picker, wherever it stands just now: in the page's menu, or where the transcript will be. */
@@ -1015,7 +1626,7 @@
         tb.disabled = true;
         try {
           const model = $('#model', el).value, hearBox = $('#models-hear', el);
-          const res = await api(`/sessions/${encodeURIComponent(sid)}/transcribe`, { method: 'POST', json: { model, recordingIds: null, ...(hearBox ? { hear: hearBox.value } : {}) } });
+          const res = await api(`${base}/transcribe`, { method: 'POST', json: { model, recordingIds: null, ...(hearBox ? { hear: hearBox.value } : {}) } });
           res.jobs.forEach((j) => wasActive.add(j.id));
           toast(`Queued ${plural(res.jobs.length, 'recording')} for ${INFO.models.find((m) => m.id === model)?.name || model}`);
           closeMenus();
@@ -1035,7 +1646,7 @@
       const engine = speakerEngine();
       const rc = recapOf();
       // A tab is there when it has something to show (Notes too: notes are taken while recording).
-      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can)) && 'speakers', statRows().people.length && 'stats',
+      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can && may().edit)) && 'speakers', statRows().people.length && 'stats',
         s().notes.length && 'notes', 'details'].filter(Boolean);
       // The panel opens on the summary where there is one (or one is being written): it is what
       // a meeting is opened for. Otherwise on its first other tab; where that would be Speakers
@@ -1046,7 +1657,7 @@
       }
       // Of the action items, the tab counts those still to do: one marked as done is off the count.
       const counts = { actions: rc && rc.text ? (rc.actions || []).filter((a) => !a.done).length : 0, speakers: order.length, notes: s().notes.length };
-      const asks = toConfirm().length;
+      const asks = may().edit ? toConfirm().length : 0; // (somebody who may only view it isn't asked)
       const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
       $('#side-tabs', el).innerHTML = out(tabsThere.map((key) => tab(key, key === sideTab)));
       $('#view-tabs', el).innerHTML = out([tab('transcript', pane === 'transcript'), ...tabsThere.map((key) => tab(key, pane === 'side' && key === sideTab))]);
@@ -1110,7 +1721,7 @@
         box.innerHTML = out(html`<div class="player-row muted">${icon('alert')}<span>The audio for this recording (${rec().file}) hasn't arrived from the phone yet.</span></div>`);
         return;
       }
-      const src = `/ui/api/sessions/${encodeURIComponent(sid)}/audio/${encodeURIComponent(rec().id)}`;
+      const src = `/ui/api${base}/audio/${encodeURIComponent(rec().id)}`;
       if (audio.dataset.src !== src) {
         audio.pause();
         audio.dataset.src = src;
@@ -1592,13 +2203,14 @@
      * failed, or written before the transcript or its speakers last changed. */
     function recapState(rc) {
       if (rc.job) return html`<div class="recap-state recap-job">${recapJobHtml(rc.job)}</div>`;
+      const again = rc.possible && may().edit; // (writing it again is for those who may change the session)
       if (rc.error) {
         return html`<div class="recap-state err">${icon('alert')}<div><strong>The summary couldn't be written.</strong> ${rc.error}</div>
-          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Try again</button>` : ''}</div>`;
+          ${again ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Try again</button>` : ''}</div>`;
       }
       if (rc.text && rc.stale) {
         return html`<div class="recap-state">${icon('info')}<div>Written before the transcript or its speakers last changed.</div>
-          ${rc.possible ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
+          ${again ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
       }
       return '';
     }
@@ -1606,7 +2218,7 @@
     function recapFoot(rc) {
       const by = `Written by ${rc.modelName || 'the summary model'}${rc.at ? `, ${ago(rc.at)}` : ''}.`;
       return html`<div class="side-foot"><span class="small muted">${by} It is the model’s reading of the meeting: before relying on an item, check it against the words it rests on.${!rc.job && !rc.possible && rc.why ? ` ${rc.why}` : ''}</span>
-        ${!rc.job && rc.possible && !rc.stale ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
+        ${!rc.job && rc.possible && !rc.stale && may().edit ? html`<button class="btn sm" type="button" data-recap>${icon('refresh')}Summarize again</button>` : ''}</div>`;
     }
 
     function renderSummary() {
@@ -1627,7 +2239,7 @@
           ${rc.job ? html`<p class="recap-why">The summary, the topics, the decisions and the action items appear when it is done.</p>`
             : rc.error ? '' : html`<div class="recap-empty"><p>No summary of this session yet.</p>
               <p class="recap-why">The summary model reads the transcript on this computer for what the meeting was about, the decisions made, who is to do what, and the questions left open.</p>
-              <button class="btn sm primary" type="button" data-recap>${icon('note')}Summarize</button></div>`}`);
+              ${may().edit ? html`<button class="btn sm primary" type="button" data-recap>${icon('note')}Summarize</button>` : ''}</div>`}`);
         return;
       }
       // The action items have a tab of their own (Actions), beside this one.
@@ -1663,8 +2275,11 @@
         const quote = !a.quote ? '' : a.ms == null ? html`<div class="quote"><q>${a.quote}</q></div>`
           : html`<button class="quote" type="button" data-seek="${a.ms}" data-rec="${a.recordingId}" title="Hear it, from ${a.time}">${icon('play')}<q>${a.quote}</q><span class="chip">${a.time}</span></button>`;
         // The tick at its left marks it as done, and takes that back: a person's word, kept with the item.
+        // (Somebody who may only view the session sees the tick, and can't change it.)
+        const tickWhy = !may().edit ? `${a.done ? `Marked as done ${ago(a.done)}. ` : ''}Only its owner, and people it is shared with as editors, mark items as done.`
+          : a.done ? `Marked as done ${ago(a.done)}. Click to take that back.` : 'Mark as done';
         return html`<li class="action ${a.status === 'checked' ? '' : 'possible'} ${a.done ? 'done' : ''}">
-          <button class="tick" type="button" role="checkbox" aria-checked="${a.done ? 'true' : 'false'}" data-done="${a.id}" aria-label="Done: ${a.task}" title="${a.done ? `Marked as done ${ago(a.done)}. Click to take that back.` : 'Mark as done'}">${icon('check')}</button>
+          <button class="tick" type="button" role="checkbox" aria-checked="${a.done ? 'true' : 'false'}" data-done="${a.id}" aria-label="Done: ${a.task}" title="${tickWhy}" ${may().edit ? '' : 'disabled'}>${icon('check')}</button>
           <div class="action-body"><div class="action-task">${a.task}</div>
           ${meta.length ? html`<div class="action-meta">${meta}</div>` : ''}${quote}
           ${a.status !== 'checked' && a.note ? html`<div class="action-note">${a.note}</div>` : ''}</div></li>`;
@@ -1692,7 +2307,7 @@
       if (!item) return;
       b.disabled = true;
       try {
-        data = await api(`/sessions/${encodeURIComponent(sid)}/recap/actions/${encodeURIComponent(item.id)}`, { method: 'PUT', json: { done: !item.done } });
+        data = sharedAnswer(await api(`${base}/recap/actions/${encodeURIComponent(item.id)}`, { method: 'PUT', json: { done: !item.done } }), sid, base);
       } catch (e) { toast(e.message, 'err'); b.disabled = false; return; }
       lastSig = signature(data);
       const panels = $('#tab-panels', el);
@@ -1706,7 +2321,7 @@
     async function writeRecap(b) {
       b.disabled = true;
       try {
-        const res = await api(`/sessions/${encodeURIComponent(sid)}/recap`, { method: 'POST' });
+        const res = await api(`${base}/recap`, { method: 'POST' });
         res.jobs.forEach((j) => wasActive.add(j.id));
         toast(JOB_KINDS.recap);
         await refresh(true);
@@ -1938,9 +2553,9 @@
     function momentsHtml(claim) {
       const kept = data.who.screens[claim.recording] && data.who.screens[claim.recording].kept;
       if (!kept || !claim.moments || !claim.moments.length) return '';
-      const base = `/ui/api/sessions/${encodeURIComponent(sid)}/screen/${encodeURIComponent(claim.recording)}/frame`;
+      const frame = `/ui/api${base}/screen/${encodeURIComponent(claim.recording)}/frame`;
       return html`<div class="moments">${claim.moments.map((m) => html`<button type="button" class="moment" data-seek="${m.t}" data-rec="${claim.recording}" title="Play from ${fmtTime(m.t)}">
-        <img src="${base}?t=${m.t}&box=${m.box.join(',')}" alt="The screen at ${fmtTime(m.t)}" loading="lazy"><span>${fmtTime(m.t)}</span></button>`)}</div>`;
+        <img src="${frame}?t=${m.t}&box=${m.box.join(',')}" alt="The screen at ${fmtTime(m.t)}" loading="lazy"><span>${fmtTime(m.t)}</span></button>`)}</div>`;
     }
 
     /** Who spoke how much (the server's figures): the rows, the people among them (a room's people
@@ -2028,7 +2643,7 @@
         ${hear ? html`<div class="row wrap sample-row">${hear}<span class="hint">a few seconds of this voice, to tell who it is</span></div>` : ''}
         ${inTranscript ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
           <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
-        ${data.who.voiceLibrary ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
+        ${data.who.voiceLibrary && may().remember ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
           <span class="hint remember-hint">${w.remembered ? 'This person is in the voice library. ' : ''}${plan.hint}</span>` : ''}
         <div class="row wrap">
           <button class="btn sm primary" type="submit">Save</button>
@@ -2044,9 +2659,12 @@
       const { order, slots } = voiceColours();
       const scr = rec() && data.who.screens[rec().id];
       const engine = speakerEngine();
-      if (!order.length && !scr && !(engine && engine.can)) { box.innerHTML = ''; return; }
+      if (!order.length && !scr && !(engine && engine.can && may().edit)) { box.innerHTML = ''; return; }
       const st = statRows();
       const statOf = (v) => st.people.find((p) => p.voices.includes(v)) || null;
+      // Somebody the session is shared with to view it reads the names and hears the samples:
+      // naming, confirming and telling the voices apart are for those who may change it.
+      const edit = may().edit;
 
       // Who spoke how much, as one bar over the list: the list's dots are its key.
       const inOrder = [...st.people].sort((a, b) => Math.min(...a.voices) - Math.min(...b.voices));
@@ -2056,7 +2674,7 @@
         <div class="share-cap"><span>Share of the speaking time</span><span>${fmtSpan(st.totals.speechMs)} of speech</span></div>` : '';
 
       // The names that wait for an answer: one question each, its buttons, the reason one click off.
-      const asks = toConfirm().map((ask) => {
+      const asks = (edit ? toConfirm() : []).map((ask) => {
         if (ask.room) {
           const r0 = ask.room, claim = whoOf(ask.open[0]).suggestions.find((c) => c.room);
           const members = r0.voices.filter((v) => order.includes(v));
@@ -2096,7 +2714,8 @@
         const also = room && room.person != null && room.person !== v && !w.name;
         return html`<div class="voice ${open ? 'open' : ''}" data-voice="${v}" style="${colour(slots[v])}">
           <div class="voice-head">${mark(v)}
-            <button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
+            ${edit ? html`<button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>`
+              : html`<span class="who still ${w.name ? '' : 'unnamed'}">${plainName(v)}</span>`}${sourceMark(w)}
             ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag" title="This voice is one of the room at ${room.name}’s tile in the call">in the room at ${room.name}’s tile</span>` : ''}
             <span class="grow"></span>
             ${stat ? html`<span class="share">${first ? pct(stat.share) : 'same person'}</span>` : nobody ? html`<span class="share" title="Written while no voice was heard">no voice heard</span>` : ''}
@@ -2109,9 +2728,9 @@
             ${nobody ? html`<div>These lines were written while no voice was heard: nobody the recording knows. Name the voice if you know who it is.</div>` : ''}
             ${stat ? html`<div class="figures">Spoke ${fmtSpan(stat.speechMs)} in ${plural(stat.turns, 'turn')} · ${nWords(stat.words)}${stat.wordsPerMinute != null ? ` · ${Math.round(stat.wordsPerMinute)} words a minute` : ''}</div>` : ''}
             <div class="row wrap">
-              ${naming === v && !namingAt ? '' : html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>${sampleButton(v)}`}
-              ${also ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
-              ${machine ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
+              ${naming === v && !namingAt ? '' : html`${edit ? html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>` : ''}${sampleButton(v)}`}
+              ${also && edit ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
+              ${machine && edit ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
             </div></div>` : ''}
         </div>`;
       };
@@ -2135,7 +2754,7 @@
         ${order.length || unheard.length ? '' : html`<p class="muted small">No speakers are told apart in this recording yet.</p>`}
         ${engine && engine.can ? html`<div class="side-foot"><span class="small muted">${engine.busy ? `${engine.name} is listening for who speaks when.`
           : recInfo().speakersFrom === 'screen' ? `These speakers were told apart by the screen alone: people who share a tile are one speaker. ${engine.name} can tell them apart by their voices.`
-            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${tellVoices(engine)}</div>` : ''}
+            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${edit ? tellVoices(engine) : ''}</div>` : ''}
         ${scr ? html`<div class="side-foot"><span class="small muted">${read && read.detector ? 'Names can come from the screen of this recorded call.' : read ? 'No meeting was found on this recording’s screen.' : 'This recording’s screen hasn’t been read yet.'}</span>
           <button class="link small" type="button" data-detail="d-screen">The screen${read && read.detector ? `: ${plural(read.tiles.length, 'tile')}` : ''}</button></div>` : ''}`);
     }
@@ -2216,6 +2835,9 @@
       if (!box) return;
       const info = recInfo();
       const parts = [];
+      // Reading the screen and the slides again is a change to the session; deleting its picture,
+      // and where its folder is on the server, are its owner's.
+      const can = may();
       if (info) {
         const scr = data.who.screens[info.id];
         ((scr && scr.missed) || []).forEach((m, k) => parts.push(html`<div class="detail" id="d-missed-${k}"><h3>Not in the recording</h3>
@@ -2249,7 +2871,7 @@
           <li>Each line goes to whoever the meeting app marked as speaking when it was said, by the name on their tile; ${info.modelName} doesn't tell voices apart.</li>
           <li>The app marks the loudest source, which isn't always the person speaking, and is slow to move its mark: words where two people change over can be given to the wrong one.</li>
           <li>A tile that is a room with several people is one speaker here. ${speakerEngine() ? `${speakerEngine().name} separates them by their voices.` : 'A model that tells voices apart (Pandemonium, if it is set up) separates them.'}</li></ul>
-          ${speakerEngine() && speakerEngine().can ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
+          ${speakerEngine() && speakerEngine().can && can.edit ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
         const fromVoices = info.speakersFrom && info.speakersFrom !== 'screen' ? html`<p><strong>${info.speakersName}</strong> told the speakers apart.</p><ul>
           <li>Each word was given to the voice ${info.speakersName} heard speaking then, and the lines were cut where the voice changes.</li>
           <li>Its voices are machine guesses: one person can be split into two voices or two merged into one, and where people talk at once the words go to one of them.</li></ul>` : '';
@@ -2274,8 +2896,8 @@
               <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
           }
           parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
-            <div class="row wrap">${scr.kept ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>
-              <button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
+            <div class="row wrap">${scr.kept ? html`${can.edit ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
+              ${can.dropScreen ? html`<button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : ''}` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
         }
         // What was shared on the screen: whether it has been looked for, what was found, and the
         // way to look (again) where the picture is kept. (Slides outlive the picture.)
@@ -2287,11 +2909,11 @@
               : items.length ? `${plural(items.length, 'slide')} shared on the screen, found ${found.at ? ago(found.at) : 'in its picture'}. They show on the seek bar and over the tabs here, in step with the audio.`
                 : `Nothing shared was found on this recording’s screen${found.at ? ` (looked for ${ago(found.at)})` : ''}.`;
           parts.push(html`<div class="detail" id="d-slides"><h3>Slides</h3><p>${said}</p>
-            ${scr && scr.kept ? html`<div class="row wrap"><button class="btn sm" type="button" data-find-slides="${info.id}" ${busy ? 'disabled' : ''}>${icon(found ? 'refresh' : 'slide')}${found ? 'Find the slides again' : 'Find the slides'}</button></div>` : ''}</div>`);
+            ${scr && scr.kept && can.edit ? html`<div class="row wrap"><button class="btn sm" type="button" data-find-slides="${info.id}" ${busy ? 'disabled' : ''}>${icon(found ? 'refresh' : 'slide')}${found ? 'Find the slides again' : 'Find the slides'}</button></div>` : ''}</div>`);
         }
         parts.push(html`<div class="detail" id="d-recording"><h3>Recording</h3>
-          <dl class="kv"><dt>File</dt><dd class="mono">${info.file}</dd><dt>Length</dt><dd>${fmtSpan(info.durationMs)}</dd><dt>Folder</dt><dd class="mono">${data.folder}</dd></dl></div>`);
-      } else {
+          <dl class="kv"><dt>File</dt><dd class="mono">${info.file}</dd><dt>Length</dt><dd>${fmtSpan(info.durationMs)}</dd>${can.folder ? html`<dt>Folder</dt><dd class="mono">${data.folder}</dd>` : ''}</dl></div>`);
+      } else if (can.folder) {
         parts.push(html`<div class="detail"><h3>Session</h3><dl class="kv"><dt>Folder</dt><dd class="mono">${data.folder}</dd></dl></div>`);
       }
       box.innerHTML = out(parts);
@@ -2300,7 +2922,7 @@
     /** Sends a change to who is who, and shows the session as it then is. */
     async function changeWho(method, path, json) {
       try {
-        data = await api(`/sessions/${encodeURIComponent(sid)}${path}`, { method, json });
+        data = sharedAnswer(await api(`${base}${path}`, { method, json }), sid, base);
       } catch (e) { toast(e.message, 'err'); return false; }
       stopSample();
       naming = null; namingAt = null;
@@ -2362,7 +2984,7 @@
     async function queue(b, path, said) {
       b.disabled = true;
       try {
-        const res = await api(`/sessions/${encodeURIComponent(sid)}${path}`, { method: 'POST' });
+        const res = await api(`${base}${path}`, { method: 'POST' });
         res.jobs.forEach((j) => wasActive.add(j.id));
         toast(said);
         await refresh(true);
@@ -2376,6 +2998,12 @@
     const onClick = async (e) => {
       const b = e.target.closest('button');
       if (b && el.contains(b)) {
+        // What changes the session is for those who may change it: its controls aren't drawn for
+        // anybody else, and this is the same rule wherever one is.
+        const changes = b.dataset.nameVoice != null || b.dataset.clear != null || b.dataset.accept != null || b.dataset.reject != null || 'tellVoices' in b.dataset
+          || 'recap' in b.dataset || b.dataset.done != null || b.id === 'read-screen' || 'findSlides' in b.dataset || 'openTranscribe' in b.dataset
+          || b.classList.contains('edit-btn') || !!b.closest('.line-pop:not(.over-pop)');
+        if ((changes && !may().edit) || (b.id === 'drop-screen' && !may().dropScreen)) return;
         if (b.classList.contains('tab')) { showTab(b.dataset.pane || b.dataset.side); return; }
         if (b.dataset.detail) { showDetail(b.dataset.detail); return; }
         if (b.classList.contains('notice-x')) { putAway.add(b.closest('.notice').dataset.notice); renderNotices(); return; }
@@ -2526,7 +3154,7 @@
         }
         if (info.speakersFrom === 'screen') {
           found.push({ kind: 'info', key: 'by-screen', head: 'Speakers told apart by the screen alone.', more: 'A tile several people share is one speaker.', link: 'Details', detail: 'd-transcript',
-            action: speakerEngine() && speakerEngine().can ? tellVoices(speakerEngine()) : '' });
+            action: speakerEngine() && speakerEngine().can && may().edit ? tellVoices(speakerEngine()) : '' });
         } else if (info.speakersFrom) {
           found.push({ kind: 'info', key: `voices:${info.speakersFrom}`, head: `Speakers by ${info.speakersName}.`, more: 'Its voices are machine guesses.', link: 'Details', detail: 'd-transcript' });
         }
@@ -2561,7 +3189,7 @@
         box.innerHTML = out(html`<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
           <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</div>
           ${!info.transcriptSource && data.summary.lastError ? html`<div class="failed">The last attempt failed: ${data.summary.lastError}</div>` : ''}
-          ${!info.transcriptSource && info.hasAudio ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
+          ${!info.transcriptSource && info.hasAudio && may().edit ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
         bindTranscribe();
         return;
       }
@@ -2575,6 +3203,9 @@
       const { slots } = voiceColours();
       const personOf = (v) => (v == null || !names[v] ? null : whoOf(v).name ? `n:${oneName(whoOf(v).name)}` : `v:${v}`);
       const time = (seg) => html`<button class="t" type="button" tabindex="-1" title="Play from ${fmtTime(seg.s)}">${fmtTime(seg.s)}</button>`;
+      // Somebody who may only view it reads the names, and has no pencil on the lines.
+      const edit = may().edit;
+      const pencil = edit ? html`<button class="edit-btn" type="button" title="Correct this line, or who said it" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button>` : '';
       const parts = [];
       const asked = new Set(); // the voices whose suggested name has been pointed out: once, where the voice first speaks
       let turn, paraStart = 0, paraLines = 0, lastEnd = 0;
@@ -2591,8 +3222,9 @@
             // of turns with a picture and without one line up. The name stands alone: the room a
             // voice is in, said beside it, read as if it were the speaker; the Speakers tab says it.)
             parts.push(html`<section class="turn ${face ? 'has-face' : ''}" style="${colour(slots[v])}"><div class="turn-head">${face ? faceImg(face, plainName(v)) : ''}${time(seg)}
-              <button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>${sourceMark(w)}
-              ${!w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
+              ${edit ? html`<button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>`
+                : html`<span class="who still ${w.name ? '' : 'unnamed'}">${plainName(v)}</span>`}${sourceMark(w)}
+              ${edit && !w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
             asked.add(v);
           }
           paraStart = seg.s; paraLines = 0;
@@ -2603,7 +3235,7 @@
         const was = String(i) in fixed ? fixed[String(i)] : undefined;
         const said = was === undefined ? fmtTime(seg.s) : `${fmtTime(seg.s)} · ${v != null ? plainName(v) : 'nobody'}, as you said (the machine had ${was != null ? plainName(was) : 'nobody'})`;
         for (const k of cameIn.get(i) || []) parts.push(overMark(k));
-        parts.push(html`<span class="line ${i === hand ? 'hand' : ''} ${was === undefined ? '' : 'said'}" data-i="${i}" title="${said}"><span class="line-text">${seg.t}</span><button class="edit-btn" type="button" title="Correct this line, or who said it" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button></span> `);
+        parts.push(html`<span class="line ${i === hand ? 'hand' : ''} ${was === undefined ? '' : 'said'}" data-i="${i}" title="${said}"><span class="line-text">${seg.t}</span>${pencil}</span> `);
         paraLines += 1;
         lastEnd = seg.e;
       });
@@ -2617,14 +3249,15 @@
       });
       box.ondblclick = (e) => {
         const line = e.target.closest('.line');
-        if (line && e.target.closest('.line-text') && !editing) startEdit(line, Number(line.dataset.i));
+        if (line && e.target.closest('.line-text') && !editing && may().edit) startEdit(line, Number(line.dataset.i));
       };
       box.onpointermove = onLinePointer;
       box.onpointerleave = (e) => { if (e.pointerType !== 'touch') leaveLines(); };
       box.oncontextmenu = (e) => {
-        // A right click on a line opens its menu where it is, unless words are picked out to copy.
+        // A right click on a line opens its menu where it is, unless words are picked out to copy
+        // (or the person may only view it: the browser's own menu, then).
         const line = e.target.closest('.line');
-        if (!line || editing || e.target.closest('.line-pop') || String(getSelection()).trim()) return;
+        if (!line || editing || !may().edit || e.target.closest('.line-pop') || String(getSelection()).trim()) return;
         e.preventDefault();
         openLineMenu(Number(line.dataset.i));
       };
@@ -2726,7 +3359,7 @@
         if (!save || t === before || !t) { textEl.textContent = before; editing = false; return; }
         try {
           const seg = segs()[i];
-          const res = await api(`/sessions/${encodeURIComponent(sid)}/recordings/${encodeURIComponent(rec().id)}/transcript/${i}`, { method: 'PATCH', json: { text: t, s: seg.s } });
+          const res = await api(`${base}/recordings/${encodeURIComponent(rec().id)}/transcript/${i}`, { method: 'PATCH', json: { text: t, s: seg.s } });
           seg.t = res.segment.t;
           delete seg.w; delete seg.we; // a corrected line has no word timing any more
           line.classList.add('edited');
@@ -2878,7 +3511,8 @@
         if (had == null || (!here.has(had) && here.has(x))) people.set(keyOf(x), x);
       }
       const named = new Set(order.map((x) => whoOf(x).name).filter(Boolean).map(oneName));
-      const library = (data.who.library || []).filter((p) => !named.has(oneName(p.name)));
+      // (The voice library is its owner's: somebody it is shared with gives a line to a name.)
+      const library = may().remember ? (data.who.library || []).filter((p) => !named.has(oneName(p.name))) : [];
       const now = v != null ? keyOf(v) : null, rest = restOfTurn(line);
       return html`<div class="line-pop who-pop" role="dialog" aria-label="Who said the line at ${fmtTime(segs()[i].s)}">
         <div class="pop-head">Who said this?</div>
@@ -2898,8 +3532,8 @@
     async function sayWho(lines, to) {
       const ss = segs(), at = lines[0];
       try {
-        data = await api(`/sessions/${encodeURIComponent(sid)}/recordings/${encodeURIComponent(rec().id)}/speakers`,
-          { method: 'PUT', json: { lines, s: lines.map((k) => ss[k].s), e: lines.map((k) => ss[k].e), ...to } });
+        data = sharedAnswer(await api(`${base}/recordings/${encodeURIComponent(rec().id)}/speakers`,
+          { method: 'PUT', json: { lines, s: lines.map((k) => ss[k].s), e: lines.map((k) => ss[k].e), ...to } }), sid, base);
       } catch (e) {
         if (e.status !== 409) { toast(e.message, 'err'); return false; }
         // The lines are not those the page has any more (cut where the speaker changes, say):
@@ -3086,8 +3720,9 @@
           <div class="grow"><strong>${run || j.phase ? doing : 'Waiting in the queue'}</strong>
             <span class="muted">${said.length ? ` · ${said.join(' · ')}` : ''}</span>
             <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div></div>
-          <button class="btn sm" type="button" id="cancel-job">Cancel</button></div>`);
-        $('#cancel-job', box).addEventListener('click', async () => {
+          ${may().cancel ? html`<button class="btn sm" type="button" id="cancel-job">Cancel</button>` : ''}</div>`);
+        // (The jobs are its owner's, in their queue: theirs to cancel.)
+        $('#cancel-job', box)?.addEventListener('click', async () => {
           try { for (const a of active) await api(`/jobs/${a.id}`, { method: 'DELETE' }); toast('Cancelled'); refresh(true); } catch (e) { toast(e.message, 'err'); }
         });
         return;
@@ -3111,11 +3746,27 @@
     /** The summary as the page is drawn from it: its job by whether it waits or runs (how far it
      * has got is brought up to date where it is shown, without drawing the page again). */
     const recapSig = (rc) => (rc ? { ...rc, job: rc.job ? rc.job.status : null } : null);
-    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d), recapSig(d.recap), d.slides || null]);
+    const signature = (d) => JSON.stringify([d.session, d.summary.recordings, d.photos, d.who, d.statistics, atWork(d), recapSig(d.recap), d.slides || null,
+      d.access || null, d.adminOpens || null]); // (what the person may do with it, and the admin trail, as well)
 
     let gone = false; // the page has been left: what a refresh still on its way brings is dropped
     async function refresh(force = false) {
-      const fresh = await api(`/sessions/${encodeURIComponent(sid)}`);
+      if (gone) return;
+      let fresh;
+      try {
+        fresh = sharedAnswer(await api(base), sid, base);
+      } catch (e) {
+        // A session shared with the person that is refused now: the share was taken away (which
+        // stops at once), or it was deleted. Nothing of it stays on the page.
+        if (space && !gone && (e.status === 403 || e.status === 404)) {
+          gone = true;
+          audio.pause();
+          el.classList.remove('view-session');
+          el.innerHTML = out(html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you any more</h2>
+            <p>Its owner stopped sharing it with you or your team, or it was deleted.</p><a class="btn" href="#/library/shared">Shared with you</a></div>`);
+        }
+        throw e;
+      }
       if (gone) return;
       const sessionSig = signature(fresh);
       const changed = sessionSig !== lastSig;
@@ -3129,8 +3780,8 @@
         fresh.jobs.filter((x) => x.status === 'error' && x.kind === j.kind && x.recordingId === j.recordingId && x.createdAt <= j.createdAt).forEach((x) => wasActive.delete(x.id));
       }
       fresh.jobs.filter((j) => j.status === 'queued' || j.status === 'running').forEach((j) => wasActive.add(j.id));
-      // Something is being typed or picked: a name, a correction, the title, a menu's choice.
-      const busy = editing || naming != null || linePop != null || (document.activeElement && document.activeElement.id === 'title') || $$('.menu-pop', el).some((m) => !m.hidden);
+      // Something is being typed or picked: a name, a correction, the title, a menu's choice, who can see it.
+      const busy = editing || naming != null || linePop != null || (document.activeElement && ['title', 'ended-who'].includes(document.activeElement.id)) || $$('.menu-pop', el).some((m) => !m.hidden);
       if (changed && busy) {
         // Keep what's on screen (and what an edit refers to) until the edit is done; the next
         // refresh after it brings the new content.
@@ -3208,6 +3859,8 @@
 
     lastSig = signature(data);
     render();
+    // The Share button says how many it is shared with once that is known.
+    if (may().share && !sharing) loadSharing().catch(() => {});
     applyParams(r.params);
     const stopPoll = poll(() => refresh(), () => (data.jobs.some((j) => j.status === 'queued' || j.status === 'running') || (data.summary.streams || []).length ? 1000 : 4000));
 
@@ -3611,6 +4264,263 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
   };
 
   // ---------------------------------------------------------------------------------------
+  // Teams: on a server people sign in to
+
+  /** The teams a person is in (/ui/api/teams), each with its people when it is opened; for its
+   * owners, adding people, making them owners and taking them off; leaving one; and making a
+   * team where the server lets them. A team is a group of the sign-in service under the server's
+   * teams group, and being in it is what a meeting shared with it goes by. Where teams aren't
+   * made or changed from here, the groups the server says the person is in are shown as they are.
+   * The server refuses what isn't the person's to do (taking off a team's last owner, say), and
+   * its words are shown where it was asked. */
+  routes.teams = async (el) => {
+    el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    const about = INFO || (await loadInfo());
+    const me = about && about.signedIn;
+    // (The single-user app has no such page, as it had none before.)
+    if (!me) return routes.notfound(el);
+    let list = null; // the server's answer: {teams, canCreate}; null where it has no teams to manage
+    let off = ''; // why not, in words
+    const open = new Map(); // a team's id: its people (GET /teams/{id}), for each team that is open
+    const said = new Map(); // a team's id: the server's words for what it last refused, or '' (asking)
+    const found = new Map(); // a team's id: the logins its search found
+    const foundFor = new Map(); // a team's id: what was typed (trimmed) that they were found for
+    let making = false, madeSaid = '', madeName = ''; // the form for a team: open, what the server said of it, the name typed
+    const groups = myGroups(about);
+    const inToken = (path) => groups.some((g) => g.path === path);
+    const nameOf = (p) => p.name || p.username || 'Somebody';
+    const headcount = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+    async function load() {
+      try {
+        const got = await api('/teams');
+        list = { teams: Array.isArray(got && got.teams) ? got.teams.filter((t) => t && t.id) : [], canCreate: !!(got && got.canCreate) };
+        off = '';
+      } catch (e) {
+        list = null;
+        off = e.status === 404 ? 'Teams aren\'t made or changed from AudioCool on this server: an admin of the sign-in service sets up its groups.'
+          : `The teams can't be had just now: ${e.message}`;
+      }
+    }
+
+    /** A team's people, and what its owners (and the person) can do with them. */
+    function body(t) {
+      const team = open.get(t.id), words = said.get(t.id);
+      if (!team) return html`<div class="team-body">${words ? html`<p class="err-text small" role="alert" data-team-said="${t.id}">${words}</p>` : html`<p class="muted small">Asking who is in it…</p>`}</div>`;
+      const people = teamPeople(team), owners = people.filter((p) => p.owner).length;
+      const manage = !!team.canManage;
+      const self = (p) => !!p.username && p.username === me.username;
+      return html`<div class="team-body">
+        <div class="team-people">${people.length ? people.map((p) => html`<div class="team-person" data-person="${p.id}">
+            <span class="share-who">${icon('user')}<span><span class="share-name">${nameOf(p)}${self(p) ? ' (you)' : ''}</span><span class="desc">${p.username || ''}</span></span></span>
+            ${p.owner ? html`<span class="badge accent" title="${owners === 1 ? 'Its only owner: a team keeps one at least' : 'Adds and takes off people, and makes owners'}">Owner</span>` : ''}
+            <span class="grow"></span>
+            ${manage ? html`<button class="btn sm" type="button" data-team-owner="${p.owner ? '0' : '1'}" data-team="${t.id}" data-user="${p.id}">${p.owner ? 'Not an owner' : 'Make an owner'}</button>` : ''}
+            ${manage && !self(p) ? html`<button class="btn sm danger" type="button" data-team-drop="${p.id}" data-team="${t.id}" data-name="${nameOf(p)}">Take off</button>` : ''}
+            ${self(p) ? html`<button class="btn sm" type="button" data-team-leave="${p.id}" data-team="${t.id}">Leave</button>` : ''}</div>`)
+          : html`<p class="muted small">Nobody is in it.</p>`}</div>
+        ${words ? html`<p class="err-text small" role="alert" data-team-said="${t.id}">${words}</p>` : ''}
+        ${manage ? html`<div class="team-add"><h3>Add a person</h3>
+          <div class="row wrap"><input class="input" type="search" data-team-find="${t.id}" placeholder="A name or a username" aria-label="A person to add to ${t.name}" autocomplete="off" spellcheck="false">
+            <label class="toggle"><input type="checkbox" data-team-as-owner="${t.id}">as an owner</label></div>
+          <div class="share-found" data-team-found="${t.id}"></div>
+          <p class="muted small">Anybody with a login on this server. A change counts for what is shared with the team from that person's next sign-in.</p></div>` : ''}
+        ${me.admin ? html`<div class="row"><span class="grow"></span><button class="btn sm danger" type="button" data-team-delete="${t.id}" data-name="${t.name}">${icon('trash')}Delete the team…</button></div>` : ''}
+      </div>`;
+    }
+
+    /** A team as its row says it: its name, how many are in it, and the person's part in it. */
+    function teamCard(t) {
+      const isOpen = open.has(t.id) || said.has(t.id);
+      const part = t.owner ? 'you are an owner' : t.member ? 'you are in it' : 'you see it as an admin';
+      const later = t.member && !inToken(t.path) ? ' · counts for sharing from your next sign-in' : '';
+      return html`<section class="card team ${isOpen ? 'open' : ''}" data-team-card="${t.id}">
+        <button class="team-head" type="button" data-team-open="${t.id}" aria-expanded="${isOpen ? 'true' : 'false'}">
+          <span class="ended-icon">${icon('team')}</span>
+          <span class="grow"><strong>${t.name || groupName(t.path)}</strong><span class="muted small"> · ${headcount(Number(t.members) || 0)} · ${part}${later}</span></span>
+          ${icon('down')}</button>
+        ${isOpen ? body(t) : ''}
+      </section>`;
+    }
+
+    function draw() {
+      const page = $('#teams-page', el);
+      if (!page) return;
+      found.clear(); foundFor.clear(); // (the boxes are drawn empty again, without what they found)
+      const teams = list ? list.teams : [];
+      const mine = teams.filter((t) => t.member || t.owner), others = teams.filter((t) => !(t.member || t.owner));
+      // (Their groups that are neither teams nor the users and admins groups, which everybody and
+      // the admins are in: what a meeting can be shared with besides a team.)
+      const notTeams = groups.filter((g) => g && g.path && !g.users && !g.admins && !(g.team || teams.some((t) => t.path === g.path)));
+      page.innerHTML = out(html`
+        <div class="page-head"><div><h1>Teams</h1><div class="sub">You are ${groupsWords(list ? mine.map((t) => ({ name: t.name || groupName(t.path), path: t.path, team: true })) : groups.filter((g) => g.team))} · a meeting shared with a team is shared with everybody in it</div></div>
+          <div class="spacer"></div>
+          ${list && list.canCreate ? html`<button class="btn primary" type="button" id="team-make">${icon('plus')}Make a team</button>` : ''}</div>
+        ${making ? html`<form class="card card-pad stack team-new" id="team-new">
+          <label class="field">Name of the team<span class="hint">You are its first owner. Its name is how it is shared with, and nobody can change it here later.</span>
+            <input class="input" id="team-name" maxlength="60" autocomplete="off" spellcheck="false" required value="${madeName}"></label>
+          ${madeSaid ? html`<p class="err-text small" role="alert" id="team-new-said">${madeSaid}</p>` : ''}
+          <div class="row"><button class="btn primary" type="submit">Make the team</button><button class="btn ghost" type="button" id="team-new-cancel">Cancel</button></div></form>` : ''}
+        ${off ? html`<div class="card card-pad stack" id="teams-off"><p class="small">${off}</p>
+          ${groups.length ? html`<div class="team-people">${groups.map((g) => html`<div class="team-person"><span class="share-who">${icon('team')}<span><span class="share-name">${g.name || groupName(g.path)}</span><span class="desc mono">${g.path}</span></span></span>
+            <span class="grow"></span>${g.team ? html`<span class="badge">team</span>` : ''}${g.owner ? html`<span class="badge accent">Owner</span>` : ''}</div>`)}</div>`
+            : html`<p class="muted small">The sign-in service says you are in no group.</p>`}</div>` : ''}
+        ${list && !mine.length ? html`<div class="card card-pad" id="teams-none"><p class="small">You are in no team yet. ${list.canCreate ? 'Make one, or ask' : 'Ask'} the owner of a team to add you.</p></div>` : ''}
+        ${mine.map(teamCard)}
+        ${others.length ? html`<h2 class="group-label">Other teams on this server</h2><p class="muted small">You see them as an admin of this server.</p>${others.map(teamCard)}` : ''}
+        ${list && notTeams.length ? html`<h2 class="group-label">Your other groups</h2>
+          <div class="card card-pad small" id="other-groups"><p>${notTeams.map((g) => groupCalled(g.path, groups, g.name)).join(', ')}.</p>
+            <p class="muted">An admin of the sign-in service puts people in them. A meeting can be shared with them too.</p></div>` : ''}`);
+      if (making) { const box = $('#team-name', page); if (box) { box.focus(); box.select(); } }
+    }
+
+    /** Asks for a team's people (and draws its card), or puts them away. */
+    async function toggle(id) {
+      if (open.has(id) || said.has(id)) { open.delete(id); said.delete(id); found.delete(id); foundFor.delete(id); draw(); return; }
+      said.set(id, '');
+      draw();
+      try { open.set(id, await api(`/teams/${encodeURIComponent(id)}`)); said.delete(id); } catch (e) { said.set(id, sentence(e.message)); }
+      draw();
+    }
+    /** Sends a change to a team's people, and draws it as the server then has it. */
+    async function change(id, path, opts, done) {
+      try {
+        const got = await api(`/teams/${encodeURIComponent(id)}${path}`, opts);
+        said.delete(id);
+        if (got && got.id) {
+          open.set(id, got);
+          const t = list && list.teams.find((x) => x.id === id);
+          if (t) Object.assign(t, { owner: !!got.owner, member: !!got.member, canManage: !!got.canManage, members: teamPeople(got).length });
+        }
+        if (done) toast(done);
+        return true;
+      } catch (e) {
+        // (The server's own words: "a team keeps one owner at least", say.)
+        if (open.has(id)) said.set(id, sentence(e.message)); else toast(e.message, 'err');
+        return false;
+      } finally { draw(); }
+    }
+
+    let searching = 0, searchTimer = 0;
+    const findBox = (id) => $(`[data-team-find="${CSS.escape(id)}"]`, el);
+    /** Looks for logins to add to a team by what is typed. ``enter``: Enter was pressed before
+     * this was found, and adds what it finds where enterPicks says so, if the box still says the same. */
+    async function search(id, q, enter = false) {
+      const mine = ++searching, box = () => $(`[data-team-found="${CSS.escape(id)}"]`, el);
+      const words = q.trim();
+      if (words.length < 2) { found.set(id, []); foundFor.set(id, words); if (box()) box().innerHTML = ''; return; }
+      let people = [];
+      try { people = loginsOf(await api(`${LOGINS}?q=${encodeURIComponent(words)}`)); } catch (e) {
+        if (mine !== searching) return;
+        found.set(id, []); foundFor.delete(id);
+        if (box()) box().innerHTML = out(html`<p class="err-text small">${e.message}</p>`);
+        return;
+      }
+      if (mine !== searching) return;
+      const inIt = new Set(teamPeople(open.get(id)).map((p) => p.id));
+      const hits = people.filter((p) => !inIt.has(p.id)).slice(0, 12);
+      found.set(id, hits); foundFor.set(id, words);
+      if (box()) box().innerHTML = out(hits.length ? hits.map((p, i) => html`<button type="button" data-team-add="${i}" data-team="${id}"><span class="share-who">${icon('user')}<span><span class="share-name">${nameOf(p)}</span><span class="desc">${p.username || ''}</span></span></span><span class="desc">Add</span></button>`)
+        : html`<p class="muted small">Nobody with a login here, who isn't in it already, matches “${words}”.</p>`);
+      if (enter && findBox(id)) addPerson(id, enterPicks(hits, words, findBox(id).value));
+    }
+    /** Adds a person the search found to a team, as an owner where that is ticked. */
+    async function addPerson(id, p) {
+      if (!p) return;
+      const owner = !!$(`[data-team-as-owner="${CSS.escape(id)}"]`, page)?.checked;
+      found.set(id, []); foundFor.delete(id);
+      if (findBox(id)) findBox(id).value = '';
+      if (await change(id, '/members', { method: 'POST', json: { user: p.id, owner } }, `${nameOf(p)} is in the team now${owner ? ', as an owner' : ''}`)) findBox(id)?.focus();
+    }
+
+    el.innerHTML = '<div class="teams-page settings" id="teams-page"></div>';
+    const page = $('#teams-page', el);
+    // (On the page's own element, which goes with the page.)
+    page.addEventListener('click', async (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      const id = b.dataset.team;
+      if (b.dataset.teamOpen) { toggle(b.dataset.teamOpen); return; }
+      if (b.id === 'team-make') { making = !making; madeSaid = ''; madeName = ''; draw(); return; }
+      if (b.id === 'team-new-cancel') { making = false; madeSaid = ''; madeName = ''; draw(); return; }
+      if (b.dataset.teamOwner != null) {
+        const p = teamPeople(open.get(id)).find((x) => x.id === b.dataset.user);
+        b.disabled = true;
+        change(id, '/members', { method: 'POST', json: { user: b.dataset.user, owner: b.dataset.teamOwner === '1' } },
+          p ? `${nameOf(p)} ${b.dataset.teamOwner === '1' ? 'is an owner now' : 'is no longer an owner'}` : 'Saved');
+        return;
+      }
+      if (b.dataset.teamDrop) {
+        if (!confirm(`Take ${b.dataset.name} off the team? What is shared with the team is no longer theirs to see, from their next request.`)) return;
+        b.disabled = true;
+        change(id, `/members/${encodeURIComponent(b.dataset.teamDrop)}`, { method: 'DELETE' }, `${b.dataset.name} is off the team`);
+        return;
+      }
+      if (b.dataset.teamLeave) {
+        if (!confirm('Leave the team? What is shared with it is no longer yours to see, and only an owner can add you again.')) return;
+        b.disabled = true;
+        if (await change(id, `/members/${encodeURIComponent(b.dataset.teamLeave)}`, { method: 'DELETE' }, 'You have left the team')) {
+          open.delete(id);
+          await load();
+          draw();
+        }
+        return;
+      }
+      if (b.dataset.teamAdd != null) {
+        const p = (found.get(id) || [])[Number(b.dataset.teamAdd)];
+        if (!p) return;
+        b.disabled = true;
+        await addPerson(id, p);
+        return;
+      }
+      if (b.dataset.teamDelete) {
+        if (!confirm(`Delete the team ${b.dataset.name}? Its people stay; what was shared with it is no longer shared with them. This can't be undone.`)) return;
+        b.disabled = true;
+        try { await api(`/teams/${encodeURIComponent(b.dataset.teamDelete)}`, { method: 'DELETE' }); toast(`${b.dataset.name} deleted`); open.delete(b.dataset.teamDelete); said.delete(b.dataset.teamDelete); }
+        catch (err) { said.set(b.dataset.teamDelete, sentence(err.message)); }
+        await load();
+        draw();
+      }
+    });
+    page.addEventListener('input', (e) => {
+      const id = e.target.dataset && e.target.dataset.teamFind;
+      if (id == null) return;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => search(id, e.target.value), 250);
+    });
+    page.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.dataset && e.target.dataset.teamFind != null) {
+        e.preventDefault();
+        // Enter adds the one person found for what the box says now (enterPicks). Pressed before
+        // that has been found, it is looked for at once, and what is found then is what it adds.
+        const id = e.target.dataset.teamFind, typed = e.target.value;
+        if (foundFor.get(id) === typed.trim()) { addPerson(id, enterPicks(found.get(id), foundFor.get(id), typed)); return; }
+        clearTimeout(searchTimer);
+        search(id, typed, true);
+      }
+    });
+    page.addEventListener('submit', async (e) => {
+      if (e.target.id !== 'team-new') return;
+      e.preventDefault();
+      const name = $('#team-name', page).value.replace(/\s+/g, ' ').trim();
+      if (!name) return;
+      madeName = name;
+      $$('button', e.target).forEach((x) => { x.disabled = true; });
+      try {
+        const made = await api('/teams', { method: 'POST', json: { name } });
+        making = false; madeSaid = ''; madeName = '';
+        toast(`${(made && made.name) || name} made: you are its owner`);
+        await load();
+        if (made && made.id) open.set(made.id, made);
+      } catch (err) { madeSaid = sentence(err.message); }
+      draw();
+    });
+    await load();
+    draw();
+    return null;
+  };
+
+  // ---------------------------------------------------------------------------------------
   // Settings
 
   routes.settings = async (el) => {
@@ -3622,7 +4532,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     // Signed in, the glossary is the person's own, among their settings (when the server has it there).
     const hasGlossary = Object.prototype.hasOwnProperty.call(s, 'glossary');
     el.innerHTML = out(html`
-      <div class="page-head"><div><h1>Settings</h1><div class="sub">AudioCool Desktop ${info.version} · API ${info.apiVersion}${me ? html` · signed in as ${me.name || me.username}${me.admin ? ' (admin)' : ''} · <a href="${signOutUrl(me, s)}" id="sign-out">Sign out</a>` : ''}</div></div></div>
+      <div class="page-head"><div><h1>Settings</h1><div class="sub">AudioCool Desktop ${info.version} · API ${info.apiVersion}${me ? html` · signed in as ${me.name || me.username}${me.admin ? ' (admin)' : ''}, <a href="#/teams" id="my-teams">${groupsWords(myGroups(s).filter((g) => g.team))}</a> · <a href="${signOutUrl(me, s)}" id="sign-out">Sign out</a>` : ''}</div></div></div>
       <form class="settings" id="form">
         <section class="card card-pad stack">
           <label class="field">Computer name<span class="hint">Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}</span>
@@ -3834,11 +4744,13 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (!list) { try { list = (await api('/admin/accounts')).accounts; } catch (err) { return; } }
       box.innerHTML = out(html`
         <div><h2>People on this server</h2>
-          <p class="muted small">Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents, which nobody else sees, admins included. Here an admin can stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.</p></div>
+          <p class="muted small">Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents, which nobody else sees unless they share a meeting. An admin can open anybody's meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.</p></div>
         ${list.map((a) => html`<div class="row wrap account">
           <div class="grow"><div>${a.name || a.username || a.key}${a.name && a.username ? html` <span class="muted small">${a.username}</span>` : ''}</div>
             <div class="muted small">Last here: ${a.seenAt ? `${groupLabel(a.seenAt)}, ${whenLabel(a.seenAt)}` : 'not yet'}${a.agents ? ' · lets agents in' : ''}</div>
-            ${accountCodesWords(a) ? html`<div class="small ${typeof a.refusedAt === 'number' || a.lapsed === true ? 'err-text' : 'muted'}" data-codes="${a.key}">${accountCodesWords(a)}</div>` : ''}</div>
+            ${accountCodesWords(a) ? html`<div class="small ${typeof a.refusedAt === 'number' || a.lapsed === true ? 'err-text' : 'muted'}" data-codes="${a.key}">${accountCodesWords(a)}</div>` : ''}
+            ${meetingsOpen.has(a.key) ? html`<div class="account-meetings" data-meetings-of="${a.key}">${accountMeetings(a.key)}</div>` : ''}</div>
+          <button class="btn sm" type="button" data-meetings="${a.key}" aria-expanded="${meetingsOpen.has(a.key) ? 'true' : 'false'}">Meetings</button>
           <button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>
           ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div>`)}`);
       const act = (attr, path, method, ask, said) => $$(`[data-${attr}]`, box).forEach((b) => b.addEventListener('click', async () => {
@@ -3847,6 +4759,30 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       }));
       act('pairing', 'pairing', 'POST', 'Give this person a new pairing code? Their phone stops getting in until they pair it again.', 'New pairing code made');
       act('agents', 'agents', 'DELETE', 'Take back this person\'s agent token? Their agents stop getting in.', 'Agent token taken back');
+      // A person's meetings, by their date and length alone: what one is about is seen by opening
+      // it, and its owner is shown each opening.
+      $$('[data-meetings]', box).forEach((b) => b.addEventListener('click', async () => {
+        const key = b.dataset.meetings;
+        if (meetingsOpen.has(key)) { meetingsOpen.delete(key); renderAccounts(list); return; }
+        meetingsOpen.set(key, null);
+        renderAccounts(list);
+        try {
+          const got = await api(`/admin/accounts/${encodeURIComponent(key)}/sessions`);
+          meetingsOpen.set(key, (got && Array.isArray(got.sessions) ? got.sessions : []).filter((x) => x && x.id));
+        } catch (err) { meetingsOpen.set(key, err.status === 404 ? 'This server doesn\'t list a person\'s meetings.' : err.message); }
+        if (meetingsOpen.has(key)) renderAccounts(list);
+      }));
+    };
+    /** The meetings of a person as an admin is shown them (meetingsOpen), each a link to open it. */
+    const meetingsOpen = new Map(); // the key of a space: its meetings, null while asked, or words why not
+    const accountMeetings = (key) => {
+      const got = meetingsOpen.get(key);
+      if (got == null) return html`<span class="muted small">Asking…</span>`;
+      if (typeof got === 'string') return html`<span class="muted small">${got}</span>`;
+      if (!got.length) return html`<span class="muted small">No meetings.</span>`;
+      const sorted = [...got].sort((x, y) => whenMs(y.startedAt) - whenMs(x.startedAt));
+      return html`<ul class="plain small">${sorted.map((x) => html`<li><a href="${meetingHash(x, key, me)}">${whenMs(x.startedAt) ? fmtDateTime(whenMs(x.startedAt)) : 'A meeting'}</a>${x.durationMs ? ` · ${fmtDuration(x.durationMs)}` : ''}</li>`)}</ul>
+        ${key === (me && me.key) ? '' : html`<p class="muted small">Opening one is shown to its owner, with your name and when.</p>`}`;
     };
     renderAccounts();
     // What the form has, as it was last saved. The glossary only where the server has one to give.
@@ -3882,6 +4818,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
 
   // Pages kept in files of their own (record.js) use these and add themselves to `routes`; the
   // first page is shown once every script has run.
-  window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO, sessionCard, daysAgo };
+  window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO, sessionCard, daysAgo,
+    myGroups, shareChoices, choiceShares, groupCalled, recorded };
   window.addEventListener('DOMContentLoaded', route);
 })();

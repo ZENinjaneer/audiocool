@@ -315,9 +315,10 @@ class StreamManager:
         return stream
 
     def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
-               roles: list[str] | None = None, space: OwnStreams | None = None) -> Stream:
+               roles: list[str] | None = None, space: OwnStreams | None = None, shares: list[dict] | None = None) -> Stream:
         """Starts a stream into ``session_id``, or into a new session. ``roles`` says what its
-        two channels are, where the sender knows. ``space``: the space it is made in."""
+        two channels are, where the sender knows. ``space``: the space it is made in; ``shares``,
+        whom a new session is shared with there (Library.set_sharing)."""
         library = self.library if space is None else space.library
         with self._lock:
             if space is not None:
@@ -333,7 +334,7 @@ class StreamManager:
             about = {"id": stream_id, "format": PCM, "sampleRate": sample_rate, "channels": channels, "source": source}
             if roles:
                 about["channelRoles"] = list(roles)
-            entry, rec = library.start_recording(session_id, about, title)
+            entry, rec = library.start_recording(session_id, about, title, shares=shares)
             try:
                 writer = adts.Writer(entry.folder / rec["file"], sample_rate, channels)
             except BaseException:
@@ -825,8 +826,8 @@ class OwnStreams:
         return stream
 
     def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
-               roles: list[str] | None = None) -> Stream:
-        return self.manager.create(sample_rate, channels, source, session_id, title, roles, space=self)
+               roles: list[str] | None = None, shares: list[dict] | None = None) -> Stream:
+        return self.manager.create(sample_rate, channels, source, session_id, title, roles, space=self, shares=shares)
 
     def append(self, stream_id: str, offset: int | None, data: bytes) -> Stream:
         return self.manager.append(self.get(stream_id).id, offset, data)

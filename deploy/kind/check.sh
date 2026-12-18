@@ -38,6 +38,30 @@ except e.HTTPError as x:
 [ "$code" = 401 ] && ok "inside the pod too, from its own loopback, the page's API wants a sign-in (401)" || bad "loopback: $code"
 out="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath='{.spec.template.spec.containers[0].env[*].name}')"
 case " $out " in *" AUDIOCOOL_OIDC_ISSUER "*" AUDIOCOOL_OIDC_INSECURE_HTTP "*) ok "sign-in is on in the server ($out)" ;; *) bad "sign-in settings: $out" ;; esac
+case " $out " in *" AUDIOCOOL_TEAMS_CLIENT_ID "*) ok "teams are on in the server" ;; *) bad "teams settings: $out" ;; esac
+out="$(in_server stat -L -c %a /etc/audiocool/teams/client-secret 2>&1)"
+[ "$out" = 440 ] && ok "the teams client's secret is a file that only the server's user and group read ($out)" || bad "the teams client's secret: $out"
+# What a request let in by a person's agent token takes for their groups (teams.current_groups),
+# through the teams client with the server's own settings: Keycloak's groups for people in the
+# users group, none for mallory (who isn't) or for an id Keycloak hasn't. The people's ids are
+# realm.json's (the client may not search the realm's logins).
+ids="$(python3 -I -c 'import json, sys
+people = {u["username"]: u["id"] for u in json.load(open(sys.argv[1]))["users"] if "id" in u}
+print(" ".join(name + "=" + people[name] for name in ("ada", "grace", "mallory")))' "$KIND_DIR/realm.json")"
+out="$(in_server python -c '
+import os, sys
+from audiocool_desktop import auth, teams
+t = teams.Teams(teams.Settings.from_env(os.environ, auth.Settings.from_env(os.environ)))
+said = []
+for pair in sys.argv[1:]:
+    name, uid = pair.split("=", 1)
+    said.append(name + " " + str(teams.current_groups(t, uid)))
+print("; ".join(said))' $ids nobody=00000000-0000-4000-8000-000000000000 2>&1 | tail -1)"
+case "$out" in
+  "ada ['/audiocool-admins', '/audiocool-users']; grace ["*"'/audiocool-users']; mallory None; nobody None")
+    ok "an agent's owner's groups are Keycloak's now, read by the teams client ($out)" ;;
+  *) bad "teams.current_groups: $out" ;;
+esac
 
 say "Models"
 for job in $(k -n "$NAMESPACE" get job -l app.kubernetes.io/component=models -o jsonpath='{.items[*].metadata.name}'); do

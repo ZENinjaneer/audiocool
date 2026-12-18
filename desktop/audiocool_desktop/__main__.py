@@ -137,6 +137,24 @@ def main(argv: list[str] | None = None) -> int:
             if why is not None:  # it may come up later; until then, nobody gets in (/readyz says so)
                 logging.getLogger("audiocool_desktop.auth").warning("Nobody can sign in yet: %s", why)
 
+    # Teams kept in the provider's groups (teams.py), only with sign-in: settings that are there
+    # but wrong stop the server too.
+    teams = None
+    if any(name.startswith("AUDIOCOOL_TEAMS_") for name in os.environ):
+        if verifier is None:
+            print("\nTeams (AUDIOCOOL_TEAMS_*) need sign-in through a provider (AUDIOCOOL_OIDC_*)", file=sys.stderr)
+            return 2
+        from . import teams as team_groups
+
+        try:
+            team_settings = team_groups.Settings.from_env(os.environ, verifier.settings)
+        except auth.SettingsError as e:
+            print(f"\nCan't keep teams: {e}", file=sys.stderr)
+            return 2
+        teams = team_groups.Teams(team_settings)
+        teams.audit_soon()  # a warning in the log for each group outside the parent with roles the client could hand out
+        signin += f"; teams under {team_settings.parent}"
+
     # Behind a proxy, with sign-in: the proxies whose X-Forwarded-For is believed (for throttling
     # wrong codes by where they really come from), the address the Pair page gives, where the
     # page's Sign out goes, and how long a person's codes work after a browser sign-in.
@@ -232,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
                        certificate=cert if args.https_self_signed else None, verifier=verifier,
                        **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
-                           "tokens_lapse_days": lapse} if verifier is not None else {})),
+                           "tokens_lapse_days": lapse, "teams": teams} if verifier is not None else {})),
             host=args.host, port=args.port, log_level="warning", access_log=False,
             # Signed in, what a proxy says of where a request came from is believed only as
             # AUDIOCOOL_TRUSTED_PROXIES says (server.py), not as uvicorn would on its own.

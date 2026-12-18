@@ -994,6 +994,70 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
 /* Somebody kept by samples that don't come to enough to recognize them yet: said in the warning's colour. */
 .person-standing { margin-top: 2px; color: var(--warn); }
 
+/* ---- teams and sharing (only on a server people sign in to) ----------------------------- */
+
+.err-text { color: var(--err); }
+/* The Library's two lists: the person's own sessions, and those shared with them. */
+.lib-tabs { margin: -4px 0 14px; }
+/* Whose a session is and what the person may do with it, under its date; for its owner, the
+   latest opening of it by an admin. */
+.session-access { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13.5px; color: var(--text-2); }
+.session-access svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--accent-text); }
+.session-access.trail { color: var(--warn); font-weight: 560; }
+.session-access.trail svg { color: var(--warn); }
+/* What can't be changed by the person looking: their name isn't a button, nor is the title a field. */
+.who.still { cursor: default; }
+.who.still:hover { background: none; }
+.title-edit[contenteditable="false"] { cursor: default; }
+.title-edit[contenteditable="false"]:hover { background: none; }
+/* The Share panel: who can see it, adding a person or a group, and the admins' openings. */
+.share-pop { width: min(430px, calc(100vw - 28px)); padding: 0; }
+.share-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; max-height: min(70vh, 560px); overflow: auto; }
+.share-body h3 { margin-top: 4px; }
+.share-list { display: flex; flex-direction: column; gap: 2px; }
+.share-row { display: flex; align-items: center; gap: 8px; padding: 5px 2px; }
+.share-row.none { color: var(--muted); font-size: 13.5px; }
+.share-row.none svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.share-who { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; text-align: left; }
+.share-who > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.share-who > span { min-width: 0; }
+.share-name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-who .desc, .share-found .desc { display: block; color: var(--muted); font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-add { display: flex; gap: 6px; }
+.share-add .input { flex: 1; min-width: 0; height: 34px; }
+.select.sm-select { height: 30px; font-size: 13px; padding: 0 26px 0 8px; background-position: right 7px center; }
+.share-found { display: flex; flex-direction: column; }
+.share-found:empty { display: none; }
+.share-found > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; font: inherit; }
+.share-found > button:hover, .share-found > button:focus-visible { background: var(--bg-hover); }
+.share-found > button > .desc { flex: none; }
+.share-trail { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.share-trail ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+/* The question as a recording ends: who can see the meeting, kept or changed. */
+#ended:empty { display: none; }
+.ended-share { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.ended-share .row { margin-top: 8px; }
+.ended-share .select { max-width: 100%; }
+.ended-icon { width: 32px; height: 32px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
+.ended-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* The Teams page: a card for each team, its people under it while it is open. */
+.teams-page .card.team { overflow: hidden; }
+.team-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.team-head:hover { background: var(--bg-hover); }
+.team-head > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s ease; }
+.team.open .team-head > svg { transform: rotate(180deg); }
+.team-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px; border-top: 1px solid var(--border); }
+.team-people { display: flex; flex-direction: column; }
+.team-person { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.team-person:first-child { border-top: 0; }
+.team-person .share-who { flex: 0 1 auto; }
+.team-add { display: flex; flex-direction: column; gap: 8px; }
+.team-add .input { flex: 1; min-width: 200px; height: 34px; }
+.teams-page .group-label { margin-top: 8px; }
+/* An admin's list of a person's meetings, under their name. */
+.account-meetings { margin-top: 6px; }
+.account-meetings ul { margin: 0 0 4px; padding: 0; list-style: none; }
+
 /* ---- toasts ----------------------------------------------------------------------------- */
 
 .toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 50; pointer-events: none; }

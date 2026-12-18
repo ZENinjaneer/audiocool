@@ -31,6 +31,12 @@ auth:
     # The proxy's client, and the test realm's command-line client (whose tokens never carry
     # admin rights).
     clients: audiocool,audiocool-cli
+# Teams, kept as groups under the realm's /audiocool-teams and changed through Keycloak's admin API
+# by the realm's audiocool-teams client, from inside the cluster (up.sh sets teams.keycloakUrl).
+teams:
+  enabled: true
+  existingSecret: audiocool-teams
+  keycloakUrl: http://keycloak.keycloak.svc.cluster.local:28481
 oauth2Proxy:
   existingSecret: audiocool-oauth2-proxy
   # The test realm's client has the groups mapper itself: no "groups" scope to ask for.

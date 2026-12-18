@@ -8,9 +8,11 @@ provider such as Keycloak, with its models on a volume filled once by a Job.
 > verifies each sign-in itself (`auth.oidc`), lets in only people in the groups, and gives each
 > person a space of their own:
 > their meetings, voice library, settings, phone pairing code and agent token. A phone and an
-> agent get in by their owner's own code or token, which the server checks. An admin, signed in
-> through the browser, sees whose each space is, never what is in it. `deploy/kind/check.sh`
-> checks all of that through the whole stack.
+> agent get in by their owner's own code or token, which the server checks. Others see a meeting
+> only where its owner shares it with them or with a group of theirs. An admin, signed in through
+> the browser, sees whose each space is, and may open a meeting in one, which its owner is shown
+> (desktop/README.md, "Sharing a meeting"). `deploy/kind/check.sh` checks the spaces through the
+> whole stack.
 
 ## What it makes
 
@@ -511,8 +513,131 @@ goes over its limit is stopped, and everybody's recordings and jobs with it.
 
 With them on and sign-in on, the chart refuses an empty `networkPolicy.egressTo` unless
 `auth.oidc.jwksFile` is set: the server would otherwise have no way to the provider's keys and
-would turn everybody away. The copy-in Job, when there is one, gets a policy of its own that lets
-nothing in or out (`kubectl cp` and `exec` go through the kubelet, not the pod's network).
+would turn everybody away. With teams on (below), it refuses an empty one whatever the keys: the
+server calls Keycloak's admin API. The copy-in Job, when there is one, gets a policy of its own
+that lets nothing in or out (`kubectl cp` and `exec` go through the kubelet, not the pod's network).
+
+## Teams
+
+With `teams.enabled`, people make teams of their own inside AudioCool and run them themselves
+(`desktop/README.md`, "Teams", says what each may do, and the routes). A team is a group at
+Keycloak directly under `teams.parentGroup` (`/audiocool-teams`), such as
+`/audiocool-teams/research`, and its owners are the members of its subgroup `owners`. So an admin
+sees and changes every team, its members and its owners in Keycloak's console like any group, and
+people's tokens name their teams as they name their other groups. The server makes the changes
+through Keycloak's admin API, as a client of its own, and decides each from what Keycloak has at
+that moment: whether the person asking owns the team or is an admin, whether the person put on it
+is switched on and directly in the users group (any other id is "no such login"), and whether the
+group named is a team at all. It changes nothing that isn't under the parent. One person makes at
+most `teams.maxPerPerson` teams (20; admins any number): each team keeps, as attributes of its
+group, who made it and its name's key, and two names are one name when they are the same under
+Unicode's compatibility forms and case folding ("Research", "RESEARCH" and "ｒｅｓｅａｒｃｈ").
+What was shared with a team is dropped when the team is deleted, and again before a team of that
+name is made, so a new team never has an old one's meetings.
+
+A change of who is on a team counts at once on the Teams page. Sharing goes by the groups in a
+person's token, which the proxy renews every `oauth2Proxy.cookieRefresh` (4 minutes) at their
+next request, and Keycloak writes the groups afresh each time: so for what is shared with a team,
+a change counts within about that long. A request let in by a person's agent token names no
+groups: for it the server reads that person's groups from Keycloak through the same client, each
+reading kept for a minute at most, and where it can't (Keycloak not answering, the login switched
+off or not directly in the users group) the person counts as in no group.
+
+**At Keycloak** (26.8; the kind cluster's realm, `deploy/kind/realm.json`, has all of it):
+
+1. The parent group, `/audiocool-teams`, made by an admin.
+2. A client for the server alone (`teams.clientId`, `audiocool-teams`): *Client authentication*
+   on, *Service accounts roles* on, every flow off, and the client scope `kc-admin-api` among its
+   default scopes (Keycloak 26.8 takes a token on its admin API only for that audience), with
+   `basic`. Its secret goes in a Secret (`teams.existingSecret`, under `teams.secretKey`), which
+   the server reads as a file each time it signs in, so a new secret is taken up without a restart:
+
+   ```sh
+   umask 077; printf %s '<the client secret>' > teams-secret     # (with an editor, to keep it out of the shell's history)
+   kubectl -n audiocool create secret generic audiocool-teams --from-file=client-secret=teams-secret
+   rm teams-secret
+   ```
+
+3. **No role** for its service account, not one of `realm-management`'s. What it may do comes
+   from the realm's fine-grained admin permissions, version 2 (*Realm settings*, *Admin
+   permissions* on; then *Permissions*), each of type Groups and decided *Unanimous*, with two
+   user policies that name the client's service account (`service-account-audiocool-teams`): one
+   positive (`AudioCool's teams client`), one negative (`never AudioCool's teams client`). An
+   allow applies the positive one. **A deny applies both**: the positive one fails for everybody
+   but the service account, and the negative one for the service account, so it lets nobody in.
+   Never give a deny the negative policy alone. A negative policy permits everybody it doesn't
+   name, so such a "deny" gives its scopes to every login of the realm, and any login can use
+   Keycloak's admin API: the realm's admin console signs anybody in, and its token is one for the
+   API. (An earlier kind realm had such denies: every login could move the users group under the
+   admins group. `deploy/kind/check.py` now tries it as grace and mallory.)
+
+   | | Groups | Scopes | Policies | For |
+   |---|---|---|---|---|
+   | allow | the users group | view, view-members, manage-membership-of-members | the client's | the login search reads the users group's members, and only its own people's memberships can change: nobody else can be put on a team |
+   | allow | the parent | view, view-members, manage | the client's | teams are made under it |
+   | allow | all groups | view, view-members, manage-membership, manage | the client's | every team is made later, so no permission can name it: seeing the teams, who is on them, changing their members and owners, making each team's `owners` group, an admin's deleting a team; and reading the groups of anybody in one: the asker's before each change, a person's for their agent's requests |
+   | deny | the users group, the admins group | manage, manage-membership | both | nobody put in or taken out of them, and neither changed |
+   | deny | the parent | manage-membership | both | nobody put in the parent itself |
+   | deny | every group that carries a role, and each other that matters | manage, manage-membership | both | the same for it (the kind realm denies `other-team`) |
+
+4. Nothing of AudioCool's signs in at the realm's own command-line client, `admin-cli`, which
+   takes any login's password for a token of the admin API: turn its *Direct access grants* off
+   (the kind realm has it so, and `login.sh teams` sets it in a kept realm). That is a second
+   wall only; the admin console's sign-in stays, and what keeps people out is that no permission
+   permits them.
+
+**Why that wide, and what the secret can do.** Keycloak 26.8's permissions name groups by id, or
+all of them, and the scopes that let a group be seen, changed or its members changed (view,
+manage, manage-membership) don't reach its subgroups: with only the parent named, the client
+makes a team and then can't see it, list its members, give it an owners group or put anybody on
+it (tried on Keycloak 26.8.2). The server can't write a permission for each new team either,
+which takes manage-realm. So the third permission names every group, and the server's own rule
+is what keeps the client to the parent: checked before every change, it looks the group up at
+Keycloak, and changes only a team (a group directly under the parent), the team's `owners` group,
+and, when somebody is taken off a team, any group under that team they were in.
+
+So keep the client's secret as an admin's password is kept. With it, somebody could, at every
+group that isn't denied (a review of teams did each with the secret, on Keycloak 26.8.2):
+
+- put the users group's people in it or take them out, a group that carries a realm role or a
+  client's role included, so giving them that role (not `realm-management`'s roles: Keycloak
+  hands those on only through an admin who has them);
+- rename it, move it or delete it, a group that carries `realm-admin` included; move the parent
+  itself; and make new groups at the top of the realm;
+- read every group's members, their usernames, names and email addresses with them.
+
+They couldn't make, change or delete a login, set a password, map a role to a group, or put
+anybody outside the users group in a group: no permission on users or roles is given. That is
+still narrower than `realm-management`'s `manage-users`, which would let the client do all of
+that to every login. So **deny the client every group that carries a role** (a realm role or any
+client's), as the users and admins groups are denied, and every other group that matters: a deny
+of manage and manage-membership on it, with both policies. The server looks at the realm's groups,
+at every depth, as it starts (up to 5000), and says in its log which groups outside the parent
+carry a role and aren't denied (`Teams: the group ... carries roles (...)`), or that none do.
+
+A specific permission covers only the scopes it names, and its decision comes before the
+all-groups one: so a deny names the scopes it takes away, and the scopes it doesn't name still
+come from the all-groups permission.
+
+The server reaches Keycloak at the issuer's address, or at `teams.keycloakUrl` (Keycloak's address
+before `/realms`: its Service inside the cluster, say), over https unless `auth.oidc.insecureHttp`.
+With `networkPolicy.enabled`, `networkPolicy.egressTo` has to let it there. A Keycloak that is slow
+or gone holds up teams only: their requests wait on it in four threads of their own at most, and
+for five seconds after it couldn't be reached they are told at once that it doesn't answer.
+
+| Server setting | From |
+|---|---|
+| `AUDIOCOOL_TEAMS_CLIENT_ID` | `teams.clientId` |
+| `AUDIOCOOL_TEAMS_CLIENT_SECRET_FILE` | `/etc/audiocool/teams/client-secret`: `teams.existingSecret`'s key `teams.secretKey`, readable by the pod's group only |
+| `AUDIOCOOL_TEAMS_PARENT_GROUP` | `teams.parentGroup` |
+| `AUDIOCOOL_TEAMS_CREATORS` | `teams.creators`: `users` (anybody in the users group makes a team and is its first owner) or `admins` |
+| `AUDIOCOOL_TEAMS_MAX_PER_PERSON` | `teams.maxPerPerson`: the most teams one person makes, 1 to 10000 (20); admins make any number |
+| `AUDIOCOOL_TEAMS_KEYCLOAK_URL` | `teams.keycloakUrl`, when set |
+
+The chart refuses teams without sign-in or without the Secret, a parent group that is the users
+or admins group or above or under either, an issuer that isn't a Keycloak realm's unless
+`teams.keycloakUrl` is set, a `teams.keycloakUrl` with the realm in it, and `AUDIOCOOL_TEAMS_*` in
+`app.extraEnv`.
 
 ## Moving a library in
 

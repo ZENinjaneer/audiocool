@@ -21,13 +21,20 @@ section 5.7: those two together are what identifies a person). On disk:
 
 So a person's things are folders that can be copied, and a single-user library and its voice
 library can be moved in as somebody's (``copy_in``, and ``python -m audiocool_desktop.spaces``).
-Each session's sidecar also records whose it is (Library's ``owner``), for what comes later.
+Each session's sidecar also records whose it is (Library's ``owner``).
+
+A meeting can be shared with other people and groups (sharing.py): its sidecar says with whom.
+``shares`` (a sharing.ShareIndex, filled as the spaces are opened and kept as their libraries
+change) says where to look for what is shared with a person, and what they may do with a meeting
+is worked out from its sidecar and their token at each request (``access_to``, ``shared_with``).
 
 The phone and agents have no provider token of their own: a phone sends its owner's pairing code
 on ``/api``, an agent its owner's agent token on ``/mcp``, and the server finds the space whose
 code or token it is (``by_pairing_code``, ``by_agent_token``). The owner can change the code or
 take the token back at any time, as on the single-user app, and so can an admin
-(``reset_pairing``, ``drop_agent``), who sees whose space each is and never what is in it.
+(``reset_pairing``, ``drop_agent``), who sees whose space each is. An admin may open any
+meeting, and each opening of one that isn't theirs or shared with them is written in its
+sidecar for its owner to see (``admin_opened``).
 
 A code and a token lapse (``Space.lapsed``): they stop working once their owner hasn't signed in
 through the browser (the proxy's own client) for ``lapse_days`` ($AUDIOCOOL_TOKENS_LAPSE_DAYS,
@@ -49,6 +56,7 @@ by the good sign-in that ends it, whatever the clock has done in between.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import logging
@@ -57,10 +65,12 @@ import secrets
 import shutil
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import sharing
 from .config import PERSONAL, PersonConfig, atomic_write_text, normalize_token
 from .sessionfmt import now_ms
 
@@ -146,6 +156,11 @@ class Space:
     def owner(self) -> dict:
         """Whose space it is, as the provider names them."""
         return {"issuer": self.profile["issuer"], "subject": self.profile["subject"]}
+
+    @property
+    def person(self) -> dict:
+        """Whose space it is, as others are shown it: the username and name they signed in with lately."""
+        return {"username": self.profile.get("username"), "name": self.profile.get("name")}
 
     def identity(self, client: str):
         """Who a request with this space's pairing code or agent token is from (``client``
@@ -286,6 +301,13 @@ class Spaces:
         self.library = Path(library or app.config.library) / SPACES
         self._lock = threading.RLock()
         self._spaces: dict[str, Space] = {}
+        #: Which meetings are shared with whom, across the spaces (sharing.py).
+        self.shares = sharing.ShareIndex()
+        #: The clock an admin's openings are written down by (seconds since 1970), and when each
+        #: admin's last opening of each meeting was written down: (space, session, subject) -> then.
+        self.clock = time.time
+        self._opened: dict[tuple[str, str, str], float] = {}
+        self._opened_lock = threading.Lock()
         self.home.mkdir(parents=True, exist_ok=True)
         self.library.mkdir(parents=True, exist_ok=True)
         for folder in sorted(self.home.iterdir()):
@@ -316,7 +338,7 @@ class Spaces:
         library.mkdir(parents=True, exist_ok=True)
         config = PersonConfig(home, library, system=self.app.config)
         space = Space(key, home, library, config, None, profile)
-        space.app = self.app.for_person(key, config, who=space.owner)
+        space.app = self.app.for_person(key, config, who=space.owner, watch=functools.partial(self.shares.update, key))
         self._spaces[key] = space
         return space
 
@@ -423,6 +445,98 @@ class Spaces:
             return False
         space.config.drop_agent_token()
         return True
+
+    # -- meetings shared between people (sharing.py) -------------------------------------------
+
+    def access_to(self, identity: Any, own: str | None, key: str, session_id: str) -> tuple[Space, Any, sharing.Access] | None:
+        """The space ``key``, its session ``session_id`` (a library Entry) and what the person
+        ``identity`` names, whose own space is ``own``, may do with it (sharing.access). None
+        where there is no such space or session, and where the session is neither theirs nor
+        shared with them and they are no admin: alike, as they aren't to learn which it is."""
+        space = self.get(key) if isinstance(key, str) and KEY.fullmatch(key) else None
+        entry = space.app.library.get(session_id) if space is not None else None
+        if entry is None:
+            return None
+        found = sharing.access(identity, own, key, space.person, entry.sidecar)
+        return None if found is None else (space, entry, found)
+
+    def shared_with(self, identity: Any, own: str | None) -> list[tuple[Space, Any, sharing.Access]]:
+        """Every meeting of somebody else's that is shared with the person ``identity`` names
+        (whose own space is ``own``), with the groups their token names now, newest first: its
+        space, its session and what they may do with it. What an admin may open for being one
+        isn't shared with them."""
+        found = []
+        for key, session_id in self.shares.candidates(identity.subject, identity.groups):
+            if key == own:
+                continue
+            got = self.access_to(identity, own, key, session_id)
+            if got is not None and got[2].role in sharing.ROLES:
+                found.append(got)
+        found.sort(key=lambda f: (-(f[1].session.get("createdAt") or 0), f[0].key, f[1].id))
+        return found
+
+    def known(self, issuer: str, subject: str) -> dict | None:
+        """The username and name of the person ``subject`` of ``issuer`` as their space here has
+        them (Space.person); None where they have no space here yet, or it doesn't say."""
+        try:
+            space = self.get(space_key(issuer, subject))
+        except ValueError:
+            return None
+        return space.person if space is not None and space.profile.get("username") else None
+
+    def admin_opened(self, space: Space, session_id: str, identity: Any) -> None:
+        """Writes down an admin's opening of a meeting that is neither theirs nor shared with
+        them, in its sidecar for its owner to see (Library.note_admin_open): once a visit. Each of
+        their requests about it (its page asks for it every few seconds, a recording played, its
+        pictures) is kept here, when, and one that comes sharing.VISIT_GAP_S or more after the
+        one before begins a new visit, which is written down; a restart begins one too. Where it
+        can't be written down, it raises (NotFound where the meeting has gone) and the visit
+        hasn't begun: the admin isn't let in to a meeting whose owner wouldn't be shown that
+        they were."""
+        now = self.clock()
+        mark = (space.key, session_id, identity.subject)
+        with self._opened_lock:
+            last = self._opened.get(mark)
+            if last is not None and 0 <= now - last < sharing.VISIT_GAP_S:
+                self._opened[mark] = now  # the same visit, going on
+                return
+        try:
+            written = space.app.library.note_admin_open(session_id, identity, now)
+        except Exception:
+            log.exception("Couldn't write down %s's opening of %s/%s", getattr(identity, "username", None), space.key, session_id)
+            raise
+        if written == now:
+            log.info("Admin %s opened %s/%s, which isn't theirs", getattr(identity, "username", None), space.key, session_id)
+        with self._opened_lock:
+            if len(self._opened) > 10_000:
+                self._opened = {m: t for m, t in self._opened.items() if 0 <= now - t < sharing.VISIT_GAP_S}
+            self._opened[mark] = now
+
+    def drop_group_shares(self, path: str) -> int:
+        """Takes away every share with the group ``path``, or with a group under it, from every
+        meeting of every space (a team that has been deleted, and before one is made under the
+        name of one that is gone: so that a team made again under a name gets nothing of what
+        the one before had). The index says where they are, and each meeting's sidecar is written
+        without them. Returns how many shares went; raises, once it has seen to all the others,
+        where one couldn't be written (so that a team isn't made again over shares left of it)."""
+        path = path.rstrip("/")
+        if not path.startswith("/"):
+            return 0
+        count, failed = 0, []
+        for key, session_id in sorted(self.shares.shared_with_groups_under(path)):
+            space = self.get(key)
+            if space is None:
+                continue
+            try:
+                count += space.app.library.drop_group_shares(session_id, path)
+            except Exception:  # noqa: BLE001 - the others go all the same; this one is told of below
+                log.exception("Couldn't take the shares with %s away from %s/%s", path, key, session_id)
+                failed.append(f"{key}/{session_id}")
+        if count:
+            log.info("Took %d share(s) with %s and the groups under it away", count, path)
+        if failed:
+            raise RuntimeError(f"the shares with {path} couldn't be taken away from {len(failed)} meeting(s)")
+        return count
 
 
 # -- moving a single-user library in -------------------------------------------------------------
@@ -540,6 +654,7 @@ def copy_in(issuer: str, subject: str, from_home: Path, from_library: Path, home
             continue
         tmp = target_library / f".{folder.name}.{secrets.token_hex(4)}.part"
         shutil.copytree(folder, tmp)
+        _without_sharing(tmp)
         tmp.rename(target_library / folder.name)
         have_ids.add(sid)
         report["sessions"] += 1
@@ -573,6 +688,20 @@ def copy_in(issuer: str, subject: str, from_home: Path, from_library: Path, home
             report["settings"].append(name)
     atomic_write_text(target_home / "config.json", json.dumps(settings, indent=2) + "\n", mode=0o600)
     return report
+
+
+def _without_sharing(folder: Path) -> None:
+    """A copied session's sidecar without whom it was shared with or which admins opened it
+    (sharing.without): those are the space's own to say, as for an import (library.py)."""
+    from .library import SIDECAR
+
+    path = folder / SIDECAR
+    try:
+        sidecar = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return  # none, or one the library won't read either
+    if isinstance(sidecar, dict) and (sharing.SHARING in sidecar or sharing.ADMIN_OPENS in sidecar):
+        atomic_write_text(path, json.dumps(sharing.without(sidecar), indent=2, ensure_ascii=False) + "\n")
 
 
 def _session_id(folder: Path) -> str | None:

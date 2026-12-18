@@ -18,7 +18,7 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import shutil
 
@@ -388,7 +388,13 @@ def test_check_sh_signs_in_the_logins_file_only_where_there_is_one():
 class FakeKeycloak:
     """Enough of Keycloak's admin API for login.py: the master realm's admin token, and the users
     and groups of one realm. What it was asked is in ``asked``; the passwords it was given in
-    ``passwords`` (username: (value, temporary))."""
+    ``passwords`` (username: (value, temporary)). For ``teams``, its clients (``clients``, by id),
+    their default client scopes, and the policies and permissions of the realm's fine-grained
+    admin permissions (``authz``, by id), which come with the client admin-permissions once the
+    realm's adminPermissionsEnabled is on; a client signs in with the client-credentials grant
+    (``teams-t0ken``), and that token reads the parent group only where a permission lets the
+    client's service account see it (``refuses_teams_token``: never). Like every realm, it has
+    Keycloak's own command-line client, admin-cli, which takes passwords."""
 
     def __init__(self, admin_password: str):
         self.admin_password = admin_password
@@ -406,6 +412,13 @@ class FakeKeycloak:
         self.realm_puts: list[dict] = []
         self.keeps_realm_puts = True
         self.locked: set[str] = set()
+        self.clients: dict[str, dict] = {"c-admin-cli": {
+            "id": "c-admin-cli", "clientId": "admin-cli", "name": "${client_admin-cli}", "publicClient": True, "fullScopeAllowed": False,
+            "standardFlowEnabled": False, "implicitFlowEnabled": False, "directAccessGrantsEnabled": True, "serviceAccountsEnabled": False}}
+        self.client_scopes = [{"id": f"s-{name}", "name": name} for name in ("basic", "kc-admin-api", "profile", "email")]
+        self.default_scopes: dict[str, set[str]] = {}
+        self.authz: dict[str, dict] = {}
+        self.refuses_teams_token = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -430,6 +443,18 @@ class FakeKeycloak:
                     form = parse_qs(self.body().decode())
                     ok = form.get("password") == [fake.admin_password] and form.get("username") == ["admin"]
                     return self.reply(200, {"access_token": "t0ken"}) if ok else self.reply(401, {"error": "invalid_grant"})
+                if url.path == "/realms/demo/protocol/openid-connect/token":
+                    form = parse_qs(self.body().decode())
+                    client = fake.client_named(form.get("client_id", [""])[0])
+                    ok = (form.get("grant_type") == ["client_credentials"] and client is not None
+                          and client.get("serviceAccountsEnabled") and form.get("client_secret") == [client.get("secret")])
+                    return self.reply(200, {"access_token": "teams-t0ken"}) if ok else self.reply(401, {"error": "unauthorized_client"})
+                if self.headers.get("Authorization") == "Bearer teams-t0ken":
+                    parent = fake.groups.get("/audiocool-teams")
+                    if (url.path == "/admin/realms/demo/group-by-path/audiocool-teams" and method == "GET" and parent
+                            and fake.may_view(parent) and not fake.refuses_teams_token):
+                        return self.reply(200, {"id": parent, "name": "audiocool-teams", "path": "/audiocool-teams"})
+                    return self.reply(403, {"error": "unknown_error"})
                 if self.headers.get("Authorization") != "Bearer t0ken":
                     return self.reply(401)
                 parts = url.path.removeprefix("/admin/realms/demo").strip("/").split("/")
@@ -441,7 +466,59 @@ class FakeKeycloak:
                     fake.realm_puts.append(rep)
                     if fake.keeps_realm_puts:
                         fake.realm.update(rep)
+                    if fake.realm.get("adminPermissionsEnabled") and fake.client_named("admin-permissions") is None:
+                        fake.clients["c-admin-permissions"] = {"id": "c-admin-permissions", "clientId": "admin-permissions"}
                     return self.reply(204)
+                if parts[0] == "group-by-path" and method == "GET":
+                    path = "/" + unquote("/".join(parts[1:]))
+                    if path in fake.groups:
+                        return self.reply(200, {"id": fake.groups[path], "name": path.rsplit("/", 1)[1], "path": path})
+                    return self.reply(404, {"error": "Group path does not exist"})
+                if parts == ["groups"] and method == "POST":
+                    name = json.loads(self.body())["name"]
+                    if "/" + name in fake.groups:
+                        return self.reply(409, {"errorMessage": "Top level group named '%s' already exists." % name})
+                    fake.groups["/" + name] = f"g-{name}"
+                    return self.reply(201)
+                if parts == ["client-scopes"] and method == "GET":
+                    return self.reply(200, fake.client_scopes)
+                if parts == ["clients"] and method == "GET":
+                    return self.reply(200, [c for c in fake.clients.values() if c["clientId"] == query.get("clientId", [""])[0]])
+                if parts == ["clients"] and method == "POST":
+                    rep = json.loads(self.body())
+                    if fake.client_named(rep["clientId"]) is not None:
+                        return self.reply(409, {"errorMessage": "Client audiocool-teams already exists"})
+                    # Made with none of the scopes it names: login.py is to give it those itself.
+                    cid = f"c-{rep['clientId']}"
+                    fake.clients[cid] = dict(rep, id=cid)
+                    fake.default_scopes[cid] = set()
+                    return self.reply(201)
+                if parts[0] == "clients" and len(parts) >= 2 and parts[1] in fake.clients:
+                    cid, rest = parts[1], parts[2:]
+                    if rest == [] and method == "PUT":
+                        fake.clients[cid] = dict(json.loads(self.body()), id=cid)
+                        return self.reply(204)
+                    if rest == ["default-client-scopes"] and method == "GET":
+                        return self.reply(200, [s for s in fake.client_scopes if s["id"] in fake.default_scopes.get(cid, set())])
+                    if rest[:1] == ["default-client-scopes"] and len(rest) == 2 and method == "PUT":
+                        fake.default_scopes.setdefault(cid, set()).add(rest[1])
+                        return self.reply(204)
+                    if rest == ["service-account-user"] and fake.clients[cid].get("serviceAccountsEnabled"):
+                        return self.reply(200, {"id": f"sa-{cid}", "username": f"service-account-{fake.clients[cid]['clientId']}"})
+                    if rest[:2] == ["authz", "resource-server"] and cid == "c-admin-permissions":
+                        rest = rest[2:]
+                        if rest in (["policy"], ["permission"]) and method == "GET":
+                            return self.reply(200, [p for p in fake.authz.values() if rest == ["policy"] or p["type"] == "scope"])
+                        if rest in (["policy", "user"], ["permission", "scope"]) and method == "POST":
+                            rep = json.loads(self.body())
+                            if any(p["name"] == rep["name"] for p in fake.authz.values()):
+                                return self.reply(409, {"error": "Policy with name [%s] already exists" % rep["name"]})
+                            pid = f"p-{len(fake.authz)}"
+                            fake.authz[pid] = dict(rep, id=pid, type=rest[1])
+                            return self.reply(201, fake.authz[pid])
+                        if len(rest) == 3 and rest[:2] in (["policy", "user"], ["permission", "scope"]) and rest[2] in fake.authz and method == "PUT":
+                            fake.authz[rest[2]] = dict(json.loads(self.body()), id=rest[2], type=rest[1])
+                            return self.reply(201)
                 if parts[:3] == ["attack-detection", "brute-force", "users"] and len(parts) == 4:
                     if method == "DELETE":
                         fake.locked.discard(parts[3])
@@ -509,6 +586,36 @@ class FakeKeycloak:
         self.users[uid] = {"id": uid, "username": username, "enabled": enabled, "requiredActions": []}
         self.member[uid] = {"g-users"}
         return uid
+
+    def client_named(self, client_id: str) -> dict | None:
+        return next((c for c in self.clients.values() if c["clientId"] == client_id), None)
+
+    def named(self, name: str) -> dict:
+        (found,) = [p for p in self.authz.values() if p["name"] == name]
+        return found
+
+    def permits(self, permission: dict, user: str) -> bool:
+        """As Keycloak decides a permission for a user (by id): by its policies, every one of them
+        where it is unanimous, one where it is affirmative. A user policy permits the users it names
+        if it is positive, and everybody else if it is negative."""
+        policies = {p["name"]: p for p in self.authz.values() if p["type"] == "user"}
+        votes = [(user in policies[name].get("users", [])) == (policies[name].get("logic", "POSITIVE") == "POSITIVE")
+                 for name in permission.get("policies", [])]
+        return bool(votes) and (all(votes) if permission.get("decisionStrategy", "UNANIMOUS") == "UNANIMOUS" else any(votes))
+
+    def may_view(self, gid: str) -> bool:
+        """As Keycloak decides it for the teams client's service account: a permission with view
+        on the group (or on every group) that permits that account."""
+        return any(p["type"] == "scope" and "view" in p.get("scopes", []) and gid in (p.get("resources") or [gid])
+                   and self.permits(p, ACCOUNT) for p in self.authz.values())
+
+
+#: The teams client's service account, by its id in FakeKeycloak; a person of the realm, by a
+#: made-up one.
+ACCOUNT, PERSON = "sa-c-audiocool-teams", "0f8fad5b-d9cb-469f-a165-70867728950e"
+#: realm.json's denies, each with the group it is on (in FakeKeycloak; the parent: None).
+DENIES = {"teams: never the users group": "g-users", "teams: never the admins group": "g-admins",
+          "teams: never the parent's own members": None, "teams: never other-team (a group that matters)": "g-other"}
 
 
 @pytest.fixture
@@ -682,6 +789,165 @@ def test_up_turns_the_lockout_on_in_a_kept_instance_on_every_run_and_not_in_a_te
     assert block.index(call) < block.index("\nfi\n") and "exit 1" in block[:block.index("\nfi\n")]
     # realm.json, which a test cluster imports at every start, stays as it was: no lockout there.
     assert "bruteForce" not in (KIND / "realm.json").read_text()
+
+
+# ---------------------------------------------------------------------------------------------
+# Teams in a kept instance: a realm made before them gets them through the admin API
+
+
+def teams_state(tmp: Path) -> str:
+    """The state folder as up.sh leaves it for ``teams``: the realm as realm.json has it (the
+    secret's mark unfilled: ``teams`` takes the secret from its own file) and the client's secret."""
+    shutil.copy(KIND / "realm.json", tmp / "state" / "realm.json")
+    (tmp / "state" / "teams-client-secret").write_text("the-teams-clients-secret")
+    return "the-teams-clients-secret"
+
+
+@pytest.mark.parametrize("python", PYTHONS)
+def test_teams_gives_a_realm_made_before_them_what_realm_json_has(tmp_path, kc, python):
+    secret = teams_state(tmp_path)
+    done = login(tmp_path, kc, "teams", python=python)
+    assert done.returncode == 0, done.stderr
+    assert kc.realm["adminPermissionsEnabled"] is True
+    parent = kc.groups["/audiocool-teams"]
+    # The client as realm.json has it, with the state folder's secret and the scopes its tokens
+    # need, which Keycloak's admin API didn't give it as it was made.
+    client = kc.client_named("audiocool-teams")
+    assert client["secret"] == secret and client["serviceAccountsEnabled"] and not client["standardFlowEnabled"]
+    assert not client["directAccessGrantsEnabled"] and not client["publicClient"]
+    assert {"s-basic", "s-kc-admin-api"} <= kc.default_scopes[client["id"]]
+    # The policies name the client's service account by its id here, and the permissions the
+    # groups by theirs: the parent, every group, and the denies on the users and admins groups.
+    assert kc.named("AudioCool's teams client")["users"] == [ACCOUNT]
+    never = kc.named("never AudioCool's teams client")
+    assert never["users"] == [ACCOUNT] and never["logic"] == "NEGATIVE"
+    assert kc.named("teams: the parent of teams")["resources"] == [parent]
+    assert sorted(kc.named("teams: the parent of teams")["scopes"]) == ["manage", "view", "view-members"]
+    assert kc.named("teams: the users group's people")["resources"] == ["g-users"]
+    every = kc.named("teams: every group")
+    assert "resources" not in every and every["resourceType"] == "Groups" and every["policies"] == ["AudioCool's teams client"]
+    # Each deny applies both policies, unanimously: the client's own permits it and the negative
+    # one denies it, and anybody else fails the client's own. So it lets nobody in.
+    for name, group in DENIES.items():
+        deny = kc.named(name)
+        assert deny["resources"] == [group or parent] and deny["decisionStrategy"] == "UNANIMOUS", name
+        assert deny["policies"] == ["AudioCool's teams client", "never AudioCool's teams client"], name
+        assert not kc.permits(deny, ACCOUNT) and not kc.permits(deny, PERSON), name
+    # What grants anything grants it to the client alone.
+    for grant in (p for p in kc.authz.values() if p["type"] == "scope" and p["name"] not in DENIES):
+        assert kc.permits(grant, ACCOUNT) and not kc.permits(grant, PERSON), grant["name"]
+    assert len(kc.authz) == 9
+    # The realm's own command-line client takes no password any more, and no other way in.
+    cli = kc.client_named("admin-cli")
+    assert not any(cli[k] for k in ("directAccessGrantsEnabled", "standardFlowEnabled", "implicitFlowEnabled", "serviceAccountsEnabled"))
+    assert cli["publicClient"] and cli["name"] == "${client_admin-cli}" and cli["fullScopeAllowed"] is False
+    # It ends as AudioCool begins: the client's own token reads the parent group.
+    assert kc.asked[-1] == "GET /admin/realms/demo/group-by-path/audiocool-teams"
+    assert "Made: the fine-grained admin permissions, the group /audiocool-teams, the client audiocool-teams" in done.stdout
+    assert secret not in done.stdout + done.stderr and "t0ken" not in done.stdout + done.stderr
+    # Again, as each up.sh run does: nothing more is made, and what is there is set as before.
+    ids = {p["name"]: p["id"] for p in kc.authz.values()}
+    again = login(tmp_path, kc, "teams", python=python)
+    assert again.returncode == 0, again.stderr
+    assert {p["name"]: p["id"] for p in kc.authz.values()} == ids and len(kc.clients) == 3
+    assert "Made: nothing. Set again as realm.json has them: 10." in again.stdout
+    assert kc.named("teams: the parent of teams")["resources"] == [parent]
+
+
+def test_teams_puts_back_the_state_folders_secret_and_what_was_changed(tmp_path, kc):
+    teams_state(tmp_path)
+    assert login(tmp_path, kc, "teams").returncode == 0
+    client = kc.client_named("audiocool-teams")
+    client["secret"] = "changed-in-the-console"
+    kc.named("teams: never the admins group")["resources"] = []
+    assert login(tmp_path, kc, "teams").returncode == 0
+    assert kc.client_named("audiocool-teams")["secret"] == "the-teams-clients-secret"
+    assert kc.named("teams: never the admins group")["resources"] == ["g-admins"]
+
+
+def test_teams_mends_a_kept_realms_denies_that_let_everybody_else_in(tmp_path, kc):
+    # A realm given its teams by an earlier realm.json: each deny applied the negative policy
+    # alone, which permits everybody it doesn't name, so the denies gave every login of the realm
+    # manage and manage-membership on the groups they were to keep; and admin-cli took any
+    # login's password, for a token of the admin API.
+    teams_state(tmp_path)
+    assert login(tmp_path, kc, "teams").returncode == 0
+    for name in DENIES:
+        kc.named(name)["policies"] = ["never AudioCool's teams client"]
+    kc.client_named("admin-cli")["directAccessGrantsEnabled"] = True
+    assert all(kc.permits(kc.named(name), PERSON) for name in DENIES)
+    done = login(tmp_path, kc, "teams")
+    assert done.returncode == 0, done.stderr
+    for name in DENIES:
+        deny = kc.named(name)
+        assert deny["policies"] == ["AudioCool's teams client", "never AudioCool's teams client"], name
+        assert not kc.permits(deny, PERSON) and not kc.permits(deny, ACCOUNT), name
+    assert kc.client_named("admin-cli")["directAccessGrantsEnabled"] is False
+    assert "Made: admin-cli without passwords." in done.stdout
+    # The rest of admin-cli is as Keycloak had it.
+    assert kc.client_named("admin-cli")["publicClient"] is True and kc.client_named("admin-cli")["fullScopeAllowed"] is False
+
+
+def test_realm_json_lets_nobody_through_its_permissions_but_the_teams_client():
+    # Each permission of realm.json, decided as Keycloak decides it, for the teams client's service
+    # account and for anybody else: no permission lets anybody else in, and no deny the account.
+    realm = json.loads((KIND / "realm.json").read_text())
+    (holder,) = [c for c in realm["clients"] if c["clientId"] == "admin-permissions"]
+    policies = holder["authorizationSettings"]["policies"]
+    users = {p["name"]: p for p in policies if p["type"] == "user"}
+    assert {name: json.loads(p["config"]["users"]) for name, p in users.items()} == {
+        "AudioCool's teams client": ["service-account-audiocool-teams"], "never AudioCool's teams client": ["service-account-audiocool-teams"]}
+
+    def permits(permission: dict, username: str) -> bool:
+        votes = [(username in json.loads(users[name]["config"]["users"])) == (users[name]["logic"] == "POSITIVE")
+                 for name in json.loads(permission["config"]["applyPolicies"])]
+        return bool(votes) and (all(votes) if permission["decisionStrategy"] == "UNANIMOUS" else any(votes))
+
+    scoped = [p for p in policies if p["type"] == "scope"]
+    assert {p["name"] for p in scoped if p["name"].startswith("teams: never")} == set(DENIES)
+    for permission in scoped:
+        assert not permits(permission, "grace") and not permits(permission, "ada"), permission["name"]
+        assert permits(permission, "service-account-audiocool-teams") == (permission["name"] not in DENIES), permission["name"]
+    # And the realm's own command-line client, which nothing of AudioCool's uses, takes no password.
+    (cli,) = [c for c in realm["clients"] if c["clientId"] == "admin-cli"]
+    assert cli["publicClient"] and not any(cli[k] for k in ("directAccessGrantsEnabled", "standardFlowEnabled", "implicitFlowEnabled",
+                                                            "serviceAccountsEnabled"))
+
+
+def test_teams_leaves_out_a_permission_whose_groups_the_realm_hasnt(tmp_path, kc):
+    # other-team is the checks' group outside the parent; a kept realm may not have it. The deny
+    # on it is left out rather than made on no group, which Keycloak takes as every group.
+    del kc.groups["/other-team"]
+    teams_state(tmp_path)
+    done = login(tmp_path, kc, "teams")
+    assert done.returncode == 0, done.stderr
+    assert not [p for p in kc.authz.values() if "other-team" in p["name"]] and len(kc.authz) == 8
+    assert "Left out, as the realm has none of their groups: 'teams: never other-team (a group that matters)'" in done.stdout
+
+
+def test_teams_fails_saying_why_when_the_clients_token_cant_read_the_parent(tmp_path, kc):
+    teams_state(tmp_path)
+    kc.refuses_teams_token = True
+    done = login(tmp_path, kc, "teams")
+    assert done.returncode == 1 and "audiocool-teams's token can't read /audiocool-teams" in done.stderr
+    (tmp_path / "state" / "teams-client-secret").unlink()
+    done = login(tmp_path, kc, "teams")
+    assert done.returncode == 1 and "teams-client-secret can't be read" in done.stderr
+
+
+def test_up_gives_a_kept_instances_realm_its_teams_on_every_run():
+    up = (KIND / "up.sh").read_text()
+    call = '"$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" teams'
+    assert up.count(call) == 1
+    at = up.index(call)
+    # After guard (which waits for Keycloak's port to answer), before the chart, whose teams.*
+    # want it; inside the kept instance's block (a new database has it from realm.json), and
+    # stopping up.sh if it can't.
+    assert up.index('--realm "$REALM" guard') < at < up.index('h upgrade --install')
+    block = up[up.rindex('if [ -n "$KEEP" ]; then', 0, at):]
+    end = block.index("\nfi\n")
+    assert block.index(call) < end and "exit 1" in block[block.index(call):end]
+    assert "teams" in (KIND / "login.sh").read_text().split("source", 1)[0]
 
 
 def test_up_clears_server_pods_left_failed():

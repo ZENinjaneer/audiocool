@@ -13,6 +13,10 @@
 #   deploy/kind/login.sh guard         the realm's brute-force detection on (up.sh runs it in a kept
 #                                      instance: a login is locked out for a while, never for good,
 #                                      after repeated wrong passwords, at Keycloak's default thresholds)
+#   deploy/kind/login.sh teams         the realm's teams as realm.json has them: the parent group,
+#                                      AudioCool's client for Keycloak's admin API and its
+#                                      permissions (up.sh runs it in a kept instance, whose database
+#                                      may be older than them)
 #
 # The one-time password goes to FILE (by default $STATE/logins/NAME.password), a file only its
 # owner can read, and nowhere else: never a program's argument, never printed or logged. Hand it

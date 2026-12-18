@@ -15,7 +15,7 @@
 'use strict';
 
 (() => {
-  const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo } = window.AudioCool;
+  const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo, myGroups, shareChoices, choiceShares, groupCalled, recorded } = window.AudioCool;
 
   const ICON = {
     screen: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>',
@@ -122,6 +122,9 @@
     // the stream on the server
     stream: null, // {id, url, sessionId, recordingId}
     title: '', // what the session being recorded is called
+    // On a server people sign in to, who can see what is recorded: a choice of shareChoices ('':
+    // only the person), and the one the stream was started with (asked again as it ends).
+    sharing: '', sharedAs: '',
     chunks: [], // captured audio the server hasn't called durable yet: [{offset, bytes}]
     captured: 0, // bytes captured since the recording started
     acked: 0, // bytes the server has
@@ -1210,14 +1213,16 @@
     }
     Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notSpeech: null, notes: [], net: null, roles: null, picture: null, heard: false });
     try {
+      const sharing = streamSharing(info(), rec.sharing);
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: source.slice(0, 200), title: rec.title,
-          ...(roles ? { channelRoles: roles } : {}) }),
+          ...(roles ? { channelRoles: roles } : {}), ...(sharing ? { sharing } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
       rec.stream = { id: data.id, url: `/ui/api/streams/${encodeURIComponent(data.id)}`, sessionId: data.sessionId, recordingId: data.recordingId };
+      rec.sharedAs = sharing ? rec.sharing : '';
       rec.live = data.live || null;
       rec.roles = roles;
       rec.picture = (rec.screen && data.picture) || null;
@@ -1356,15 +1361,20 @@
         await sleep(1000);
       }
     }
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null, alone: false });
+    const sharedAs = rec.sharedAs;
+    // (The next recording starts at only me again, as every recording does.)
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null, alone: false, sharing: '', sharedAs: '' });
     clearInterval(rec.keepAlive);
     changed();
     if (done && done.discarded) {
       toast('Nothing was recorded.');
     } else {
-      // (If the server had already closed the stream, its session is there all the same.)
+      // (If the server had already closed the stream, its session is there all the same.) Signed
+      // in, its page asks once more who can see it.
+      const sessionId = (done && done.sessionId) || stream.sessionId;
       toast(done && done.jobs && done.jobs.length ? 'Recording saved. It is being transcribed.' : 'Recording saved.');
-      location.hash = `#/session/${encodeURIComponent((done && done.sessionId) || stream.sessionId)}`;
+      if (info() && info().signedIn) recorded(sessionId, sharedAs);
+      location.hash = `#/session/${encodeURIComponent(sessionId)}`;
     }
   }
 
@@ -1372,7 +1382,7 @@
   function fail(problem) {
     const stream = rec.stream;
     clearInterval(rec.keepAlive);
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null, alone: false });
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null, alone: false, sharing: '', sharedAs: '' });
     rec.problem = { ...problem, session: stream ? stream.sessionId : null };
     dropShots();
     closeAll();
@@ -1509,6 +1519,31 @@
       <p class="muted small">The library, search and the other pages work as they are; only recording needs this. README.md, "Hosting it on a server", has more.</p></div></section>`;
   }
 
+  /** What goes with a new stream for who can see it (``sharing``, as its session's sharing
+   * route takes it), on a server people sign in to and where one of the person's groups was
+   * chosen (``choice``, a value of shareChoices); null otherwise, and then nothing is sent. */
+  function streamSharing(about, choice) {
+    if (!about || !about.signedIn || !choice) return null;
+    const shares = choiceShares(choice, myGroups(about));
+    return shares.length ? { shares } : null;
+  }
+  /** Who can see a recording, in a few words, for the line said while it records. */
+  function whoWords(about, choice) {
+    const hit = choice && shareChoices(myGroups(about)).find(([v]) => v === choice);
+    return hit ? hit[1] : 'only you can see it';
+  }
+  /** What the choice of who can see it means, beside the field. */
+  function whoHint(about, choice) {
+    const hit = choice && shareChoices(myGroups(about)).find(([v]) => v === choice);
+    if (!hit) return 'Only you. You can share it from its page later, and you are asked again when it ends.';
+    const { name, role, path } = hit[2];
+    // (The users group is everybody with a login on the server: its path is said, in small print.)
+    const all = myGroups(about).some((g) => g.users === true && g.path === path);
+    const who = all ? `Everybody with a login here (the group ${path})` : `Everybody in ${groupCalled(path, myGroups(about), name)}`;
+    return role === 'editor' ? `${who} can open it and change what is in it: its title, its lines, who said them. Only you delete it.`
+      : `${who} can open it, play it and export it. Only you change or delete it.`;
+  }
+
   routes.record = async (el) => {
     if (!info()) { try { await loadInfo(); } catch (e) { /* the page works without it */ } }
     const INFO = info() || {};
@@ -1545,6 +1580,8 @@
           <div class="rec-what" id="rec-what"></div>
           <label class="field">Title<input class="input" id="rec-title" maxlength="200" placeholder="${defaultTitle()}" autocomplete="off"></label>
           <label class="field">Microphone<select class="select" id="rec-mic"></select></label>
+          ${INFO.signedIn ? html`<label class="field rec-who">Who can see it<select class="select" id="rec-who">${shareChoices(myGroups(INFO)).map(([v, words]) => html`<option value="${v}">${words}</option>`)}</select>
+            <span class="hint" id="rec-who-hint"></span></label>` : ''}
           <div class="rec-how" id="rec-how"></div>
           <div class="rec-summary" id="rec-summary"></div>
           <div class="rec-granted small" id="rec-granted"></div>
@@ -1575,8 +1612,10 @@
     const page = $('#record', el);
     const mainBtn = $('#rec-main', el), status = $('#rec-status', el), actions = $('#rec-actions', el);
     const clock = $('#rec-clock', el), meters = $('#rec-meters', el), granted = $('#rec-granted', el);
-    const titleBox = $('#rec-title', el), micBox = $('#rec-mic', el);
+    const titleBox = $('#rec-title', el), micBox = $('#rec-mic', el), whoBox = $('#rec-who', el);
     const noteBox = $('#rec-note', el), noteAt = $('#rec-note-at', el), notesBox = $('#rec-notes', el), textBox = $('#rec-text', el);
+    /** What the answer to "Who can see it" means, beside the field. */
+    function whoSaid() { const hint = $('#rec-who-hint', el); if (hint && whoBox) hint.textContent = whoHint(INFO, whoBox.value); }
 
     // -- the recorder card -------------------------------------------------------------
     function renderState() {
@@ -1629,8 +1668,11 @@
       bind('#rec-close', async () => { await closeMic(); rec.state = 'idle'; changed(); });
       titleBox.disabled = on || busy;
       micBox.disabled = on || busy;
+      if (whoBox) whoBox.disabled = on || busy;
+      // (A recording ended or stopped, the field is back at only me, as the next one starts.)
+      if (whoBox && !on && !busy && whoBox.value !== rec.sharing) { whoBox.value = rec.sharing; whoSaid(); }
       // What was set up, in words: the fields can't be changed while it records, and aren't shown.
-      $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>`) : '';
+      $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>${whoBox ? html` · <span id="rec-who-now">${whoWords(INFO, rec.stream ? rec.sharedAs : rec.sharing)}</span>` : ''}`) : '';
       renderGranted();
       renderMeters();
       // A small view of what is shared, beside the levels.
@@ -1894,6 +1936,13 @@
     if (!barrier) {
       mainBtn.addEventListener('click', () => (active() ? finish() : begin()));
       micBox.addEventListener('change', () => pickDevice(micBox.value));
+    }
+    // Who can see it: only the person as each recording starts, or what they chose since.
+    if (whoBox) {
+      if (![...whoBox.options].some((o) => o.value === rec.sharing)) rec.sharing = '';
+      whoBox.value = rec.sharing;
+      whoBox.addEventListener('change', () => { rec.sharing = whoBox.value; whoSaid(); });
+      whoSaid();
     }
 
     // -- clock and meters, each frame --------------------------------------------------
