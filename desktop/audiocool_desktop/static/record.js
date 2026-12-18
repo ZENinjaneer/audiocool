@@ -1532,7 +1532,9 @@
     const hit = choice && shareChoices(myGroups(about)).find(([v]) => v === choice);
     return hit ? hit[1] : 'only you can see it';
   }
-  /** What the choice of who can see it means, beside the field. */
+  /** What the choice of who can see it means, beside the field. (A meeting is shared with nobody
+   * while it is being recorded: from when the recording ends. An editor changes its title, the
+   * words of its lines and the names of its voices; who said a line is its owner's to say.) */
   function whoHint(about, choice) {
     const hit = choice && shareChoices(myGroups(about)).find(([v]) => v === choice);
     if (!hit) return 'Only you. You can share it from its page later, and you are asked again when it ends.';
@@ -1540,8 +1542,8 @@
     // (The users group is everybody with a login on the server: its path is said, in small print.)
     const all = myGroups(about).some((g) => g.users === true && g.path === path);
     const who = all ? `Everybody with a login here (the group ${path})` : `Everybody in ${groupCalled(path, myGroups(about), name)}`;
-    return role === 'editor' ? `${who} can open it and change what is in it: its title, its lines, who said them. Only you delete it.`
-      : `${who} can open it, play it and export it. Only you change or delete it.`;
+    return role === 'editor' ? `${who} can open it once the recording ends, and change its title, the words of its lines and the names of its voices. Only you say who said a line, or delete it.`
+      : `${who} can open it, play it and export it once the recording ends. Only you change or delete it.`;
   }
 
   routes.record = async (el) => {

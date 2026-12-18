@@ -2,8 +2,9 @@
 with a session by their part in it, where a shared session's page asks for it and which
 addresses are one, whose it is in words, the admin trail its owner is shown, the question "Who
 can see it?" as a recording is set up and as it ends, how groups of one name are told apart, a
-team's people, what Enter in a search for people adds, and what the Record page sends for it.
-And that without sign-in (the single-user app) none of it shows or is sent. The pages' own
+team's people, what Enter in a search for people adds, what the Record page sends for it, and
+what an editor is offered of naming the voices and saying who said a line: what goes by the
+owner's voice library is the owner's alone. And that without sign-in (the single-user app) none of it shows or is sent. The pages' own
 functions are taken out of static/app.js and static/record.js and run in Node (as
 test_loss_promise.py does). Skipped where Node isn't installed; tools/sharing_check.py sees the
 same pages in Chrome."""
@@ -24,7 +25,8 @@ APP = ["const plural", "const SPACE_KEY", "const SESSION_ID", "function sharedRo
        "function meetingHash(", "function underBase(", "function sharedAnswer(", "const EVERYONE", "function groupWords(", "const groupInWords",
        "function shareName(", "function accessWords(", "function adminTrail(", "const trailLine", "function trailWords(", "function shareableGroups(",
        "function shareChoices(", "function choiceShares(", "function choiceOf(", "function withChoice(", "function peopleWords(", "function onlyMeWords(",
-       "function enterPicks(", "function teamPeople(", "function groupsWords(", "const myGroups", "const loginsOf"]
+       "function enterPicks(", "function teamPeople(", "function groupsWords(", "const myGroups", "const loginsOf", "const NAME_SOURCES",
+       "function mayTakeBack(", "function nameSourceWords("]
 RECORD = ["function streamSharing(", "function whoWords(", "function whoHint("]
 #: The page's date and time as the tests have them: the ISO time, its day and its hour and minute (UTC).
 DATES = ("const fmtDateTime = (ms) => new Date(ms).toISOString();\nconst fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);\n"
@@ -65,7 +67,7 @@ def rights(access, signed_in=True) -> dict:
 def test_without_sign_in_a_session_is_the_persons_own_and_is_shared_with_nobody():
     # The single-user app: its answers have no access, and it has no signedIn.
     own = rights(None, signed_in=False)
-    assert own["owner"] and own["edit"] and own["remember"] and own["delete"] and own["folder"] and own["cancel"] and own["dropScreen"]
+    assert own["owner"] and own["edit"] and own["match"] and own["remember"] and own["delete"] and own["folder"] and own["cancel"] and own["dropScreen"]
     assert not own["share"]
     said = page([["accessWords", [None]], ["trailWords", [None]], ["sessionBase", [SID, None]], ["sessionHash", [SID, None]],
                  ["myGroups", [{"signedIn": None}]], ["streamSharing", [{"signedIn": None}, "viewer /audiocool-teams/research"]],
@@ -75,22 +77,27 @@ def test_without_sign_in_a_session_is_the_persons_own_and_is_shared_with_nobody(
 
 def test_what_each_part_in_a_session_lets_a_person_do():
     owner = rights({"role": "owner"})
-    assert owner["edit"] and owner["delete"] and owner["share"] and owner["remember"]
+    assert owner["edit"] and owner["match"] and owner["delete"] and owner["share"] and owner["remember"]
     editor = rights({"role": "editor", "via": "person"})
     assert editor["edit"] and not editor["delete"] and not editor["share"]
     assert not editor["remember"] and not editor["cancel"] and not editor["folder"] and not editor["dropScreen"]
+    # An editor changes what is in it, but nothing that goes by its owner's voice library: no
+    # transcribing again, telling voices apart, reading the screen, saying who said a line, nor
+    # taking or turning down a name suggested (the server's routes for those are its owner's).
+    assert not editor["match"]
     viewer = rights({"role": "viewer", "via": "/audiocool-teams/research"})
-    assert not any(viewer[k] for k in ("edit", "delete", "share", "remember", "cancel", "folder", "dropScreen"))
+    assert not any(viewer[k] for k in ("edit", "match", "delete", "share", "remember", "cancel", "folder", "dropScreen"))
     admin = rights({"role": "admin"})
-    assert admin["delete"] and admin["share"] and not admin["edit"] and not admin["remember"] and not admin["folder"]
+    assert admin["delete"] and admin["share"] and not admin["edit"] and not admin["match"] and not admin["remember"] and not admin["folder"]
     # The server's own word, where it gives one, over the role's: an admin a session is shared
     # with as a viewer still deletes it and changes its sharing; one the server lets edit, edits.
     assert rights({"role": "viewer", "mayEdit": False, "mayManage": True})["share"]
     assert rights({"role": "admin", "mayEdit": True, "mayManage": True})["edit"]
+    assert not rights({"role": "admin", "mayEdit": True, "mayManage": True})["match"]  # (the owner's alone, whatever else)
     assert not rights({"role": "editor", "mayEdit": False, "mayManage": False})["edit"]
     # A part the page doesn't know lets nobody do anything.
     odd = rights({"role": 7})
-    assert not any(odd[k] for k in ("owner", "edit", "delete", "share", "remember"))
+    assert not any(odd[k] for k in ("owner", "edit", "match", "delete", "share", "remember"))
 
 
 def test_a_shared_session_asks_its_shared_routes_for_everything():
@@ -173,9 +180,9 @@ def test_the_trail_has_a_line_for_each_admin_and_day():
     assert page([["trailLine", [x]] for x in trail]) == ["Boss Example, 3 times on 2026-12-18, the last at 15:12", "Boss Example, 2026-12-18T11:00:00.000Z",
                                                          "root, 2026-12-18T10:00:00.000Z", "Boss Example, 2026-12-17T15:00:00.000Z"]
     assert words == "Opened by an admin: Boss Example, 3 times on 2026-12-18, the last at 15:12 (and 3 times before)"
-    # The panel says what it lists: a line for each admin and day, a page kept open once.
+    # The panel says what it lists: the visits (the server writes down one for each), a line for each admin and day.
     app = (STATIC / "app.js").read_text()
-    assert "html`<li>${trailLine(x)}</li>`" in app and "one line for each admin and day with how many times (a page an admin keeps open counts once)" in app
+    assert "html`<li>${trailLine(x)}</li>`" in app and "Their visits to yours are listed here, one line for each admin and day with how many times.</p>" in app
 
 
 def test_who_can_see_it_as_a_recording_is_set_up_and_as_it_ends():
@@ -285,10 +292,14 @@ def test_what_the_record_page_sends_for_who_can_see_it():
     assert said[1] == {"shares": [{"kind": "group", "path": "/audiocool-teams/research", "name": "research", "role": "viewer"}]}
     assert said[4:6] == ["only you can see it", "research can edit it"]
     assert said[6].startswith("Only you.") and "asked again when it ends" in said[6]
-    assert said[7].startswith("Everybody in research can open it, play it and export it.")
-    assert said[8].startswith("Everybody in staff can open it and change what is in it")
+    # (Shared from when the recording ends; an editor changes its title, its lines' words and its
+    # voices' names, and who said a line stays the owner's to say.)
+    assert said[7] == "Everybody in research can open it, play it and export it once the recording ends. Only you change or delete it."
+    assert said[8] == ("Everybody in staff can open it once the recording ends, and change its title, the words of its lines and the names of its voices."
+                       " Only you say who said a line, or delete it.")
+    assert "who said them" not in said[8]
     assert said[9] == "Everyone with a login here can view it"
-    assert said[10].startswith("Everybody with a login here (the group /audiocool-users) can open it, play it and export it.")
+    assert said[10].startswith("Everybody with a login here (the group /audiocool-users) can open it, play it and export it once the recording ends.")
     assert said[11] is None  # (the admins group isn't one of the choices: nothing goes)
 
 
@@ -390,7 +401,7 @@ def test_two_groups_of_one_name_are_told_apart_by_where_they_are():
                         "in ops (/audiocool-teams) and ops (/departments)"]
     # (A group at the top is under "/"; the users group is named otherwise, and is no other's twin.)
     assert said[4:8] == ["ops (/)", "research", "audiocool-users", "Ops (/departments)"]
-    assert said[8].startswith("Everybody in ops (/departments) can open it, play it and export it.")
+    assert said[8].startswith("Everybody in ops (/departments) can open it, play it and export it once the recording ends.")
     assert said[9] == "ops (/audiocool-teams) can edit it"
     # The Teams page's "Your other groups" are told apart the same way.
     assert "notTeams.map((g) => groupCalled(g.path, groups, g.name))" in (STATIC / "app.js").read_text()
@@ -425,11 +436,127 @@ const location = {{ hash: '' }};
     assert "if (whoBox && !on && !busy && whoBox.value !== rec.sharing) { whoBox.value = rec.sharing; whoSaid(); }" in record
 
 
+EDITOR = {"role": "editor", "via": "/audiocool-teams/research", "mayEdit": True, "mayManage": False}
+VIEWER = {"role": "viewer", "via": "/audiocool-teams/research", "mayEdit": False, "mayManage": False}
+ADMIN = {"role": "admin", "mayEdit": False, "mayManage": True}
+#: Voices as a session's answer has them (who.voices): named by a person (``source`` "you"), by
+#: its owner or, ``via`` "share", by somebody it is shared with; and named by a machine.
+OWNERS_NAME = {"name": "Ann Example", "source": "you", "via": None, "suggestions": [{"name": "Bea Example", "source": "voiceprint"}]}
+SHARES_NAME = {"name": "Cy Example", "source": "you", "via": "share", "suggestions": []}
+MACHINES_NAME = {"name": "Dee Example", "source": "voiceprint", "via": None, "suggestions": []}
+
+
+def test_an_editor_takes_back_only_a_name_given_through_a_share():
+    # (The server keeps the owner's name under one given through a share, and gives it back when
+    # that one is taken back; anybody it is shared with who deletes the owner's own is refused.)
+    signed_in = {"username": "ada"}
+    calls = [["mayTakeBack", [w, page([["sessionRights", [a, signed_in]]])[0]]]
+             for a in (None, EDITOR, VIEWER, ADMIN) for w in (OWNERS_NAME, SHARES_NAME, MACHINES_NAME)]
+    said = page(calls + [["mayTakeBack", [None, {"owner": True, "edit": True}]], ["mayTakeBack", [SHARES_NAME, None]]])
+    assert said[0:3] == [True, True, False]  # its owner: any name a person gave, theirs or a share's
+    assert said[3:6] == [False, True, False]  # an editor: the one a share gave alone
+    assert said[6:12] == [False] * 6  # a viewer and an admin: none
+    assert said[12:] == [False, False]
+    # Who named it, in words, for each who looks.
+    owner, editor = ({"owner": True, "edit": True}, {"owner": False, "edit": True})
+    words = page([["nameSourceWords", [OWNERS_NAME, owner]], ["nameSourceWords", [OWNERS_NAME, editor]], ["nameSourceWords", [SHARES_NAME, owner]],
+                  ["nameSourceWords", [SHARES_NAME, editor]], ["nameSourceWords", [MACHINES_NAME, editor]], ["nameSourceWords", [{"source": "?"}, owner]],
+                  ["nameSourceWords", [None, owner]]])
+    assert words == ["named by you", "named by its owner", "named by somebody it is shared with", "named by somebody it is shared with",
+                     "recognized by voice", "", ""]
+
+
+NAME_FORM = ["const ESC", "const esc", "class Raw", "const raw", "const out", "const html", "function sessionRights(", "function mayTakeBack(",
+             "function nameForm("]
+
+
+def name_form(access, voice: dict, in_transcript: bool = True) -> dict:
+    """The page's own field for a voice's name (nameForm), for somebody whose part in the session
+    is ``access`` (None: its owner): what it offers, as the page draws it."""
+    app = (STATIC / "app.js").read_text()
+    code = "\n".join(declaration(app, n) for n in NAME_FORM)
+    program = f"""'use strict';
+const icon = () => raw('');
+const INFO = {{ signedIn: {{ username: 'ada' }} }}, access = {json.dumps(access)}, voice = {json.dumps(voice)};
+const data = {{ who: {{ voiceLibrary: true }} }};
+const may = () => sessionRights(access, INFO.signedIn);
+const whoOf = () => voice, plainName = () => voice.name, sampleButton = () => '';
+const rememberPlan = () => ({{ can: true, hint: 'It will be recognized in other recordings.' }});
+{code}
+process.stdout.write(JSON.stringify(out(nameForm(0, {json.dumps(in_transcript)}))));
+"""
+    form = json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+    clear = re.search(r'<button[^>]*data-clear="0"[^>]*>([^<]*)</button>', form)
+    return {"clear": clear.group(1) if clear else None, "suggested": "data-accept=" in form or "data-reject=" in form,
+            "remember": 'name="remember"' in form, "meetings": "share-name-hint" in form}
+
+
+def test_an_editor_names_a_voice_for_the_meeting_and_takes_back_only_a_shares_name():
+    # Its owner: "Clear" for their own name, the names suggested, and "Remember this voice".
+    assert name_form(None, OWNERS_NAME) == {"clear": "Clear", "suggested": True, "remember": True, "meetings": False}
+    assert name_form(None, SHARES_NAME)["clear"] == "Take back this name"
+    assert name_form(None, MACHINES_NAME)["clear"] is None
+    # An editor: no suggestions (they go by the owner's voice library), nothing to remember, the
+    # owner's name not theirs to delete, and a name given through a share theirs to take back.
+    assert name_form(EDITOR, OWNERS_NAME) == {"clear": None, "suggested": False, "remember": False, "meetings": True}
+    assert name_form(EDITOR, SHARES_NAME) == {"clear": "Take back this name", "suggested": False, "remember": False, "meetings": True}
+    assert name_form(EDITOR, MACHINES_NAME)["clear"] is None
+    # (Nor in the Speakers tab, where suggestions aren't offered to anybody.)
+    assert name_form(EDITOR, OWNERS_NAME, in_transcript=False)["suggested"] is False
+
+
+LINE_MENU = ["const ESC", "const esc", "class Raw", "const raw", "const out", "const html", "const plural", "function sessionRights(", "function lineMenu("]
+
+
+def line_menu(access) -> list:
+    """What the page's own menu of a transcript line (lineMenu) offers somebody whose part in the
+    session is ``access`` (None: its owner), on a line whose speaker was corrected, with more
+    of its turn corrected after it."""
+    app = (STATIC / "app.js").read_text()
+    code = "\n".join(declaration(app, n) for n in LINE_MENU)
+    program = f"""'use strict';
+const icon = () => raw('');
+const INFO = {{ signedIn: {{ username: 'ada' }} }}, access = {json.dumps(access)};
+const may = () => sessionRights(access, INFO.signedIn);
+const data = {{ speakers: {{ r1: [0, 1, 1, 1] }}, corrected: {{ r1: {{ '1': 0, '2': 0 }} }} }};
+const recInfo = () => ({{ id: 'r1', cannotCorrectSpeakers: '' }}), segs = () => [{{ s: 0 }}, {{ s: 1000 }}, {{ s: 2000 }}, {{ s: 3000 }}];
+const restOfTurn = () => [2, 3], isFixed = (i) => i === 2, fmtTime = (ms) => `${{ms / 1000}} s`, plainName = (v) => `Speaker ${{v + 1}}`;
+{code}
+process.stdout.write(JSON.stringify(out(lineMenu({{ dataset: {{ i: '1' }} }}))));
+"""
+    menu = json.loads(subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True).stdout)
+    return re.findall(r'data-line-act="([^"]+)"', menu)
+
+
+def test_who_said_a_line_is_its_owners_to_say_and_its_words_an_editors_to_correct():
+    assert line_menu(None) == ["edit", "who", "back", "back-rest"]
+    assert line_menu(EDITOR) == ["edit"]
+
+
+def test_what_goes_by_the_owners_voice_library_is_offered_to_the_owner_alone():
+    # Transcribing (again), telling the voices apart, reading the screen again, the names to
+    # confirm and the question "who is this?" in the transcript: each where ``match`` is, and
+    # what a click would send refused before it is sent (tools/sharing_check.py sees an
+    # editor's page in Chrome).
+    app = (STATIC / "app.js").read_text()
+    for gate in ("can.match && recs.length && transcribed ? html`${transcribeForm(true)}",
+                 "info.hasAudio && may().match ? (untouched ? transcribeForm(false)",
+                 "${match ? tellVoices(engine) : ''}", "speakerEngine().can && can.match ? html`<div class=\"row wrap\">${tellVoices(speakerEngine())}",
+                 "${can.match ? html`<button class=\"btn sm\" type=\"button\" id=\"read-screen\"",
+                 "const asks = (match ? toConfirm() : [])", "const asks = may().match ? toConfirm().length : 0;",
+                 "${inTranscript && may().match ? w.suggestions.map(", "${also && match ? ", "${machine && match ? ",
+                 "if (saysWho && !may().match) return true;", "(matches && !may().match)",
+                 "(b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))", "if (tb && may().match) tb.addEventListener('click'"):
+        assert gate in app, gate
+    named = app[app.index("const onLineName = (e) => {"):app.index("const onLineName = (e) => {") + 300]
+    assert "if (!may().match) return;" in named
+
+
 def test_the_functions_taken_out_here_are_each_the_only_one_of_their_name():
     # (A second function of the same name in the page's script would take the place of the one
     # tested here, without a word, and these tests would test what the page doesn't run. A second
     # const of one name at the top is an error the script wouldn't run with.)
-    for script, starts in (("app.js", APP + ENDED), ("record.js", RECORD)):
+    for script, starts in (("app.js", APP + ENDED + NAME_FORM + LINE_MENU), ("record.js", RECORD)):
         source = (STATIC / script).read_text()
         for name in {s.split("function ", 1)[1].split("(")[0] for s in starts if "function " in s}:
             declared = re.findall(rf"\bfunction\s+{name}\s*\(", source)

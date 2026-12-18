@@ -3157,29 +3157,37 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   plays it, reads it and exports it, and sees nothing that would change it: no pencil on the
   lines, names that aren't buttons, no questions about names, the action items' ticks shown but
   not to be ticked (pointing at one says why), no Transcribe, Summarize or Find the slides, no
-  "⋯" menu. An editor changes what is in it, as its owner does, but has no Delete, no Share, no
-  "Remember this voice", no Cancel for its jobs, no folder path and no deleting of its screen's
-  picture. Where a share is taken away, a page open on it says at once (at its next refresh)
-  that the meeting isn't shared with them any more, and shows nothing of it. Search finds words
-  in shared meetings too, each opening its shared page. **Share**, on a meeting's page for its
-  owner and for an admin, says how many it is shared with; its panel lists the people and groups
-  with **Can view** or **Can edit** and a way to take each off, and adds a person (the same
-  search of the logins, and Enter the same way; a group is chosen with a click) or one of the
-  person's own groups. Its owner is shown the admins' visits to it: the latest under the date
-  ("Opened by an admin: Boss Example, Dec 18, 2026 · 3:12 PM"), and in the panel a line for
-  each admin and day, with how many times ("Boss Example, 3 times on Dec 18, 2026, the last at
-  3:12 PM"). On the **Record** page, **Who can see it** offers *Only me* (as it starts every
-  time), or one of the person's groups as viewers or as editors: the teams first, then their
-  other groups, and the users group last, as "Everyone with a login here" (the admins group
-  isn't offered: admins open every meeting anyway, and its owner is shown). Two groups of one
+  "⋯" menu. An editor changes its title, the words of its lines (in a line's menu, or with a double
+  click), what its voices are called in it, and its action items, and has its slides found or its
+  summary written again. They have no Delete, no Share, no "Remember this voice", no Cancel for its
+  jobs, no folder path and no deleting of its screen's picture, and nothing that goes by its
+  owner's voice library: no Transcribe, no telling the voices apart, no reading the screen again,
+  no names suggested or to confirm, and no "Somebody else said this" in a line's menu. Their field
+  for a voice's name says that a name given there is for this meeting alone, and has **Take back
+  this name** only on a name given by somebody the meeting is shared with, which gives the voice
+  the name it had before. Such a name says "Named by somebody it is shared with", to its owner too,
+  and a name its owner gave says "Named by its owner" to anybody else. Where a share is taken away,
+  a page open on it says at once (at its next refresh) that the meeting isn't shared with them any
+  more, and shows nothing of it. Search finds words in shared meetings too, each opening its shared
+  page. **Share**, on a meeting's page for its owner and for an admin, says how many it is shared
+  with; its panel lists the people and groups with **Can view** or **Can edit** and a way to take
+  each off, and adds a person (the same search of the logins, and Enter the same way; a group is
+  chosen with a click) or one of the person's own groups. Its owner is shown the admins' visits to
+  it: the latest under the date ("Opened by an admin: Boss Example, Dec 18, 2026 · 3:12 PM"), and
+  in the panel a line for each admin and day, with how many visits ("Boss Example, 3 times on Dec
+  18, 2026, the last at 3:12 PM"). On the **Record** page, **Who can see it** offers *Only me* (as
+  it starts every time), or one of the person's groups as viewers or as editors: the teams first,
+  then their other groups, and the users group last, as "Everyone with a login here" (the admins
+  group isn't offered: admins open every meeting anyway, and its owner is shown). Two groups of one
   name, here and everywhere a group is named, are told apart by the group each is under ("ops
-  (/departments)"). The choice goes with the new stream (`sharing` in `POST /ui/api/streams`).
-  When the recording ends, its page asks once more, "Who can see this meeting?", with what was
-  chosen: **Keep it**, or change it and **Save**. Somebody it was shared with by name meanwhile
-  keeps it whatever is chosen, and the page names them ("Only me and Grace Example"). An
-  admin's "People on this server" has **Meetings** for each person:
-  their meetings by date and length, without titles, each opening the meeting's page as an
-  admin, which its owner is then shown.
+  (/departments)"). The choice goes with the new stream (`sharing` in `POST /ui/api/streams`), and
+  counts from when the recording ends: until then the meeting is shared with nobody, and the words
+  beside the choice say so. When the recording ends, its page asks once more, "Who can see this
+  meeting?", with what was chosen: **Keep it**, or change it and **Save**. Somebody it was shared
+  with by name meanwhile keeps it whatever is chosen, and the page names them ("Only me and Grace
+  Example"). An admin's "People on this server" has **Meetings** for each person: their meetings by
+  date and length, without titles, each opening the meeting's page as an admin, which its owner is
+  then shown.
 - Light and dark (follows the system; the button in the top bar switches), works at phone width.
 
 | | |
@@ -3239,8 +3247,8 @@ public domain, `tests/data/jfk.m4a`). The pages' own rules for teams and sharing
 in a meeting lets a person do, where a shared meeting's page asks for it and which addresses are
 one, the words for whose it is and for the admins' openings, groups of one name told apart, what
 Enter in a search for people adds, the question of who can see it, with each recording starting
-at only me, and what the Record page sends for it) are run in Node where it is installed
-(`tests/test_sharing_pages.py`).
+at only me, what the Record page sends for it, and what an editor is offered of naming voices and
+saying who said a line) are run in Node where it is installed (`tests/test_sharing_pages.py`).
 
 The Record page itself is checked in a real browser by `tools/record_check.py` and, for a
 meeting on screen, `tools/meeting_check.py` (below), which are not part of the suite: they need Chrome.
@@ -3338,8 +3346,8 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   name is taken), recording on the Record page with "Who can see it" set to her team, the question
   again as it ends and the Record page back at *Only me* after it, and her Share panel, Enter in
   its search too (nobody from what an earlier search found, nor where more than one is found);
-  somebody in the team finding the meeting under "Shared with you" and changing its title, without
-  Delete or Share; somebody it is shared with to view it, with nothing on its page to change it; an
+  somebody in the team finding the meeting under "Shared with you" and changing its title and a
+  line's words, without Delete, Share, Transcribe or saying who said a line; somebody it is shared with to view it, with nothing on its page to change it; an
   admin opening it from a person's meetings on Settings, and its owner shown that he did; the
   team's page left open when the share is taken away; and addresses under `#/shared/` that name no
   meeting, which are no page and ask for nothing. It records, so it

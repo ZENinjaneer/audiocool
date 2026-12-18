@@ -24,17 +24,20 @@ and muted. Each person's provider token is sent as oauth2-proxy would send it, m
    made, and one whose name is taken refused;
 2. her Settings: the teams she is in, a link to the Teams page;
 3. a recording on the Record page, with "Who can see it" (her team first, everybody with a login
-   last) set to her team as viewers: what the stream is started with, the question again on
-   the page it ends on, changed to editors, and the Record page back at only her;
+   last) set to her team as viewers: what the stream is started with, the meeting in nobody's
+   "Shared with you" while it records, the question again on the page it ends on, changed to
+   editors, and the Record page back at only her;
 4. her Share panel: who can see it, and Enter in the search, which adds nobody where more than
    one person is found or from what an earlier search found, and then Alan, as a viewer;
-5. Grace, in the team: the meeting under "Shared with you", with whose it is; its page, where
-   she changes the title and can neither delete nor share it;
+5. Grace, in the team, as an editor: the meeting under "Shared with you", with whose it is; its
+   page, where she changes the title and a line's words, and can neither delete nor share it,
+   nor transcribe it again, nor say who said a line (what goes by Ada's voice library is Ada's);
 6. Alan, shared with as a viewer: its page, with nothing on it to change it;
 7. Boss, an admin: the teams of the server; no admins group among whom he records for; Ada's
    meetings in his Settings, by date and length alone; one opened, with Share and Delete and
    nothing to change in it;
-8. Ada's page of it again: who opened it as an admin, and when;
+8. Ada's page of it again: who opened it as an admin, and when; her line's menu, which says who
+   said a line;
 9. Ada stops sharing it with the team: Grace's page, left open, says it isn't shared with her;
 10. addresses under #/shared that name no meeting (".." in them, say): no page, and nothing
     asked for.
@@ -331,7 +334,8 @@ def main() -> int:
         check(tab.js("document.querySelector('#title').contentEditable") == "true" and tab.js("document.querySelectorAll('#transcript .edit-btn').length") > 0
               and tab.js("document.querySelector('#more')") is not None, "and every control to change it")
         tab.click("#more")
-        check(tab.js("!!document.querySelector('#delete') && !!document.querySelector('#copy-folder')"), "its menu has Delete and the folder")
+        check(tab.js("!!document.querySelector('#delete') && !!document.querySelector('#copy-folder') && !!document.querySelector('#transcribe')"),
+              "its menu has Delete, the folder and Transcribe again")
         tab.js("document.body.click()")
         shot(tab, "solo-session.png")
         go(tab, "#/", "document.querySelector('#rec-main') !== null")
@@ -431,7 +435,8 @@ def main() -> int:
               f"only her, her team as viewers or editors, the team first, and everybody with a login last ({options})")
         check(ada.js("document.querySelector('#rec-who').value") == "", "only her, to begin with")
         choose(ada, "#rec-who", f"viewer {RESEARCH}")
-        check(ada.text("#rec-who-hint").startswith("Everybody in research can open it, play it and export it."), f"what that means ({ada.text('#rec-who-hint')!r})")
+        check(ada.text("#rec-who-hint").startswith("Everybody in research can open it, play it and export it once the recording ends."),
+              f"what that means, from when ({ada.text('#rec-who-hint')!r})")
         ada.js("document.querySelector('#rec-title').value = 'Planning call'")
         ada.js("document.querySelector('#rec-who').scrollIntoView({block: 'center'})")
         shot(ada, "record-who.png")
@@ -441,6 +446,9 @@ def main() -> int:
         ada.click("#rec-main")
         wait(ada, "document.querySelector('#rec-main').textContent.includes('Stop and save') && document.querySelector('#rec-status .badge.rec') !== null", timeout=30, what="the recording")
         check(ada.text("#rec-who-now") == "research can view it", f"said while it records ({ada.text('#rec-who-now')!r})")
+        # (Nothing is shared with Grace yet: until the recording ends, this meeting isn't either.)
+        listed = ask(GRACE, "GET", "/ui/api/shared")["sessions"]
+        check(listed == [], f"while it records it is in nobody's Shared with you, her team's included ({listed})")
         time.sleep(2.5)
         ada.click("#rec-main")
         wait(ada, "location.hash.startsWith('#/session/')", timeout=60, what="the session page after stopping")
@@ -517,11 +525,32 @@ def main() -> int:
         check(grace.js("location.hash") == f"#/shared/{ada_key}/{sid}", f"at its shared address ({grace.js('location.hash')})")
         check(grace.text("#session-access") == "Ada Example's · shared with research · you can edit it", f"whose it is ({grace.text('#session-access')!r})")
         check(grace.js("document.querySelector('#share-btn')") is None, "no Share")
-        grace.click("#more")
-        check(grace.js("document.querySelector('#delete')") is None and grace.js("document.querySelector('#copy-folder')") is None, "no Delete, nor its folder")
-        grace.js("document.body.click()")
+        # (What the "⋯" menu would have is on the page whether the menu is open or not.)
+        gone = grace.js("""(() => ({ delete: !!document.querySelector('#delete'), folder: !!document.querySelector('#copy-folder'),
+          transcribe: !!document.querySelector('#transcribe, [data-open-transcribe]'), voices: !!document.querySelector('[data-tell-voices], #read-screen') }))()""")
+        check(gone == {"delete": False, "folder": False, "transcribe": False, "voices": False},
+              f"no Delete, nor its folder, nor Transcribe again, nor telling its voices apart ({gone})")
         check(grace.js("document.querySelector('#title').contentEditable") == "true" and grace.js("document.querySelectorAll('#transcript .edit-btn').length") > 0,
               "its title and lines hers to change")
+        # A line's menu (a right click on it): its words hers to correct, who said it Ada's to say.
+        line_menu = """(() => { const l = document.querySelector('#transcript .line'), t = l.querySelector('.line-text') || l;
+          t.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window }));
+          return [...document.querySelectorAll('.line-pop [data-line-act]')].map((b) => b.dataset.lineAct); })()"""
+        acts = grace.js(line_menu)
+        check(acts == ["edit"], f"a line's menu corrects its words, and doesn't say who said it ({acts})")
+        shot(grace, "shared-editor-line.png")
+        line = int(grace.js("document.querySelector('#transcript .line').dataset.i"))
+        grace.js("document.querySelector('.line-pop [data-line-act=\"edit\"]').click()")
+        wait(grace, "document.querySelector('#transcript .line .line-text[contenteditable=\"true\"]') !== null", what="the line to correct")
+        grace.js("document.querySelector('#transcript .line .line-text[contenteditable=\"true\"]').textContent = 'Corrected by Grace.'")
+        grace.press_enter()
+
+        def words_of() -> str:
+            return ask(ADA, "GET", f"/ui/api/sessions/{sid}")["session"]["recordings"][0]["transcript"][line]["t"]
+        deadline = time.monotonic() + 10
+        while words_of() != "Corrected by Grace." and time.monotonic() < deadline:
+            time.sleep(0.2)
+        check(words_of() == "Corrected by Grace.", f"her words for the line are Ada's meeting's ({words_of()!r})")
         grace.js("(() => { const t = document.querySelector('#title'); t.focus(); t.textContent = 'Planning call, with notes'; t.blur(); })()")
         deadline = time.monotonic() + 10
         while ask(ADA, "GET", f"/ui/api/sessions/{sid}")["session"]["title"] != "Planning call, with notes" and time.monotonic() < deadline:
@@ -584,6 +613,12 @@ def main() -> int:
         listed = ada.text("#share-trail")
         check("Boss Example" in listed and "one line for each admin and day" in listed, f"listed in the Share panel ({listed!r})")
         shot(ada, "admin-trail.png")
+        ada.js("document.body.click()")
+        acts = ada.js(line_menu)
+        check(acts[:2] == ["edit", "who"], f"her line's menu corrects its words and says who said it ({acts})")
+        ada.js("document.body.click()")
+        ada.click("#trail-more")
+        wait(ada, "!document.querySelector('#share-pop').hidden && document.querySelector('#share-trail') !== null", what="the panel again")
 
         print("9. Ada stops sharing it with her team", flush=True)
         index = ada.js("[...document.querySelectorAll('#share-pop .share-row')].findIndex((r) => r.textContent.includes('research'))")

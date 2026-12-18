@@ -441,11 +441,14 @@
 
   /** What a person may do with a session, by their part in it (``access.role`` in its answer, on
    * a server people sign in to). Its owner may do everything. An editor changes what is in it
-   * (its title, the names of its speakers, its lines, its action items; transcribing or
-   * summarizing it again), but neither deletes it nor changes its sharing, nor has a voice of it
-   * remembered in anybody's voice library. A viewer opens, reads, plays and exports it. An admin
-   * opening somebody else's may delete it and change its sharing, and changes nothing in it.
-   * Where the server says so (``mayEdit``, ``mayManage``: deleting and sharing) its word is
+   * (its title, its lines' words, the names of its voices in this meeting, its action items;
+   * finding its slides, summarizing it again), but neither deletes it nor changes its sharing,
+   * nor has a voice of it remembered in anybody's voice library, nor does what would match its
+   * voices against its owner's voice library (``match``: transcribing it again, telling its
+   * voices apart, reading its screen, saying who said a line, taking or turning down a name
+   * suggested), which is its owner's alone. A viewer opens, reads, plays and exports it. An
+   * admin opening somebody else's may delete it and change its sharing, and changes nothing in
+   * it. Where the server says so (``mayEdit``, ``mayManage``: deleting and sharing) its word is
    * taken over the role's. A session whose answer has no ``access`` is the person's own (the
    * single-user app); sharing is only where people sign in (``signedIn``). */
   function sessionRights(access, signedIn) {
@@ -453,7 +456,26 @@
     const owner = role === 'owner';
     const edit = access && typeof access.mayEdit === 'boolean' ? access.mayEdit : owner || role === 'editor';
     const manage = access && typeof access.mayManage === 'boolean' ? access.mayManage : owner || role === 'admin';
-    return { role, owner, edit, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner, dropScreen: owner };
+    return { role, owner, edit, match: owner, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner, dropScreen: owner };
+  }
+
+  /** Whether a person (``rights``, sessionRights) may take back the name a voice has from the
+   * page (``w``, the voice in the session's answer: ``source`` "you" for a name a person gave it,
+   * ``via`` "share" for one given by somebody the meeting is shared with). Its owner may take
+   * back any such name; an editor only one given through a share, which gives the voice the
+   * name it had before again: the owner's stays theirs. */
+  function mayTakeBack(w, rights) {
+    if (!w || w.source !== 'you' || !rights || !rights.edit) return false;
+    return !!rights.owner || w.via === 'share';
+  }
+  /** Who gave a voice the name it has, in words, for the person looking (``rights``): for a name
+   * a person gave it, "named by you" to its owner, and to anybody else "named by its owner"; for
+   * one given through a share, "named by somebody it is shared with"; else as NAME_SOURCES says. */
+  function nameSourceWords(w, rights) {
+    if (!w) return '';
+    if (w.source === 'you' && w.via === 'share') return 'named by somebody it is shared with';
+    if (w.source === 'you' && rights && !rights.owner) return 'named by its owner';
+    return (NAME_SOURCES[w.source] || { words: '' }).words;
   }
 
   /** Where a session's routes are, under /ui/api: its own (/sessions/<id>), or those of a
@@ -677,8 +699,8 @@
   /** The person's groups, as the server says them (``signedIn.groups``); none without sign-in. */
   const myGroups = (about) => (about && about.signedIn && Array.isArray(about.signedIn.groups) ? about.signedIn.groups : []);
 
-  /** Where the logins of the users group are looked for (by name, username or email), to add to
-   * a team or to share with. (/ui/api/people is a person's voice library.) */
+  /** Where the logins of the users group are looked for (by a part of a name or username, or by a
+   * whole address), to add to a team or to share with. (/ui/api/people is a person's voice library.) */
   const LOGINS = '/logins';
   /** The logins a search found, from the server's answer ({people: [...]}, or a list). */
   const loginsOf = (res) => (Array.isArray(res) ? res : res && Array.isArray(res.people) ? res.people : []).filter((p) => p && p.id);
@@ -1264,8 +1286,9 @@
       linePop = null; // and so does a line's menu
       const can = may();
       // The "⋯" menu has only what the person may do; somebody who may only view it has none.
+      // (Transcribing again is its owner's: it matches the voices against their voice library.)
       const more = [
-        can.edit && recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : '',
+        can.match && recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : '',
         can.edit && slidesFindable() ? html`<button type="button" data-find-slides>${icon('slide')}<span>${slidesLookedFor() ? 'Find the slides again' : 'Find the slides'}<span class="desc">What was shared, in the screen video kept of ${s().recordings.length > 1 ? 'each recording' : 'this meeting'}</span></span></button>` : '',
         can.folder ? html`<button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>` : '',
         can.delete ? html`${can.folder ? html`<div class="hr"></div>` : ''}<button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">${can.owner ? 'Removes the folder from the library' : 'Removes it from its owner\'s library'}</span></span></button>` : '',
@@ -1462,7 +1485,7 @@
         ${opens.length ? html`<div class="share-trail" id="share-trail"><h3>Opened by an admin</h3>
           <ul class="plain small">${opens.slice(0, 20).map((x) => html`<li>${trailLine(x)}</li>`)}</ul>
           ${opens.length > 20 ? html`<p class="muted small">And ${plural(opens.slice(20).reduce((n, x) => n + x.times, 0), 'time')} before.</p>` : ''}
-          <p class="muted small">Admins of this server can open every session. Each visit by one to yours is listed here, one line for each admin and day with how many times (a page an admin keeps open counts once).</p></div>` : ''}
+          <p class="muted small">Admins of this server can open every session. Their visits to yours are listed here, one line for each admin and day with how many times.</p></div>` : ''}
       </div>`);
     }
     /** Sends who it is to be shared with, and draws the panel and the button as the server then
@@ -1618,7 +1641,7 @@
       };
       if (picker && note) { picker.addEventListener('change', showLimits); showLimits(); }
       const tb = $('#transcribe', el);
-      if (tb) tb.addEventListener('click', async () => {
+      if (tb && may().match) tb.addEventListener('click', async () => {
         // What a person corrected is said before it is replaced: the words, and who said lines.
         const given = data.summary.recordings.reduce((n, x) => n + (x.speakersCorrected || 0), 0), edited = data.summary.recordings.some((x) => x.edited);
         if ((edited || given) && !confirm(`Transcribing again replaces the transcript${edited ? ', including the lines you corrected' : ''}.${given
@@ -1646,7 +1669,7 @@
       const engine = speakerEngine();
       const rc = recapOf();
       // A tab is there when it has something to show (Notes too: notes are taken while recording).
-      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can && may().edit)) && 'speakers', statRows().people.length && 'stats',
+      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can && may().match)) && 'speakers', statRows().people.length && 'stats',
         s().notes.length && 'notes', 'details'].filter(Boolean);
       // The panel opens on the summary where there is one (or one is being written): it is what
       // a meeting is opened for. Otherwise on its first other tab; where that would be Speakers
@@ -1657,7 +1680,7 @@
       }
       // Of the action items, the tab counts those still to do: one marked as done is off the count.
       const counts = { actions: rc && rc.text ? (rc.actions || []).filter((a) => !a.done).length : 0, speakers: order.length, notes: s().notes.length };
-      const asks = may().edit ? toConfirm().length : 0; // (somebody who may only view it isn't asked)
+      const asks = may().match ? toConfirm().length : 0; // (only its owner is asked: a suggestion is matched against their voice library)
       const tab = (key, selected) => html`<button class="tab" type="button" role="tab" aria-selected="${selected ? 'true' : 'false'}" ${raw(key === 'transcript' ? 'data-pane="transcript"' : `data-side="${key}" aria-controls="tab-${key}"`)}>${key === 'transcript' ? 'Transcript' : TABS[key]}${counts[key] ? html`<span class="count">${counts[key]}</span>` : ''}${key === 'speakers' && asks ? html`<span class="ask-dot" title="${plural(asks, 'name')} to confirm"></span>` : ''}</button>`;
       $('#side-tabs', el).innerHTML = out(tabsThere.map((key) => tab(key, key === sideTab)));
       $('#view-tabs', el).innerHTML = out([tab('transcript', pane === 'transcript'), ...tabsThere.map((key) => tab(key, pane === 'side' && key === sideTab))]);
@@ -2641,13 +2664,14 @@
       return html`<form class="voice-form" data-voice="${v}">
         <input class="input" name="name" list="known-people" value="${w.name || ''}" placeholder="Who is this?" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Name of ${plainName(v)}">
         ${hear ? html`<div class="row wrap sample-row">${hear}<span class="hint">a few seconds of this voice, to tell who it is</span></div>` : ''}
-        ${inTranscript ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
+        ${inTranscript && may().match ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
           <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
         ${data.who.voiceLibrary && may().remember ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
           <span class="hint remember-hint">${w.remembered ? 'This person is in the voice library. ' : ''}${plan.hint}</span>` : ''}
+        ${!may().owner ? html`<span class="hint share-name-hint">A name given here is for this meeting alone: it is linked to nobody in its owner's voice library, and the name its owner gave the voice, if any, is kept under it and comes back if this one is taken back.</span>` : ''}
         <div class="row wrap">
           <button class="btn sm primary" type="submit">Save</button>
-          ${w.source === 'you' ? html`<button class="btn sm" type="button" data-clear="${v}">Clear</button>` : ''}
+          ${mayTakeBack(w, may()) ? html`<button class="btn sm" type="button" data-clear="${v}" ${raw(w.via === 'share' ? 'title="A name given by somebody it is shared with: taken back, the voice has the name it had before"' : '')}>${w.via === 'share' ? 'Take back this name' : 'Clear'}</button>` : ''}
           <button class="btn sm ghost" type="button" data-cancel>Cancel</button>
         </div>
       </form>`;
@@ -2659,12 +2683,13 @@
       const { order, slots } = voiceColours();
       const scr = rec() && data.who.screens[rec().id];
       const engine = speakerEngine();
-      if (!order.length && !scr && !(engine && engine.can && may().edit)) { box.innerHTML = ''; return; }
+      if (!order.length && !scr && !(engine && engine.can && may().match)) { box.innerHTML = ''; return; }
       const st = statRows();
       const statOf = (v) => st.people.find((p) => p.voices.includes(v)) || null;
       // Somebody the session is shared with to view it reads the names and hears the samples:
-      // naming, confirming and telling the voices apart are for those who may change it.
-      const edit = may().edit;
+      // naming is for those who may change it, and confirming names and telling the voices apart
+      // for its owner alone (``match``: they go by the owner's voice library).
+      const edit = may().edit, match = may().match;
 
       // Who spoke how much, as one bar over the list: the list's dots are its key.
       const inOrder = [...st.people].sort((a, b) => Math.min(...a.voices) - Math.min(...b.voices));
@@ -2674,7 +2699,7 @@
         <div class="share-cap"><span>Share of the speaking time</span><span>${fmtSpan(st.totals.speechMs)} of speech</span></div>` : '';
 
       // The names that wait for an answer: one question each, its buttons, the reason one click off.
-      const asks = (edit ? toConfirm() : []).map((ask) => {
+      const asks = (match ? toConfirm() : []).map((ask) => {
         if (ask.room) {
           const r0 = ask.room, claim = whoOf(ask.open[0]).suggestions.find((c) => c.room);
           const members = r0.voices.filter((v) => order.includes(v));
@@ -2722,15 +2747,15 @@
             <button class="icon-btn sm" type="button" data-expand="v${v}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${plainName(v)}">${icon('down')}</button></div>
           ${open ? html`<div class="voice-body">
             ${naming === v && !namingAt ? nameForm(v, false) : ''}
-            ${src ? html`<div><strong>${src.words.charAt(0).toUpperCase() + src.words.slice(1)}.</strong>${machine && w.why ? ` ${w.why}` : ''}</div>` : ''}
+            ${src ? html`<div><strong>${sentence(nameSourceWords(w, may()))}</strong>${machine && w.why ? ` ${w.why}` : ''}</div>` : ''}
             ${machine ? w.evidence.map((c) => momentsHtml(c)) : ''}
             ${room ? html`<div>At ${room.name}’s tile, which is a room: ${plural(room.voices.length, 'voice')} under one name.${also ? ` One of them is ${room.name}. If this voice is the same person, heard as a second voice:` : ''}</div>` : ''}
             ${nobody ? html`<div>These lines were written while no voice was heard: nobody the recording knows. Name the voice if you know who it is.</div>` : ''}
             ${stat ? html`<div class="figures">Spoke ${fmtSpan(stat.speechMs)} in ${plural(stat.turns, 'turn')} · ${nWords(stat.words)}${stat.wordsPerMinute != null ? ` · ${Math.round(stat.wordsPerMinute)} words a minute` : ''}</div>` : ''}
             <div class="row wrap">
               ${naming === v && !namingAt ? '' : html`${edit ? html`<button class="btn sm" type="button" data-name-voice="${v}">${icon('edit')}${w.name ? 'Rename' : 'Name'}</button>` : ''}${sampleButton(v)}`}
-              ${also && edit ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
-              ${machine && edit ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
+              ${also && match ? html`<button class="btn sm" type="button" data-accept="${v}" data-name="${room.name}">Also ${room.name}</button>` : ''}
+              ${machine && match ? html`<button class="btn sm" type="button" data-reject="${v}" data-name="${w.name}">Not ${w.name}</button>` : ''}
             </div></div>` : ''}
         </div>`;
       };
@@ -2754,7 +2779,7 @@
         ${order.length || unheard.length ? '' : html`<p class="muted small">No speakers are told apart in this recording yet.</p>`}
         ${engine && engine.can ? html`<div class="side-foot"><span class="small muted">${engine.busy ? `${engine.name} is listening for who speaks when.`
           : recInfo().speakersFrom === 'screen' ? `These speakers were told apart by the screen alone: people who share a tile are one speaker. ${engine.name} can tell them apart by their voices.`
-            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${edit ? tellVoices(engine) : ''}</div>` : ''}
+            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${match ? tellVoices(engine) : ''}</div>` : ''}
         ${scr ? html`<div class="side-foot"><span class="small muted">${read && read.detector ? 'Names can come from the screen of this recorded call.' : read ? 'No meeting was found on this recording’s screen.' : 'This recording’s screen hasn’t been read yet.'}</span>
           <button class="link small" type="button" data-detail="d-screen">The screen${read && read.detector ? `: ${plural(read.tiles.length, 'tile')}` : ''}</button></div>` : ''}`);
     }
@@ -2871,7 +2896,7 @@
           <li>Each line goes to whoever the meeting app marked as speaking when it was said, by the name on their tile; ${info.modelName} doesn't tell voices apart.</li>
           <li>The app marks the loudest source, which isn't always the person speaking, and is slow to move its mark: words where two people change over can be given to the wrong one.</li>
           <li>A tile that is a room with several people is one speaker here. ${speakerEngine() ? `${speakerEngine().name} separates them by their voices.` : 'A model that tells voices apart (Pandemonium, if it is set up) separates them.'}</li></ul>
-          ${speakerEngine() && speakerEngine().can && can.edit ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
+          ${speakerEngine() && speakerEngine().can && can.match ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
         const fromVoices = info.speakersFrom && info.speakersFrom !== 'screen' ? html`<p><strong>${info.speakersName}</strong> told the speakers apart.</p><ul>
           <li>Each word was given to the voice ${info.speakersName} heard speaking then, and the lines were cut where the voice changes.</li>
           <li>Its voices are machine guesses: one person can be split into two voices or two merged into one, and where people talk at once the words go to one of them.</li></ul>` : '';
@@ -2896,7 +2921,7 @@
               <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
           }
           parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
-            <div class="row wrap">${scr.kept ? html`${can.edit ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
+            <div class="row wrap">${scr.kept ? html`${can.match ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
               ${can.dropScreen ? html`<button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : ''}` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
         }
         // What was shared on the screen: whether it has been looked for, what was found, and the
@@ -3003,7 +3028,11 @@
         const changes = b.dataset.nameVoice != null || b.dataset.clear != null || b.dataset.accept != null || b.dataset.reject != null || 'tellVoices' in b.dataset
           || 'recap' in b.dataset || b.dataset.done != null || b.id === 'read-screen' || 'findSlides' in b.dataset || 'openTranscribe' in b.dataset
           || b.classList.contains('edit-btn') || !!b.closest('.line-pop:not(.over-pop)');
-        if ((changes && !may().edit) || (b.id === 'drop-screen' && !may().dropScreen)) return;
+        // And what would match its voices against its owner's voice library is the owner's alone
+        // (``match``), as is taking back a name that wasn't given through a share (mayTakeBack).
+        const matches = b.dataset.accept != null || b.dataset.reject != null || 'tellVoices' in b.dataset || b.id === 'read-screen' || 'openTranscribe' in b.dataset;
+        if ((changes && !may().edit) || (matches && !may().match) || (b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))
+          || (b.id === 'drop-screen' && !may().dropScreen)) return;
         if (b.classList.contains('tab')) { showTab(b.dataset.pane || b.dataset.side); return; }
         if (b.dataset.detail) { showDetail(b.dataset.detail); return; }
         if (b.classList.contains('notice-x')) { putAway.add(b.closest('.notice').dataset.notice); renderNotices(); return; }
@@ -3021,7 +3050,11 @@
           return;
         }
         if ('cancel' in b.dataset) { closeNaming(); return; }
-        if (b.dataset.clear) { if (await changeWho('DELETE', `/voices/${b.dataset.clear}`)) toast('Name cleared'); return; }
+        if (b.dataset.clear) {
+          const back = whoOf(b.dataset.clear).via === 'share';
+          if (await changeWho('DELETE', `/voices/${b.dataset.clear}`)) toast(back ? 'Name taken back' : 'Name cleared');
+          return;
+        }
         if (b.dataset.accept) {
           // One voice, or several the screen takes for one person heard as more.
           for (const v of b.dataset.accept.split(',')) if (!(await changeWho('POST', `/voices/${v}/suggestion`, { name: b.dataset.name, accept: true }))) return;
@@ -3154,7 +3187,7 @@
         }
         if (info.speakersFrom === 'screen') {
           found.push({ kind: 'info', key: 'by-screen', head: 'Speakers told apart by the screen alone.', more: 'A tile several people share is one speaker.', link: 'Details', detail: 'd-transcript',
-            action: speakerEngine() && speakerEngine().can && may().edit ? tellVoices(speakerEngine()) : '' });
+            action: speakerEngine() && speakerEngine().can && may().match ? tellVoices(speakerEngine()) : '' });
         } else if (info.speakersFrom) {
           found.push({ kind: 'info', key: `voices:${info.speakersFrom}`, head: `Speakers by ${info.speakersName}.`, more: 'Its voices are machine guesses.', link: 'Details', detail: 'd-transcript' });
         }
@@ -3189,7 +3222,7 @@
         box.innerHTML = out(html`<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
           <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</div>
           ${!info.transcriptSource && data.summary.lastError ? html`<div class="failed">The last attempt failed: ${data.summary.lastError}</div>` : ''}
-          ${!info.transcriptSource && info.hasAudio && may().edit ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
+          ${!info.transcriptSource && info.hasAudio && may().match ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
         bindTranscribe();
         return;
       }
@@ -3203,9 +3236,10 @@
       const { slots } = voiceColours();
       const personOf = (v) => (v == null || !names[v] ? null : whoOf(v).name ? `n:${oneName(whoOf(v).name)}` : `v:${v}`);
       const time = (seg) => html`<button class="t" type="button" tabindex="-1" title="Play from ${fmtTime(seg.s)}">${fmtTime(seg.s)}</button>`;
-      // Somebody who may only view it reads the names, and has no pencil on the lines.
-      const edit = may().edit;
-      const pencil = edit ? html`<button class="edit-btn" type="button" title="Correct this line, or who said it" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button>` : '';
+      // Somebody who may only view it reads the names, and has no pencil on the lines; an editor's
+      // pencil corrects the words, and who said a line is its owner's to say (``match``).
+      const edit = may().edit, match = may().match;
+      const pencil = edit ? html`<button class="edit-btn" type="button" title="${match ? 'Correct this line, or who said it' : 'Correct this line'}" aria-label="Change this line" aria-haspopup="menu">${icon('edit')}</button>` : '';
       const parts = [];
       const asked = new Set(); // the voices whose suggested name has been pointed out: once, where the voice first speaks
       let turn, paraStart = 0, paraLines = 0, lastEnd = 0;
@@ -3224,7 +3258,7 @@
             parts.push(html`<section class="turn ${face ? 'has-face' : ''}" style="${colour(slots[v])}"><div class="turn-head">${face ? faceImg(face, plainName(v)) : ''}${time(seg)}
               ${edit ? html`<button class="who ${w.name ? '' : 'unnamed'}" type="button" tabindex="-1" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>`
                 : html`<span class="who still ${w.name ? '' : 'unnamed'}">${plainName(v)}</span>`}${sourceMark(w)}
-              ${edit && !w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
+              ${match && !w.name && !asked.has(v) && w.suggestions.some((c) => !c.room) ? html`<button class="ask" type="button" tabindex="-1" data-name-voice="${v}" title="${w.suggestions.find((c) => !c.room).name}? Click to confirm." aria-label="A name is suggested for ${plainName(v)}">?</button>` : ''}</div>`, raw('<p class="para">'));
             asked.add(v);
           }
           paraStart = seg.s; paraLines = 0;
@@ -3490,11 +3524,13 @@
       const was = back ? fixed[String(i)] : null;
       const more = back ? restOfTurn(line).filter(isFixed) : [];
       const why = info.cannotCorrectSpeakers;
+      // (Who said a line is its owner's to say: it goes by their voice library. An editor corrects the words.)
+      const match = may().match;
       return html`<div class="line-pop" role="menu" aria-label="The line at ${fmtTime(segs()[i].s)}">
         <button type="button" role="menuitem" data-line-act="edit">${icon('edit')}<span>Correct the words<span class="desc">Or double-click the line</span></span></button>
-        <button type="button" role="menuitem" data-line-act="who" ${why ? 'disabled' : ''}>${icon('user')}<span>Somebody else said this<span class="desc">${why || (v != null ? `Now ${plainName(v)}` : 'Now nobody')}</span></span></button>
-        ${back ? html`<button type="button" role="menuitem" data-line-act="back">${icon('undo')}<span>Give it back to ${was != null ? plainName(was) : 'nobody'}<span class="desc">Whom the machine had for it</span></span></button>` : ''}
-        ${more.length ? html`<button type="button" role="menuitem" data-line-act="back-rest">${icon('undo')}<span>Give back the rest of the turn too<span class="desc">${plural(more.length + 1, 'line')} you gave</span></span></button>` : ''}
+        ${match ? html`<button type="button" role="menuitem" data-line-act="who" ${why ? 'disabled' : ''}>${icon('user')}<span>Somebody else said this<span class="desc">${why || (v != null ? `Now ${plainName(v)}` : 'Now nobody')}</span></span></button>` : ''}
+        ${match && back ? html`<button type="button" role="menuitem" data-line-act="back">${icon('undo')}<span>Give it back to ${was != null ? plainName(was) : 'nobody'}<span class="desc">Whom the machine had for it</span></span></button>` : ''}
+        ${match && more.length ? html`<button type="button" role="menuitem" data-line-act="back-rest">${icon('undo')}<span>Give back the rest of the turn too<span class="desc">${plural(more.length + 1, 'line')} you gave</span></span></button>` : ''}
       </div>`;
     }
     /** Who said a line: one of the meeting's speakers (a person once, by a voice of this
@@ -3558,6 +3594,9 @@
       if (!b.closest('.line-pop') || !linePop) return false;
       const p = linePop, line = $(`#transcript .line[data-i="${p.i}"]`, el);
       const lines = () => [p.i, ...(p.rest ? restOfTurn(line) : [])];
+      // (Saying who said lines is its owner's: for anybody else this menu corrects the words alone.)
+      const saysWho = ['who', 'back', 'back-rest'].includes(b.dataset.lineAct) || b.dataset.lineScope || b.dataset.toVoice || b.dataset.toPerson || 'toNew' in b.dataset;
+      if (saysWho && !may().match) return true;
       if (b.dataset.lineAct === 'edit') { closeLineMenu(); if (line) startEdit(line, p.i); }
       else if (b.dataset.lineAct === 'who') openLineMenu(p.i, 'who');
       else if (b.dataset.lineAct === 'back') sayWho([p.i], { back: true });
@@ -3572,6 +3611,7 @@
       const f = e.target.closest('.pick-name');
       if (!f || !linePop) return;
       e.preventDefault();
+      if (!may().match) return; // (who said a line is its owner's to say)
       const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
       if (!name) { f.elements.name.focus(); return; }
       const line = $(`#transcript .line[data-i="${linePop.i}"]`, el);
