@@ -86,8 +86,9 @@ MIC_ROOM_MS = 10_000
 # The rule leans towards not naming: a voice is judged on 30 s or more of its own speech, has to
 # be alike taken together and piece by piece, and clearly ahead of the next person. A voice
 # that isn't remembered can come out somewhat alike to somebody who is, taken together, while
-# none of its pieces is. As the rule stands it has not been measured on open data
-# (docs/EVALUATION.md); AMI's meetings are where it could be.
+# none of its pieces is. The rule was measured on AMI's reference turns, by its microphones and
+# through simulated phones, calls and rooms (docs/EVALUATION.md, "A voice heard another way"),
+# not on the app's own diarized voices.
 #: A voice is judged only on this much of its own speech, pooled: single short turns are not.
 PRINT_MIN_SECONDS = 30.0
 #: Cosine similarity to a person's stored print, of the voice's speech taken together, from

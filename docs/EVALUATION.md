@@ -29,6 +29,10 @@ has no measurement on open data behind it, the page says so
 - [A GPU held for the server](#a-gpu-held-for-the-server)
 - [An instance people keep, on a kind cluster](#an-instance-people-keep-on-a-kind-cluster)
 - [A package for a network without the internet](#a-package-for-a-network-without-the-internet)
+- [Teams kept in Keycloak, on a kind cluster](#teams-kept-in-keycloak-on-a-kind-cluster)
+- [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster)
+- [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)
+- [What Keycloak's admin API gives the teams client](#what-keycloaks-admin-api-gives-the-teams-client)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -68,10 +72,12 @@ fixed code.
 | Data | What it is | Licence | Used for |
 |---|---|---|---|
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2 (the words, and for talking at once the dialogue acts too); for talking at once also each person's headset microphone (`Headset-0` to `-3`; in EN2002c `Headset-1` to `-3`). | CC BY 4.0 | Speech recognition in meetings, who said what, talking at once, known voices |
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way |
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only. | CC BY 4.0 | Talking at once |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them. | CC BY 4.0 | Word timing |
 | [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
+| [OpenSLR 28](https://www.openslr.org/28/), room impulse responses and noises (`RIRS_NOISES`) | Impulse responses measured in about twenty real rooms (211 of them, from the AIR, RWCP and REVERB 2014 databases) and noises (MUSAN's point-source noises, from Freesound, and the rooms' isotropic noises), laid over AMI's meetings. | Apache 2.0; the point-source noises come from MUSAN (CC BY 4.0), and the `LICENSE` beside them says each was marked public domain on Freesound | A voice heard another way |
 | `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, and the one test that runs a real model |
 | Made by the tests | Tones for voices, meetings drawn frame by frame, invented meetings and their transcripts. | Part of this repository | The automated tests |
 | [A Wikimedia community call](https://commons.wikimedia.org/wiki/File:August_2024_Future_Audiences_office_hours.webm), on Wikimedia Commons | A video call's own recording, 58 minutes, with slides and a live demo shared. | CC BY-SA 4.0 | Slides from a screen video (looked at, not scored) |
@@ -871,14 +877,166 @@ found.
 **Caveats.** Each AMI group shares one room and its microphones, so this is the same setting
 twice, not a new one. The turns were the reference's; the app's own diarized voices are less
 pure. The rule the app applies today is stricter than the one in the table (0.70 and a lead of
-0.10, and more than half of a voice's ten-second pieces at 0.60 or more), and that rule has not
-been measured on open data.
+0.10, and more than half of a voice's ten-second pieces at 0.60 or more), and that rule was
+measured later, on AMI's reference turns ([A voice heard another
+way](#a-voice-heard-another-way)).
 
 **Marks.** Agent-run, 5 December 2026. People's reference. Not agent-checked, not
 person-checked. The scripts are not in the repository.
 
 An earlier comparison of four models on the phone is in
 [DEVELOPMENT.md](DEVELOPMENT.md#who-said-what-accuracy).
+
+### A voice heard another way
+
+**Question.** How far a person's print moves when their voice reaches the app another way (a
+headset or the table's microphone, the phone app's recording, a video call, a telephone line,
+a dial-in heard through a call, noise, other voices, a reverberant room); whether the app's
+rule then names them, names somebody else or nobody; which measures say a print can be
+trusted; and which ways of keeping and comparing a person's several prints name more people
+without naming anybody wrongly.
+
+**Data.** 52 AMI meetings by two microphones, the headset mix and the table array's first
+(`Mix-Headset`, `Array1-01`), cut at the turns of AMI's manual word annotations, version 1.6.2
+(a speaker's words joined where one ends as the next begins; on the 16 meetings above this
+gives their turns back, all 7,493 and one more): 40 meetings of 12 groups whose 48 people are
+remembered and judged (the 16 above; the b, c and d meetings of ES2002, ES2008, ES2016,
+IS1004, TS3005, TS3007 and TS3009; IS1007a to c), and the b meeting of 12 other groups
+(ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012,
+IS1000) for a cohort of 48 other people and for other voices. OpenSLR 28 (`RIRS_NOISES`): 211
+impulse responses measured in about twenty real rooms (AIR, RWCP, REVERB 2014; those whose
+reverberation time could be measured and was 0.1 to 3.0 s, AIR's of phones held to a head
+left out) and 935 noises (MUSAN's 843 point-source noises and the rooms' own 92). Only the two
+microphones are real; the rest is simulated:
+
+| Condition | Made from | How |
+|---|---|---|
+| `close`, `room` | the headset mix, the table's microphone | as recorded |
+| `phone` | `room` | AAC at 96 kbps as the phone app records, decoded as the desktop does |
+| `call`, `call-lo` | `close` | Opus (VoIP, 20 ms frames) at 24 and 12 kbps |
+| `room-call` | `room` | Opus at 24 kbps |
+| `tel`, `tel-lo` | `close` | 8 kHz, band-pass 300 to 3400 Hz, G.711 mu-law; or G.723.1 at 6.3 kbps in place of AMR-NB, which the FFmpeg used can't encode |
+| `tel-call` | `tel` | Opus at 24 kbps |
+| `close-noise`, `room-noise` | `close`, `room` | OpenSLR 28's noises at 5 dB below the meeting's speech |
+| `close-babble` | `close` | six other meetings' headset mixes together, at 5 dB below the meeting's speech |
+| `reverb` | `close` | a real room's response, RT60 0.4 s or more |
+
+**Method.** The app's model and pieces (`people.voice_pieces` with the pinned ERes2Net file,
+sherpa-onnx 2.0.3), every meeting in all thirteen conditions: 2,028 prints of 156 voices.
+Voices of 30 s (three pieces) and of up to 120 s. A voice of 30 s is the first three pieces of
+what `people.voice_pieces` takes of a voice that spoke for longer (a median of 383 s of its
+own here): the start of its longest stretches. A voice's band is measured: the energy from 4
+to 7.5 kHz against that from 0.3 to 3.4 kHz, below -40 dB, is narrowband. First, the same
+speech in two conditions, and a person against their print of another meeting. Then twelve
+measures of each print against whether the app's rule would name it against the person's
+clean voice. Then a library of the 24 people of six groups, each remembered from one or two
+meetings in one of nine scenarios (by the room's microphone, a headset, a call, a dial-in, or
+two of these), every voice of a remaining meeting in every condition judged by the app's rule
+with its person in the library and without (today's values by `naming.voiceprint_claims`
+itself, other values by a copy of its rule); whatever a way needs set was set on the other six
+groups with no wrong name allowed, then the halves were swapped; 95 % intervals by resampling
+people.
+
+**Result.** The same speech as by the headset, and the app's rule on voices of 30 s of another
+meeting, in a library of all 48 people, each remembered from one meeting by the table's
+microphone (no voice named as somebody else, and no unknown voice named, in any row):
+
+| Heard | Alike to the headset's print of the same speech, prints of up to 120 s: mean (5th percentile) | Named right |
+|---|---|---|
+| `close` | | 99.7 % |
+| `room` | 0.948 (0.914) | 99.1 % |
+| `phone` | 0.948 (0.913); to `room`'s 1.000 | 99.1 % |
+| `call` | 0.977 (0.950) | 99.4 % |
+| `call-lo` | 0.923 (0.853) | 97.2 % |
+| `room-call` | 0.913 (0.864) | 95.9 % |
+| `reverb` | 0.960 (0.918) | 98.7 % |
+| `close-noise` | 0.940 (0.820) | 91.1 % |
+| `room-noise` | 0.902 (0.804) | 91.5 % |
+| `close-babble` | 0.794 (0.400) | 58.2 % |
+| `tel` | 0.735 (0.650) | 29.7 % |
+| `tel-call` | 0.740 (0.658) | 34.5 % |
+| `tel-lo` | 0.647 (0.542) | 3.5 % |
+
+Remembered from a dial-in, it is the other way round: wideband voices 13 to 50 % named,
+narrowband ones 91 to 100 %, with up to 1.5 % of unknown narrowband voices named. A person's
+own print of 30 s by the table's microphone was 0.76 or more alike in 95 of 100 cases and
+different people 0.56 at the most, much as above (0.77, and an unknown voice's best match 0.55
+at the most).
+
+Of twelve measures of a print, the band mattered most (taken out of a logistic model of eight
+of them, the AUC for telling prints the rule would trust fell from 0.954 to 0.908), and it is
+the condition itself; within a condition the model's output length (AUC 0.88) and the
+agreement of a print's pieces (0.83) said most, signal-to-noise ratio measured blind,
+reverberation (SRMR) and clipping 0.48 to 0.63. Ways of keeping and comparing a person's
+prints, in a library of 24 people with values set on the other 24 (the threshold and lead of
+the s-norm and calibrated rows for each scenario, the values of the last two rows once for all
+scenarios), voices of 30 s, all thirteen conditions counted alike: known voices named right;
+unknown voices named (in brackets, known voices named as somebody else):
+
+| Way | Remembered by the table's microphone | From a dial-in | From a call and a dial-in |
+|---|---|---|---|
+| Today: one average, the app's rule | 77.7 %; 0.0 % | 49.8 %; 0.1 % | 91.4 %; 0.0 % |
+| The nearest print, the app's rule | 77.7 %; 0.0 % | 49.8 %; 0.1 % | 92.5 %; 0.2 % |
+| Weighted by quality, the app's rule | 77.7 %; 0.0 % | 49.8 %; 0.1 % | 90.1 %; 0.0 % |
+| Adaptive s-norm, a threshold and lead | 73.2 %; 0.4 % (0.1 %) | 36.5 %; 0.3 % | 68.6 %; 0.1 % |
+| Calibrated with quality measures, thresholds by band | 92.1 %; 0.3 % | 72.8 %; 1.2 % | 93.4 %; 0.7 % |
+| An average for each band; the app's rule, values of its own across the band | 91.1 %; 0.0 % | 83.0 %; 0.1 % | 92.2 %; 0.1 % |
+| The same, every vector centered on its band's mean; values for each pair of bands | 95.9 %; 0.0 % | 90.5 %; 0.2 % | 94.2 %; 0.3 % |
+
+The figures are of each half's values, judged on the other half. For a narrowband voice
+against wideband prints those were 0.55, a lead of 0.05 and the pieces at 0.55 on one half,
+and 0.55, 0.10 and 0.45 on the other. For a wideband voice against narrowband prints they were
+0.50, 0.25 and 0.40, and 0.475, 0.25 and 0.425. Set on all twelve groups they were 0.55, 0.05,
+0.55 and 0.45, 0.25, 0.40. A threshold under 0.50 does nothing unless the rule's least for a
+suggestion (`PRINT_SUGGEST`, 0.50, below which a voice is given no name at all) comes down with
+it. No voice named in these runs had a score below 0.50. Remembered by the table's microphone,
+telephone and dial-in voices were named 91.4 % (today 33 to 35 %) and the low-rate codec's
+63.3 % (3.6 %), with no unknown voice named; wideband voices were judged as today, so all of
+that gain is the narrowband voices'. Against today, an average for each band named 13.4 points
+more in that scenario (95 % interval 12.3 to 14.7; of the narrowband voices 58.3, 52.9 to
+63.8), 33.3 more from a dial-in (27.4 to 39.6) and 0.8 more from a call and a dial-in (0.1 to
+1.6).
+
+**What follows from it.** Nothing in the apps has changed yet. A telephone's band and other
+voices in the sound, not a room, the phone app or a call's codec, are what take a print past
+the app's threshold, and the app then refuses the voice rather than naming somebody else. The
+proposal: keep each print's measured band beside it in `people.json` (new fields, which
+today's code keeps on every entry it does not make again), compare a voice with the person's
+prints of its own band, and give a comparison across the band values of its own; centering on
+the band's mean waits for means made of data like the app's real lines.
+
+**Caveats.** The telephones, calls, noise and all rooms but AMI's three are simulated; a real
+line's AMR codec, a conference bridge, a call's noise suppression and a phone's own microphone
+are not in it. The voices are AMI's reference turns, not the app's diarized voices. A group's
+meetings were all recorded in one room. The cohort and the centering means come from the same
+corpus and the same simulated lines as the test, so centering's gain is an upper end. A real
+voice of 30 s does a little worse than the start of a long one. Made of all its stretches up
+to 30 s (a median of 2.4 s each) and judged in the 48-person library remembered by the table's
+microphone, 98.7 % of table-microphone voices were named against 99.1 %. Telephone voices with
+the values across the band were named 85.8 % against 89.2 %, and no unknown voice either way.
+The thirteen conditions count alike and three of them are telephone lines, so the figure for
+all of them together rests on that mix. The band is measured, and misread: 8 % of the
+reverberant voices read as narrowband and 4 % of the dial-in voices as wideband (13 and 6 of
+156). With the band's line at -38 dB in place of -40, remembered from a dial-in, 88.3 % were
+named and 0.6 % of unknown voices (at -40, 83.0 % and 0.1 %). The table microphone's scenario
+stays at 91.0 to 91.4 % from -38 to -42 dB. In each library everybody was remembered the same
+way; a library where only some people have dial-in prints was not measured. The intervals take
+each half's values as given, and the ways in the table were chosen after all of them had been
+scored on the same halves. The values across the band moved between the halves, and at 120 s
+those set on one half named 2 to 5 of the other's unknown narrowband voices. The wrong names
+counted are few (0.1 % of 1,820 is one or two voices), and a voice is judged in all thirteen
+conditions, so the judgements are not independent: none named among 1,820 says only that the
+rate is low.
+
+**Marks.** Agent-run, 18 December 2026. People's reference (AMI's word annotations).
+Agent-checked, 18 December 2026: a second session recomputed every other figure of this
+section from the run's cached prints with code of its own, and got the same; its intervals,
+drawn again with another seed, came within 0.6 points of these at their ends. In the run's
+fuller tables, not shown here, one cell differs by three of 417 voices, from a rounding in the
+run's code. It also remade two conditions of one meeting with the app's `voice_pieces`, and
+the cached pieces were the same. It checked that every codec's output stays in step with its
+source over two whole meetings, and that nobody is in both halves or in both the people judged
+and the cohort. Not person-checked. The scripts are not in the repository.
 
 ## Summaries, and names read from a screen
 
@@ -2953,10 +3111,12 @@ Stated plainly, so that nothing above is taken for more than it is.
 
 - **No figure has been checked by a person.** Each is an agent's run against people's
   reference.
-- **Three of the runs can't be repeated from this repository**: speech recognition on AMI,
-  the three ways of telling voices apart, and known voices. Their scripts are kept outside it.
+- **Four of the runs can't be repeated from this repository**: speech recognition on AMI,
+  the three ways of telling voices apart, known voices, and a voice heard another way. Their
+  scripts are kept outside it.
 - **Runs were made once.** There are no repeats. Intervals were computed for the change to
-  speech detection and for the newer systems of December 2026 only.
+  speech detection, for the newer systems of December 2026 and for a voice heard another way
+  only.
 - **The newer recognizers in the app.** Of Cohere Transcribe 2.0, SE-DiCoW, DiCoW v3.3 and their
   combination, only the combination is in the app (the hybrid engine) and was run as its jobs run
   ([The hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it)); the others were run through
@@ -2975,7 +3135,8 @@ Stated plainly, so that nothing above is taken for more than it is.
 - **"Louder" in a meeting recorded in a browser**: not given, so not measured.
 - **The TED-LIUM figures are older than the current speech detector.**
 - **The summaries' accuracy**, on the phone and on the desktop.
-- **The rule by which the desktop names a known voice** as it stands today.
+- **The rule by which the desktop names a known voice** on its own diarized voices, on real
+  telephone lines and through a real call's processing.
 - **Speed and memory of the Pandemonium engine and of the summary model**, on open data,
   but for one two-minute excerpt in a cluster
   ([Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)):
