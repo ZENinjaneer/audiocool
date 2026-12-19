@@ -77,13 +77,14 @@ def test_the_voice_library_keeps_a_print_for_each_recording_a_person_was_remembe
     (merged,) = lib.get(ada["id"])["prints"]
     assert (merged["seconds"], merged["voices"]) == (160.0, [1000, 1001])
     assert np.allclose(people.decode(merged["vector"]), people.unit(vector(40, 120, 0)))
-    # Another recording is another print; the person is matched by all of them, weighted by their seconds.
-    lib.remember(ADA, vector(0, 0, 1), 160.0, embedder, session="s2", recording="r1", voice=1000)
+    # Another recording is another print; the person is matched by all of them, weighted by their
+    # seconds (they sound alike: test_voice_profiles.py has what becomes of a voice that doesn't).
+    lib.remember(ADA, vector(1, 3, 1), 160.0, embedder, session="s2", recording="r1", voice=1000)
     assert len(lib.all()) == 1 and len(lib.all()[0]["prints"]) == 2 and lib.all()[0]["seconds"] == 320.0
     lib.remember(GRACE, vector(0, -1, 0), 30.0, embedder, session="s2", recording="r1", voice=1001)
     found = lib.match(vector(1, 3, 0), embedder)
     assert [(m["name"], m["prints"], m["seconds"]) for m in found] == [(ADA, 2, 320.0), (GRACE, 1, 30.0)]
-    stored = people.unit(people.unit(vector(40, 120, 0)) * 160 + vector(0, 0, 1) * 160)
+    stored = people.unit(people.unit(vector(40, 120, 0)) * 160 + people.unit(vector(1, 3, 1)) * 160)
     assert found[0]["score"] == pytest.approx(float(stored @ people.unit(vector(1, 3, 0))), abs=1e-4) and found[1]["score"] < 0
     assert lib.names() == [ADA, GRACE] and lib.named("GRACE hopper")["name"] == GRACE and lib.named("Alan Turing") is None
     # Read again from the file, it is all there.
@@ -159,14 +160,21 @@ def test_a_voices_print_is_made_of_the_speech_it_has_to_itself(tmp_path):
     assert np.array_equal(people.decode(people.encode(print_)), print_) and people.decode("not a print") is None and people.decode("") is None
 
 
+def wide(sound: np.ndarray) -> np.ndarray:
+    """Sound (16 kHz) with something above 4 kHz in it, as a meeting's has and a telephone line's
+    hasn't: the wide band (people.heard_in). The stand-in voiceprints hear nothing above 3.2 kHz."""
+    return sound + 0.1 * tone(len(sound) / 16_000 + 1, 5_000.0, 16_000)[:len(sound)]
+
+
 def test_a_voice_is_set_against_a_stored_print_piece_by_piece_as_well(tmp_path):
     embedder = FakeEmbedder()
     lib = People(tmp_path / "people.json")
     lib.remember(ADA, people.unit(embedder.embed(tone(10, LOW, 16_000))), 45.0, embedder, session="a1b2c3d4e5f6", recording="r1", voice=1000)
     # Voice 1 has a minute to itself: ten seconds at Ada's pitch, then ten that are more another
-    # pitch than hers, three times over. Voice 2 is at her pitch for forty seconds.
+    # pitch than hers, three times over. Voice 2 is at her pitch for forty seconds. Both are heard
+    # in the wide band, as Ada was (her print, of an older version's, wasn't measured).
     mixed = tone(10, LOW, 16_000) + 1.52 * tone(10, OTHER, 16_000)
-    sound = np.concatenate([tone(10, LOW, 16_000), mixed] * 3 + [tone(40, LOW, 16_000)])
+    sound = wide(np.concatenate([tone(10, LOW, 16_000), mixed] * 3 + [tone(40, LOW, 16_000)]))
     found = people.matches(sound, [(0, 60_000, 1), (60_000, 100_000, 2)], lib, embedder)
     one, two = found["voices"]["1"]["matches"][0], found["voices"]["2"]["matches"][0]
     # Taken together voice 1 is well over 0.70 like Ada. Piece by piece, half of it is not 0.60 like her.
@@ -482,9 +490,10 @@ def test_a_voice_is_matched_only_on_thirty_seconds_of_its_own_whoever_the_librar
     lib.remember(ADA, people.unit(embedder.embed(tone(10, LOW, 16_000))), 14.0, embedder, session="s2", recording="r1", voice=1000)
     assert lib.has_prints(embedder)
     # Her own pitch in both voices: the one of 29.9 s alone is measured and not judged, the one of 30 s is.
+    # (Each has its band measured, for what remembering it would do: a tone has nothing above 4 kHz.)
     sound = np.concatenate([tone(29.9, LOW, 16_000), np.zeros(16_000, np.float32), tone(30, LOW, 16_000)])
     found = people.matches(sound, [(0, 29_900, 1), (30_900, 60_900, 2)], lib, embedder)
-    assert found["minSeconds"] == 30 and found["voices"]["1"] == {"seconds": 29.9}
+    assert found["minSeconds"] == 30 and found["voices"]["1"] == {"seconds": 29.9, "band": "narrow"}
     assert found["voices"]["2"]["seconds"] == 30.0 and found["voices"]["2"]["matches"][0]["name"] == ADA
 
 
@@ -495,7 +504,7 @@ def test_samples_count_for_their_own_model_only(tmp_path):
     lib.remember(ADA, vector(1, 0), 14.0, embedder, session="s2", recording="r1", voice=1000)
     assert lib.standing(embedder)[ada["id"]] == {"seconds": 14.0, "recognized": False} and lib.match(vector(1, 0), embedder) == []
     assert lib.standing(other)[ada["id"]] == {"seconds": 18.0, "recognized": False} and lib.sampled_in(ada["id"], embedder) == {"s2"}
-    assert lib.after(ada["id"], "s1", "r1", 1000, 16.0, embedder) == {"seconds": 30.0, "recognized": True}  # (another model's sample isn't replaced)
+    assert lib.after(ada["id"], "s1", "r1", 1000, 16.0, embedder, band="wide") == {"seconds": 30.0, "recognized": True}  # (another model's sample isn't replaced)
 
 
 def test_prints_of_another_length_than_the_embedders_dont_have_a_person_recognized(tmp_path):
@@ -664,10 +673,13 @@ def test_samples_from_two_meetings_add_up_to_a_person_recognized_in_a_third(env)
     mine = d["who"]["voices"][str(first[LOW])]
     assert (mine["name"], mine["person"], mine["remembered"], mine["keep"]["after"]) == (ADA, ada["id"], True, {ada["id"]: {"seconds": 18.0, "recognized": False}})
     assert d["who"]["library"] == [{"id": ada["id"], "name": ADA, "seconds": 18.0, "recognized": False}] and ADA in d["who"]["people"]
-    # Not recognized: a meeting where she speaks long enough to be matched isn't matched against her.
+    # Not recognized: a meeting where she speaks long enough to be matched isn't matched against
+    # her. Its voices' bands are measured all the same (for what remembering one would do): one job.
     recording(env, "b1b2c3d4e5f6", [(40, LOW)], title="Retro")
+    env.wait_jobs()
     d = detail(env, "b1b2c3d4e5f6")
-    assert d["jobs"] == [] and d["voiceNames"] == {"1000": "Speaker 1"}
+    assert [j["kind"] for j in d["jobs"]] == ["voices"] and d["voiceNames"] == {"1000": "Speaker 1"}
+    assert (d["who"]["voices"]["1000"]["name"], d["who"]["voices"]["1000"]["source"]) == (None, None)
     # A second sample, from another meeting, takes her over the line.
     second = recording(env, "c1b2c3d4e5f6", [(14, LOW), (2, 0), (40, HIGH)], title="Planning")
     env.ui("PUT", f"/sessions/c1b2c3d4e5f6/voices/{second[LOW]}", json={"name": "ada lovelace", "remember": True})
@@ -680,7 +692,7 @@ def test_samples_from_two_meetings_add_up_to_a_person_recognized_in_a_third(env)
     known = detail(env, "b1b2c3d4e5f6")["who"]["voices"]["1000"]
     assert (known["name"], known["source"], known["person"]) == (ADA, "voiceprint", ada["id"]) and known["confidence"] > 0.95
     # Only the meetings her samples came from were matched again by themselves, not the one where she spoke for forty seconds.
-    assert [j["kind"] for j in detail(env, "b1b2c3d4e5f6")["jobs"]] == ["voices"]  # (the one "Read again" queued)
+    assert [j["kind"] for j in detail(env, "b1b2c3d4e5f6")["jobs"]] == ["voices", "voices"]  # (its bands measured, and "Read again")
     # One sample deleted, she isn't recognized any more.
     r = env.ui("DELETE", f"/people/{ada['id']}/prints/{ada['samples'][0]['id']}")
     assert r.status_code == 200 and r.json()["people"][0]["recognized"] is False and len(r.json()["people"][0]["samples"]) == 1
@@ -697,13 +709,15 @@ def test_samples_coming_to_enough_have_the_meetings_they_came_from_matched_again
     env.wait_jobs()
     assert detail(env, "a1b2c3d4e5f6")["voiceNames"][str(first[LOW + 50])] == "Speaker 2"
     recording(env, "b1b2c3d4e5f6", [(40, LOW)], title="Retro")  # where she speaks, but no sample of hers is from
+    env.wait_jobs()
+    # (Its voices' bands were measured when it came: she is in the library, not recognized.)
     before = {sid: matched(sid) for sid in ("a1b2c3d4e5f6", "b1b2c3d4e5f6")}
     # A sample from another meeting takes her over the line: the first meeting is matched again by
     # itself, and her other voice there is named by her voice. The other meeting isn't.
     second = recording(env, "c1b2c3d4e5f6", [(14, LOW), (2, 0), (40, HIGH)], title="Planning")
     env.ui("PUT", f"/sessions/c1b2c3d4e5f6/voices/{second[LOW]}", json={"name": ADA, "remember": True})
     env.wait_jobs()
-    assert matched("a1b2c3d4e5f6") == before["a1b2c3d4e5f6"] + 1 and matched("b1b2c3d4e5f6") == before["b1b2c3d4e5f6"] == 0
+    assert matched("a1b2c3d4e5f6") == before["a1b2c3d4e5f6"] + 1 and matched("b1b2c3d4e5f6") == before["b1b2c3d4e5f6"] == 1
     other = detail(env, "a1b2c3d4e5f6")["who"]["voices"][str(first[LOW + 50])]
     assert (other["name"], other["source"]) == (ADA, "voiceprint")
     assert detail(env, "b1b2c3d4e5f6")["voiceNames"] == {"1000": "Speaker 1"}
@@ -711,7 +725,8 @@ def test_samples_coming_to_enough_have_the_meetings_they_came_from_matched_again
     third = recording(env, "d1b2c3d4e5f6", [(12, LOW), (2, 0), (40, HIGH)], title="Review")
     env.ui("PUT", f"/sessions/d1b2c3d4e5f6/voices/{third[LOW]}", json={"name": ADA, "remember": True})
     env.wait_jobs()
-    assert (matched("a1b2c3d4e5f6"), matched("c1b2c3d4e5f6")) == (before["a1b2c3d4e5f6"] + 1, 1)
+    # (The second meeting's two: its bands measured when it came, and matched with her sample.)
+    assert (matched("a1b2c3d4e5f6"), matched("c1b2c3d4e5f6")) == (before["a1b2c3d4e5f6"] + 1, 2)
 
 
 def test_names_a_persons_voice_gave_go_when_they_are_recognized_no_longer(env):
@@ -735,8 +750,9 @@ def test_names_a_persons_voice_gave_go_when_they_are_recognized_no_longer(env):
     for sid, voice in (("a1b2c3d4e5f6", str(first[LOW])), ("d1b2c3d4e5f6", "1000")):
         w = detail(env, sid)["who"]["voices"][voice]
         assert (w["name"], w["source"], w["person"]) == (ADA, "you", ada["id"])
-    # "Read again" there has nobody to match against, and nothing found before names anybody: nothing to do.
-    assert env.ui("POST", "/sessions/b1b2c3d4e5f6/who").json()["jobs"] == []
+    # "Read again" there has nobody recognized to match against, and nothing found before names
+    # anybody: it only measures the voices' bands again, and names nobody.
+    assert [j["kind"] for j in env.ui("POST", "/sessions/b1b2c3d4e5f6/who").json()["jobs"]] == ["voices"]
     env.wait_jobs()
     assert detail(env, "b1b2c3d4e5f6")["voiceNames"] == {"1000": "Speaker 1"}
     # Recognized again by a print of 31 s alone (her other sample deleted too), which is then

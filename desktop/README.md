@@ -1814,7 +1814,7 @@ says who they are. A voice's name can come from:
 | The phone | A name the phone has for the voice (given in the app) | When you gave none here |
 | The microphone | In a meeting recorded on the Record page, the voice on your microphone and not in the meeting's sound is you: "Your name" in Settings, or "You" | When it is clear and no other voice is on the microphone too ([The microphone](#the-microphone)); the strongest of the machines |
 | The screen | The name on the tile a meeting app marked as speaking while the voice spoke | When it is clear, the tile has that one voice (a tile with several is a [room](#rooms)), and the voice library doesn't say somebody else |
-| The voice library | A person whose remembered voice the voice sounds like | When it is clear, and the screen doesn't say somebody else |
+| The voice library | A person whose remembered voice the voice sounds like | When it is clear, the person is known in the band the voice was heard in ([The voice library](#the-voice-library)), and the screen doesn't say somebody else |
 | What was said | A name said aloud around the voice's turns | Never; it would only suggest. Not built yet: the resolver has its place |
 
 The screen and the voice library are peers: the screen is direct evidence about this meeting, a
@@ -2179,8 +2179,9 @@ down to 5 s, it is kept as a sample, and samples add up.
 - **Where.** In `people.json` in the settings folder, readable by its owner only: a voiceprint
   identifies a person, and the library of sessions is often a synced or shared folder that goes
   back to the phone. Each person has one print or sample for each recording they were remembered
-  from, with the model that made it, the seconds of speech in it, the session and its date. What
-  a session keeps of matching is names and scores, never a print.
+  from, with the model that made it, the seconds of speech in it, the session and its date, how
+  its voice was heard and the way of sounding it belongs to (below). What a session keeps of
+  matching is names, scores and the band a voice was heard in, never a print.
 - **Samples.** A voice with less than 30 s to itself is kept as a sample: a print of the same
   kind, made of what speech it has in ten-second pieces (one piece of its own length when it has
   less), in the person's `samples` beside their `prints`. The least kept is 5 s, a figure chosen
@@ -2188,53 +2189,137 @@ down to 5 s, it is kept as a sample, and samples add up.
   towards the 30 s, by its length, so a short one can do little harm, while somebody who says
   little in a meeting would otherwise never be kept. A sample whose seconds are not a sample's
   (a damaged file: not a number, under 5 s, 30 s or more) counts for nothing and isn't shown.
-- **What counts towards the 30 s.** A person's stored voice, the one voices are compared with,
-  is all their prints and samples together, each weighted by its seconds. Whether they are
-  recognized, matched in other recordings at all, is counted otherwise: each session once, by
-  the most any one recording of it gave them, since a session's recordings may be one meeting
-  heard twice (two channels of it, where the same person is a voice of another number in each).
-  Two recordings of one session that really are apart count for less than they hold, which is
-  the safe side. A person with a print is recognized by it, whatever seconds it says (a print of
-  an older file without its seconds weighs as one second, as it always did, and still has its
-  person recognized); a person with samples alone, once what counts of them comes to 30 s. The
-  rule for when a voice of a recording is judged at all, and how, stays as below. The same
-  meeting imported as two sessions would still count twice, which nothing here can tell.
+- **What counts towards the 30 s.** What a voice is compared with is one of the person's ways
+  of sounding (below): its prints and samples together, each weighted by its seconds. Whether a
+  way is recognized, matched in other recordings at all, is counted otherwise: each session
+  once, by the most any one recording of it gave, since a session's recordings may be one
+  meeting heard twice (two channels of it, where the same person is a voice of another number in
+  each). Two recordings of one session that really are apart count for less than they hold,
+  which is the safe side. A way with a print is recognized by it, whatever seconds it says (a
+  print of an older file without its seconds weighs as one second, as it always did, and still
+  has its person recognized); a way with samples alone, once what counts of them comes to 30 s.
+  A person is recognized once one of their ways is, and Settings counts the most any one of them
+  has. Samples add up within a way, not across ways: somebody with 20 s of samples from meetings
+  and 15 s from phone lines is recognized in neither band, where before ways of sounding they
+  were. How that changes who is recognized has not been measured on open data. The rule for when
+  a voice of a recording is judged at all, and how, stays as below. The same meeting imported as
+  two sessions would still count twice, which nothing here can tell.
 - **Until then** they are a person of the library for everything that goes by name (offered
   where names are, kept a picture of), and Settings says they are not recognized yet, with how
   much counts of how much is needed. Where a voice is named, "Remember this voice" is offered
   from 5 s up and says what it will do for the name typed (the server works out where each
-  person would stand): recognized from now on, or kept as a sample, with what that comes to.
+  person would stand, in the way of the band the voice was heard in): recognized from now on, or
+  kept as a sample, with what that comes to. So that it can, the band of every voice with 5 s or
+  more to itself is measured when a recording's voices are matched, which they are whenever
+  anybody is in the library (with nobody recognized yet, that is all matching does). Where it
+  wasn't (a session matched by a version from before bands, until it is matched again), it says
+  what it would do in the band where that is worse: remembering measures the band all the same,
+  and the voice may join the person's way or start one of its own.
 - **Crossing the line.** When a sample takes a person over it, the sessions their samples came
   from are matched again, so that their other voices there can be recognized; no other session
   is, until it is read again. When they fall below it again (a print or sample deleted, or
   remembered again from less speech), the names their voice gave go from every session, as
   when a person is deleted; the names given by hand stay. "Read again" on a session where
-  matching named somebody who isn't recognized any more matches it anew.
+  matching named somebody who isn't recognized any more matches it anew. A print or sample
+  deleted, or a way forgotten, takes back the names their voice gave by that way even while the
+  person is still recognized, as what matching found by it was found with what is gone: what
+  matching found of them by it goes from every session (a match says the way it was made by; one
+  kept before matches said, by its band), and the recordings it went from are matched again by
+  what is left of the person. Until each is, what matching found there of anybody else only
+  suggests: it was set beside a voice of theirs that is no longer as it was, and with theirs gone,
+  somebody too close to them to be named would lead alone. Only those recordings are matched
+  again, so deleting a phone line's sample leaves the meetings a person was matched in by a
+  meeting's way as they are.
 - **One recording, several voices.** A voice is remembered from the recording of its session it
   speaks most in. The same voice of that recording remembered again replaces what it gave, so
   it counts once; another voice of the recording is averaged into the same print or sample, and
   the two are a print once they come to 30 s. Each voice's part is kept in it (`parts`), so that
   one remembered again leaves the other's speech there; a print two voices gave before parts
   were kept can't be taken apart, and one of its voices remembered again replaces it whole.
+- **How a voice was heard.** Each print and sample keeps how its voice was heard (`heard`: the
+  band, the measure it was told by, `hfDb`, and `via`, how the recording came: a meeting's sound,
+  the computer's microphone, the phone app or a file imported) and how good its sound was
+  (`quality`: its pieces, how alike they are to each other, the signal-to-noise ratio within the
+  speech), each with a version of its own. The band is measured on the voice's own speech, each of
+  its stretches on its own (where two are run together, the step between them has sound above
+  4 kHz of its own, which reads a voice cut into short turns nearer a meeting's): a telephone
+  carries nothing from 4 to 7.5 kHz, so a voice whose energy there is 40 dB or more below that
+  from 0.3 to 3.4 kHz came through a phone line; anything else is a meeting's sound. Of a
+  recording of two channels that the models hear mixed (a meeting recorded with headphones on, its
+  microphone beside its sound, or a file of two channels), each stretch is measured on the channel
+  with the most of its energy, the one that carries the voice there: mixed, a room's sound on the
+  microphone would read a phone line's voice as a meeting's. Its print is made of the mix, as the
+  models hear it; the mix and the channels come of one pass through the file, of any number of
+  channels, and where the channels can't be had apart, the mix is measured, as before. The
+  voice-quality study's recordings are of one channel, so this has not been measured on open
+  data. A print kept before this was measured counts as a meeting's. On the voice-quality study's
+  open data that line read 4 of 156 dial-in voices as a meeting's and 14 of 156 voices of echoing
+  rooms as a phone line's, all between -46.6 and -38.4 dB; a voice is judged by the band it was
+  read in all the same, and a recording that carries little above 4 kHz, an old broadcast say,
+  reads as a phone line's however it came. (A guard that names nobody by a voice or a way measured
+  near the line, `naming.PRINT_NEAR_DB`, is off by default: on that data it kept no wrong name
+  from being given.)
+- **Ways a person sounds.** A person's prints and samples are grouped into ways of sounding
+  (`profile`), by band first (a meeting's and a phone line's, for now), then by sound. A voice
+  remembered for a person joins the most alike of their ways in its band. One less alike than
+  0.70 to each of them in a meeting's band, or 0.775 on a phone line (where each band starts
+  naming a voice), sounded different and starts a way of its own, as the first voice of a band
+  does; a sample, too little to say, joins the nearest of its band. Each way is matched by
+  itself, by its own prints and samples weighted by their seconds, and the person is as alike as
+  the way the voice is most like. When remembering a voice starts a way, the session page says
+  so while the voice has that person's name: "Grace Hopper sounded different here (a phone
+  line): kept as another way Grace Hopper sounds." Settings lists a person's ways when there is
+  more than one, or the one isn't a meeting's: the band, the meetings each came from, and Forget
+  (`DELETE /ui/api/people/{id}/profiles/{profile id}`), which deletes every print and sample of
+  it and takes back the names it gave (above). A way that a voice sounding different started has
+  an id of its own kind (an `s` and ten hexadecimal digits, where the first way of a band has an
+  `f`), so that it stays one whichever of its prints is deleted, and whatever an older version
+  writes. A library from before ways were kept is one way for each band.
 - **Deleting, and older versions.** A sample is deleted as a print is
   (`DELETE /ui/api/people/{id}/prints/{print id}`, or Settings). A version of the app from before
   samples reads `prints` only: it matches nobody by samples, and keeps them as they are when it
   writes the file (its page is sent their numbers, which nothing here can change). A print it
   makes of a recording a sample is from stands for that recording: the sample beside it no
   longer counts, as it may hold the same speech. How well a person is recognized from samples
-  pooled this way, against a print of one recording, has not been measured on open data.
+  pooled this way, against a print of one recording, has not been measured on open data. A
+  version from before ways of sounding reads `prints` and `samples` as it did and matches by
+  all of a person's together, whatever their band; it leaves `heard`, `quality`, `profile` and
+  `newProfile` as they are when it writes the file, and a print it makes has none of them, so it
+  counts as a meeting's sound, in the person's first way there. Such a version reading sessions
+  this one matched (a library folder two desktops share, or a server rolled back) judges them by
+  its own rule, which knows nothing of bands or ways: it may name a voice that this one only
+  suggests (against a way of the other band, by a way heard in one meeting, or on a phone line
+  below 0.775), until it matches the recording's voices again itself.
 - **The model** is the phone's: 3D-Speaker's ERes2Net (English, 26 MB, Apache 2.0), the same
   file at the same revision and SHA-256 as the app pins (`speakers/VoiceModel.kt`; a test keeps
   the two the same), run by sherpa-onnx as on the phone. A print is the average over ten-second
   pieces of up to two minutes of the voice's longest stretches alone.
 - **The rule.** A voice is judged only on 30 s or more of its own speech, never a single turn,
-  against the person its print is most like (all that person's prints and samples together,
-  weighted by their seconds, of those recognized). It is given that person's name when its speech taken together is 0.70 or
-  more alike (cosine similarity), leads the next person by 0.10, and is that person's piece
-  by piece as well: more than half of its ten-second pieces are each 0.60 or more alike. From
-  0.50 up to that the name is suggested; below, nothing. Prints of another model are not
-  compared. A match made before the pieces were compared can only suggest, until the voices
-  are matched again.
+  against the person whose way of sounding it is most like, of the ways recognized: those of the
+  band it was heard in, where the person has one, else those of the other band. Within its band it
+  is given that person's name when its speech taken together is 0.70 or more alike (cosine
+  similarity), leads the next person known in that band by 0.10, and is that person's piece by
+  piece as well: more than half of its ten-second pieces are each 0.60 or more alike. On a phone
+  line, where different people sound more alike, that is 0.775, 0.10 and 0.675. From 0.50 up to
+  that the name is suggested; below, nothing. Nobody is named, either, while somebody known only
+  in the other band is alike enough to the voice to be suggested across it (from 0.55 for a phone
+  line's voice, 0.50 for a meeting's): a voice can't be told apart from a person heard another
+  way. Against a way of the other band (the person was never remembered in this one) a voice is
+  never named, only suggested, and only from 0.55 with a lead of 0.10 and pieces of 0.55 (a phone
+  line's voice against a meeting's way) or 0.50, 0.25 and 0.425 (a meeting's voice against a phone
+  line's way): the page asks "Is Speaker 2 Grace Hopper, on a phone line?", and Yes names the
+  voice and remembers it as her way in that band, by which a voice heard there is named from then
+  on. Where she has samples of that band, not recognized yet, it joins them if it is as alike to
+  them as a print must be to join a way, and else starts that way beside them: never one heard in
+  one meeting. A way that a voice sounding different started by itself names nobody until a print
+  of another meeting joins it, or a sample of another meeting as alike to what other meetings gave
+  the way as a print must be to join (0.70, or 0.775 on a phone line: two samples of one meeting's
+  two recordings, alike to each other, back nothing; a sample less alike counts towards the 30 s
+  all the same). Prints of another model are not compared. A match made before the pieces were
+  compared can only suggest, until the voices are matched again, and so can one left beside a
+  match taken back (*Crossing the line*, above); one made before bands were measured, by an older
+  version, is judged as it was, by the rule from before bands, until the recording's voices are
+  matched again: a wrong name that rule gave a voice on a phone line stays until then.
 - **People** are renamed (the voices given that person in your sessions follow) and deleted
   with their prints and samples (names you gave stay as plain names; names only matching gave go) in
   Settings, where a switch turns the whole voice library off: nothing is remembered or matched
@@ -2290,8 +2375,11 @@ On AMI's 16 test meetings, by one distant microphone, a print of 60 s made in on
 named 95.8 % of another meeting's single-speaker stretches; and given 30 s of a voice's speech,
 nobody outside the library was named at 0.60 and nobody in it was refused
 ([docs/EVALUATION.md](../docs/EVALUATION.md#known-voices) has the method, the other models
-tried and the caveats). The rule above is stricter than that one, and as it stands it has not
-been measured on open data.
+tried and the caveats). The rule above is stricter than that one. By band, it was measured on
+AMI's meetings heard through a meeting's sound and through telephone lines, simulated
+([docs/EVALUATION.md](../docs/EVALUATION.md#voices-that-sound-different)): it named nobody
+wrongly except, four times, voices heard under the chatter of other people, which the rule before
+bands named the same.
 
 sherpa-onnx 2.0.3 here and 1.13.8, which the app is built with, gave the same print to the
 last bit for the same audio (on a PC; not compared on a phone).
@@ -2310,8 +2398,9 @@ last bit for the same audio (on a PC; not compared on a phone).
                    "voices": {"1000": {"speechMs": 600000, "aloneMs": 450000, "markedMs": 440000, "together": {"1001": 1000},
                                        "names": [{"name": "Ada Lovelace", "ms": 420000, "moments": [{"t": 60000, "box": [8, 84, 428, 374]}]}]}}},
     "voiceprint": {"model": "3dspeaker-eres2net-en-voxceleb-16k", "turns": "…",
-                   "voices": {"1000": {"seconds": 120.0, "matches": [{"person": "p4f2a9c81d3e", "name": "Ada Lovelace", "score": 0.83,
-                                                                        "pieces": [0.81, 0.86, 0.79]}]}}}}}
+                   "voices": {"1000": {"seconds": 120.0, "band": "wide",
+                                       "matches": [{"person": "p4f2a9c81d3e", "name": "Ada Lovelace", "score": 0.83, "against": "wide",
+                                                    "profile": "f0a1b2c3d4e", "pieces": [0.81, 0.86, 0.79]}]}}}}}
 },
 "screen": {"<recording id>": {"file": "screen-1.mp4", "fps": 2, "width": 1280, "height": 720, "frames": 3600, "bytes": 52000000,
                               "read": {"detector": "google-meet", "reader": "…", "frames": 3600, "readFrames": 3590, "stepMs": 500,
@@ -2327,7 +2416,14 @@ change, and found again. Of a voice, the microphone's `heardMs` is how much of w
 anything is heard in, and `micMs` how much of that was the microphone's; `name` is "Your name" as
 it was set (none: "You"). A tile's `silentMs` is how long it was marked with no speech in the
 recording, and a match's `pieces` how like the stored voice each ten-second piece of the voice
-is. The thresholds are applied when the page is shown (`naming.py`), not when the evidence is
+is. A voice's `band` is the band it was heard in (kept for every voice with 5 s or more of its own
+speech, matched or not), a match's `against` the band of the way of sounding it was set against
+and `profile` that way's id (`once` where that way names nobody:
+[The voice library](#the-voice-library); `near`, on a voice or a match, only where the guard near
+the line between the bands is set, which it isn't by default). `"again": true` on a recording's
+`voiceprint` says somebody's print or way was deleted since it was matched: what is left only
+suggests until it is matched again, which writes it anew.
+The thresholds are applied when the page is shown (`naming.py`), not when the evidence is
 kept. The top-level `turns` is what the speaker engine heard in a recording when it was run
 for its turns alone, the voices as it numbers them: it stays when the transcript is replaced,
 and is dropped with the transcript when the recording's audio is replaced by other audio. The
@@ -3353,6 +3449,17 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   meeting, which are no page and ask for nothing. It records, so it
   is run under `flock /tmp/audiocool-browser-check.lock`. `--shots DIR` saves screenshots. Needs
   PyJWT and cryptography, and Chrome or Chromium.
+- `tools/voice_profiles_check.py`: the ways a person sounds in the voice library, in headless
+  Chrome (muted), on a server people sign in to (the stand-ins for the provider and its tokens
+  that `tools/signin_check.py` has) and with the tests' stand-in for the voiceprint model. A
+  voice named and remembered in a meeting; the same voice in a dial-in, which is only asked about
+  ("Is ... on a phone line?"), with Yes keeping it as how that person sounds on a phone line, and
+  the voice's tag and sentence after; a voice that sounded different in a meeting's sound, named
+  and remembered in the page's own field; Settings with the person's ways and one forgotten; and
+  an editor of the dial-in, who sees none of the question, the names suggested, what remembers or
+  the ways of sounding, and whom the server refuses them too. It doesn't record, so it can share
+  the browser checks' lock (`flock -s /tmp/audiocool-browser-check.lock`). `--shots DIR` saves
+  screenshots. Needs PyJWT and cryptography, and Chrome or Chromium.
 - `tools/cluster_check.py`: a person's whole way through a deployment in headless Chrome
   (muted), one profile throughout: sent to the provider, a password typed, a meeting recorded
   from the fake microphone (the public-domain JFK clip) and transcribed, a phone's meeting with a

@@ -88,7 +88,8 @@ MIC_ROOM_MS = 10_000
 # that isn't remembered can come out somewhat alike to somebody who is, taken together, while
 # none of its pieces is. The rule was measured on AMI's reference turns, by its microphones and
 # through simulated phones, calls and rooms (docs/EVALUATION.md, "A voice heard another way"),
-# not on the app's own diarized voices.
+# and by the band each voice was heard in, with ways of sounding ("Voices that sound
+# different"); not on the app's own diarized voices.
 #: A voice is judged only on this much of its own speech, pooled: single short turns are not.
 PRINT_MIN_SECONDS = 30.0
 #: Cosine similarity to a person's stored print, of the voice's speech taken together, from
@@ -102,6 +103,42 @@ PRINT_PIECE = 0.60
 PRINT_PIECES = 0.5
 #: From here up to that the name is only suggested.
 PRINT_SUGGEST = 0.50
+#: The bands a voice is heard in (people.py, ``heard_in``): "narrow" through a telephone's band,
+#: "wide" for anything else. A person's voice is kept as profiles (people.py), each of one band,
+#: and a voice is set against the profiles of its own band where the person has one.
+WIDE, NARROW = "wide", "narrow"
+BANDS = (WIDE, NARROW)
+#: The values (PRINT_STRONG, PRINT_MARGIN, PRINT_PIECE) a voice is named by against a profile of
+#: its own band. In the wide band today's: within it a print hardly moves, and on the voice-quality
+#: study's open data (AMI) they named 94 to 100 % of voices and nobody wrongly. In the narrow band
+#: different people are more alike, and today's named unknown voices there (27 judgements of
+#: 3,336 in the re-measure with profiles: seven voices of one pair of people, and one person of
+#: another group taken for somebody else three times). These, set on one half of the people and
+#: on all of them, named none of the other half's (today's named those 3); the values the other
+#: half set named 19 on the first, and today's those 24 (docs/EVALUATION.md, "Voices that sound
+#: different").
+PRINT_WITHIN = {WIDE: (PRINT_STRONG, PRINT_MARGIN, PRINT_PIECE), NARROW: (0.775, 0.10, 0.675)}
+#: A voice set against a profile of the other band (the person was never remembered in its
+#: band) is never named by its print: it is only suggested, and only when it passes these values,
+#: by the voice's band and the profile's, and never below PRINT_SUGGEST. They are the stricter of
+#: the values the voice-quality study's two halves chose for each part across the band
+#: (docs/EVALUATION.md, "A voice heard another way"): a suggestion confirmed keeps the voice as
+#: the person's profile in that band, which names from then on (people.People._profile_for), so
+#: it is kept to what the study would have trusted.
+PRINT_ACROSS = {(NARROW, WIDE): (0.55, 0.10, 0.55), (WIDE, NARROW): (0.50, 0.25, 0.425)}
+#: A guard near the line between the bands, off (None) as the desktop ships: a voice is judged by
+#: the band measured on its speech. Set to a window of that measure (people.py, ``heard_in``:
+#: ``hfDb``), such as (-48.0, -37.0), a voice measured in it, or set against a profile all of whose
+#: speech was, would name nobody by its print (``"near"``: its band may be the other one), and
+#: across the band would be suggested only on what a name within either band needs. The
+#: voice-quality study's prints read in the wrong band all lay between -46.6 and -38.4 dB; on its
+#: open data that window cost names of voices on a phone line and kept no wrong name from being
+#: given (docs/EVALUATION.md, "Voices that sound different"), so it is off. Off, it is off for
+#: voices and profiles alike, and evidence kept with the mark is judged as if it had none.
+PRINT_NEAR_DB: tuple[float, float] | None = None
+#: How the page says a band: where a voice was heard, and how a person is known.
+BAND_HEARD = {WIDE: "a meeting's sound", NARROW: "a phone line"}
+BAND_KNOWN = {WIDE: "in a meeting", NARROW: "on a phone line"}
 
 # -- the screen ---------------------------------------------------------------------------------
 #: A voice is judged on the speech it had to itself (nobody else speaking) while some tile was
@@ -222,13 +259,38 @@ def microphone_claims(found: dict) -> dict[str, list[dict]]:
     return out
 
 
+def print_values(band: Any, against: Any) -> tuple[float, float, float, bool]:
+    """The values a voice heard in ``band`` is judged by against a person's profile of
+    ``against`` (the threshold, the lead, the pieces' threshold), and whether a name may be applied
+    by them: within a band ``PRINT_WITHIN``'s; across it ``PRINT_ACROSS``'s, which only suggest.
+    Evidence that says no band (kept before bands were measured) is judged as it always was."""
+    if band not in BANDS or against not in BANDS:
+        return PRINT_STRONG, PRINT_MARGIN, PRINT_PIECE, True
+    if band == against:
+        return (*PRINT_WITHIN[band], True)
+    return (*PRINT_ACROSS[(band, against)], False)
+
+
 def voiceprint_claims(found: dict) -> dict[str, list[dict]]:
     """What matching against the voice library says: for each voice, the person whose stored
     print it is most like, if it is like enough (see the PRINT_ thresholds). The name is applied
     only when the voice is that person's taken together, clearly ahead of anybody else, and
-    piece by piece as well; evidence kept before the pieces were compared can only suggest."""
+    piece by piece as well, and the person's voice is known in the band the voice was heard in
+    (``print_values``), ahead of the next person known in that band and of nobody known only in
+    the other one like enough to be suggested across it; evidence kept before the pieces were
+    compared can only suggest, and so can a way of sounding heard in one meeting only
+    (``"once"``). A voice set against a profile
+    of the other band is suggested when it passes the values across the band (``"across":
+    true``, with the voice's ``band`` and the profile's, ``against``). Only where PRINT_NEAR_DB is
+    set (it is off) does a voice, or a profile, whose band was measured near the line between the
+    two (``"near"``) only suggest too; and so does every voice of a recording to be matched again
+    (``"again"``)."""
     out: dict[str, list[dict]] = {}
     voices = found.get("voices")
+    # Somebody's voice changed in the library since this recording was matched (a print deleted,
+    # a way forgotten: App.voice_taken_from), and it is to be matched again: what is left only
+    # suggests until then.
+    held = found.get("again") is True
     for voice, v in (voices.items() if isinstance(voices, dict) else ()):
         matches = [m for m in v.get("matches", []) if isinstance(m, dict) and clean_name(m.get("name")) and _number(m.get("score")) is not None] \
             if isinstance(v, dict) and isinstance(v.get("matches"), list) else []
@@ -237,29 +299,74 @@ def voiceprint_claims(found: dict) -> dict[str, list[dict]]:
             continue
         matches.sort(key=lambda m: -m["score"])
         best, score = matches[0], float(matches[0]["score"])
-        runner_up = float(matches[1]["score"]) if len(matches) > 1 else None
-        if score < PRINT_SUGGEST:
+        band, against = v.get("band"), best.get("against")
+        strong_at, margin, piece_at, may_apply = print_values(band, against)
+        # Within its band a voice must lead the next person set against a way of that band:
+        # somebody known only in the other band is scored across it, lower by nature, so a lead
+        # over them says little. Such a person like enough to be suggested across the band keeps
+        # the name from being applied (``rival``). Across the band, the next person whoever.
+        others = [m for m in matches[1:] if not may_apply or band not in BANDS or m.get("against") == against]
+        second = others[0] if others else None
+        runner_up = float(second["score"]) if second is not None else None
+        rival = next((m for m in matches[1:] if may_apply and band in BANDS and m.get("against") in BANDS and m["against"] != band
+                      and float(m["score"]) >= max(PRINT_ACROSS[(band, m["against"])][0], PRINT_SUGGEST)), None)
+        # Of a band measured near the line, the voice's or the profile's, either may be the other
+        # (PRINT_NEAR_DB, while it is on).
+        voice_near = PRINT_NEAR_DB is not None and band in BANDS and v.get("near") is True
+        near_line = voice_near or (PRINT_NEAR_DB is not None and band in BANDS and best.get("near") is True)
+        if not may_apply and near_line:
+            # Across a line measured near, the two may be of one band after all: as strict as within either.
+            strong_at, margin, piece_at = (max(values) for values in zip((strong_at, margin, piece_at), PRINT_WITHIN[band], PRINT_WITHIN[against]))
+        if score < (PRINT_SUGGEST if may_apply else max(strong_at, PRINT_SUGGEST)):
             continue
-        lead = runner_up is None or round(score - runner_up, 6) >= PRINT_MARGIN
+        lead = runner_up is None or round(score - runner_up, 6) >= margin
         pieces = [float(x) for x in best["pieces"] if _number(x) is not None] if isinstance(best.get("pieces"), list) else []
-        alike = sum(1 for x in pieces if x >= PRINT_PIECE)
+        alike = sum(1 for x in pieces if x >= piece_at)
         steady = bool(pieces) and alike > PRINT_PIECES * len(pieces)
-        strong = score >= PRINT_STRONG and lead and steady
-        why = f"Sounds like {clean_name(best['name'])}'s stored voice: {score:.2f} alike over {_duration(seconds * 1000)} of speech"
-        why += f" (the next closest person, {clean_name(matches[1]['name'])}, {runner_up:.2f})." if runner_up is not None else "."
+        if not may_apply and not (lead and steady):
+            continue
+        near = may_apply and near_line
+        # A way of sounding heard in one meeting only may be somebody else's speech in it.
+        once = may_apply and best.get("once") is True
+        strong = may_apply and not held and not near and not once and rival is None and score >= strong_at and lead and steady
+        name = clean_name(best["name"])
+        if may_apply:
+            why = f"Sounds like {name}'s stored voice: {score:.2f} alike over {_duration(seconds * 1000)} of speech"
+        else:
+            why = f"Sounds like {name}'s voice as it is known {BAND_KNOWN[against]}: {score:.2f} alike over {_duration(seconds * 1000)} of speech"
+        why += f" (the next closest person, {clean_name(matches[1]['name'])}, {float(matches[1]['score']):.2f})." if len(matches) > 1 else "."
         note = None
-        if score >= PRINT_STRONG and not lead:
-            note = f"Too close to {clean_name(matches[1]['name'])} to tell them apart by voice."
-        elif score >= PRINT_STRONG and not pieces:
+        if not may_apply:
+            note = (f"This voice came through {BAND_HEARD[band]}, and {name} is known only {BAND_KNOWN[against]}: "
+                    f"a voice heard another way is only suggested.")
+        elif held and score >= strong_at:
+            note = ("The voice library has changed since this recording's voices were matched: it is only suggested until "
+                    "they are matched again.")
+        elif near and score >= strong_at and lead and steady:
+            note = ("This voice's sound is near the line between a phone line's and a meeting's, so it may have come the other way: "
+                    "it is only suggested." if voice_near else
+                    f"{name}'s voice is known {BAND_KNOWN[against]} only from sound near the line between a phone line's and a "
+                    f"meeting's, so it may have come the other way: it is only suggested.")
+        elif once and score >= strong_at and lead and steady:
+            note = (f"It is like the way {name} sounded in one other meeting, unlike how {name} sounds elsewhere: a way of sounding "
+                    f"heard in one meeting is only suggested, until a voice of another meeting that sounds like it is remembered.")
+        elif rival is not None and score >= strong_at and lead and steady:
+            note = (f"It is like {clean_name(rival['name'])}'s voice as it is known {BAND_KNOWN[rival['against']]} too "
+                    f"({float(rival['score']):.2f}), and a voice heard another way can't be told apart from that: it is only suggested.")
+        elif score >= strong_at and not lead:
+            note = f"Too close to {clean_name(second['name'])} to tell them apart by voice."
+        elif score >= strong_at and not pieces:
             note = "Matched before voices were compared piece by piece: have the voices matched again for the name to be applied."
-        elif score >= PRINT_STRONG and not steady:
-            note = (f"Piece by piece it is less sure: {alike} of {len(pieces)} ten-second pieces of this voice are {PRINT_PIECE:.2f} "
+        elif score >= strong_at and not steady:
+            note = (f"Piece by piece it is less sure: {alike} of {len(pieces)} ten-second pieces of this voice are {piece_at:.2f} "
                     f"or more alike on their own, and most would have to be.")
-        claim = {"source": VOICEPRINT, "name": clean_name(best["name"]), "strong": strong, "confidence": round(min(max(score, 0.0), 1.0), 3), "why": why}
+        claim = {"source": VOICEPRINT, "name": name, "strong": strong, "confidence": round(min(max(score, 0.0), 1.0), 3), "why": why}
         if isinstance(best.get("person"), str):
             claim["person"] = best["person"]
         if note:
             claim["note"] = note
+        if not may_apply:
+            claim.update(across=True, band=band, against=against)
         out.setdefault(voice, []).append(claim)
     return out
 

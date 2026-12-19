@@ -156,6 +156,18 @@
     'microphone+voiceprint+screen': { words: 'heard on your microphone, recognized by voice, and read from the screen', icons: ['mic', 'wave', 'screen'] },
     context: { words: 'from what was said', icons: ['speech'] },
   };
+  /** The bands a voice is heard in (the server's naming.py): how a person's voice is known in
+   * each, and what a voice heard in it came through. */
+  const BAND_ON = { wide: 'in a meeting', narrow: 'on a phone line' };
+  const BAND_HEARD = { wide: 'a meeting’s sound', narrow: 'a phone line' };
+  /** What the session page says of a voice that sounded different here from how its person was
+   * known, so that it was kept as another way they sound (``profile``: People.started_in). */
+  function soundedDifferent(profile) {
+    if (!profile || !profile.name) return '';
+    const name = profile.name;
+    return profile.why === 'band' ? `${name} sounded different here (${BAND_HEARD[profile.band] || 'another way'}): kept as another way ${name} sounds.`
+      : `${name} sounded different here: kept as another way ${name} sounds ${BAND_ON[profile.band] || ''}.`.replace(' .', '.');
+  }
   /** What a job that isn't a transcription is doing, what it is for (said while it runs), and
    * what is said when it is done. A summary (the recap) is the session's, not a recording's. */
   const JOB_KINDS = { screen: 'Reading the screen', voices: 'Matching voices', speakers: 'Telling voices apart', recap: 'Writing the summary', slides: 'Finding the slides' };
@@ -2654,6 +2666,12 @@
         done: `A sample of ${called}'s voice is kept: ${wholeSeconds(total)} s of ${need} s` };
     }
 
+    /** Whether confirming a name suggested for voice ``v`` also remembers the voice as how that
+     * person sounds there: a suggestion across the band (``across``: the person's voice is known
+     * only from the other band), by somebody who may confirm suggestions and remember voices (the
+     * meeting's owner: ``match``, ``remember``), where the voice can be. */
+    const remembersOnYes = (v, c) => !!(c && c.across && may().match && may().remember && data.who.voiceLibrary && rememberPlan(v, c.name).can);
+
     /** The field a voice's name is typed in, with what goes with it. Under a name in the
      * transcript it also offers the names suggested for the voice. */
     function nameForm(v, inTranscript) {
@@ -2664,7 +2682,7 @@
       return html`<form class="voice-form" data-voice="${v}">
         <input class="input" name="name" list="known-people" value="${w.name || ''}" placeholder="Who is this?" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Name of ${plainName(v)}">
         ${hear ? html`<div class="row wrap sample-row">${hear}<span class="hint">a few seconds of this voice, to tell who it is</span></div>` : ''}
-        ${inTranscript && may().match ? w.suggestions.map((c) => html`<div class="guess">Suggested: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}${c.name}</button>
+        ${inTranscript && may().match ? w.suggestions.map((c) => html`<div class="guess">Suggested${c.across ? html` (${BAND_ON[c.band] || 'heard another way'})` : ''}: <button class="btn sm" type="button" data-accept="${v}" data-name="${c.name}" ${remembersOnYes(v, c) ? 'data-remember' : ''}>${icon('check')}${c.name}</button>
           <button class="btn sm ghost" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button></div>`) : ''}
         ${data.who.voiceLibrary && may().remember ? html`<label class="toggle"><input type="checkbox" name="remember" ${can ? '' : 'disabled'}>Remember this voice, to recognize it in other recordings</label>
           <span class="hint remember-hint">${w.remembered ? 'This person is in the voice library. ' : ''}${plan.hint}</span>` : ''}
@@ -2713,10 +2731,15 @@
           </div>`;
         }
         const v = ask.voice, c = ask.claim, src = NAME_SOURCES[c.source] || { words: '' };
+        // A voice heard another way than its person is known (``across``): only ever asked about,
+        // and the answer, yes, keeps it as how they sound that way.
+        const keeps = remembersOnYes(v, c);
         return html`<div class="confirm ${c.conflict ? 'conflict' : ''}">
-          <div class="confirm-q"><span class="swatch" style="${colour(slots[v])}; display: inline-block; margin-right: 7px"></span>Is ${plainName(v)} ${c.name}?</div>
-          <div class="confirm-why">${c.conflict ? html`<span class="badge warn">${icon('alert')}sources disagree</span> ` : ''}${src.words.charAt(0).toUpperCase() + src.words.slice(1)}${c.strong ? '' : ', not sure enough to apply'}.</div>
-          <div class="row wrap"><button class="btn sm primary" type="button" data-accept="${v}" data-name="${c.name}">${icon('check')}Yes</button>
+          <div class="confirm-q"><span class="swatch" style="${colour(slots[v])}; display: inline-block; margin-right: 7px"></span>Is ${plainName(v)} ${c.name}${c.across && c.band === 'narrow' ? ', on a phone line' : ''}?</div>
+          <div class="confirm-why">${c.conflict ? html`<span class="badge warn">${icon('alert')}sources disagree</span> ` : ''}${c.across
+            ? `Sounds like ${c.name} as ${c.name} sounds ${BAND_ON[c.against] || 'elsewhere'}; this voice came through ${BAND_HEARD[c.band] || 'another way'}, so it is only asked`
+            : `${src.words.charAt(0).toUpperCase() + src.words.slice(1)}${c.strong ? '' : ', not sure enough to apply'}`}.${keeps ? ` Yes also keeps this voice in the voice library as how ${c.name} sounds ${BAND_ON[c.band] || 'here'}, so that ${c.name} is recognized that way from now on.` : ''}</div>
+          <div class="row wrap"><button class="btn sm primary" type="button" data-accept="${v}" data-name="${c.name}" ${keeps ? 'data-remember' : ''}>${icon('check')}Yes</button>
             <button class="btn sm" type="button" data-reject="${v}" data-name="${c.name}">Not ${c.name}</button>${sampleButton(v)}</div>
           <details><summary>Why it asks</summary><div>${c.why}${c.note ? html` <span class="limit">${c.note}</span>` : ''}${momentsHtml(c)}</div></details>
         </div>`;
@@ -2742,12 +2765,14 @@
             ${edit ? html`<button class="who ${w.name ? '' : 'unnamed'}" type="button" data-name-voice="${v}" title="Click to ${w.name ? 'rename' : 'name'} this speaker">${plainName(v)}</button>`
               : html`<span class="who still ${w.name ? '' : 'unnamed'}">${plainName(v)}</span>`}${sourceMark(w)}
             ${room && !(w.name && oneName(w.name) === oneName(room.name)) ? html`<span class="room-tag" title="This voice is one of the room at ${room.name}’s tile in the call">in the room at ${room.name}’s tile</span>` : ''}
+            ${w.profile && match ? html`<span class="room-tag sounded" title="${soundedDifferent(w.profile)}">sounded different</span>` : ''}
             <span class="grow"></span>
             ${stat ? html`<span class="share">${first ? pct(stat.share) : 'same person'}</span>` : nobody ? html`<span class="share" title="Written while no voice was heard">no voice heard</span>` : ''}
             <button class="icon-btn sm" type="button" data-expand="v${v}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${plainName(v)}">${icon('down')}</button></div>
           ${open ? html`<div class="voice-body">
             ${naming === v && !namingAt ? nameForm(v, false) : ''}
             ${src ? html`<div><strong>${sentence(nameSourceWords(w, may()))}</strong>${machine && w.why ? ` ${w.why}` : ''}</div>` : ''}
+            ${w.profile && match ? html`<div class="sounded-different">${soundedDifferent(w.profile)}</div>` : ''}
             ${machine ? w.evidence.map((c) => momentsHtml(c)) : ''}
             ${room ? html`<div>At ${room.name}’s tile, which is a room: ${plural(room.voices.length, 'voice')} under one name.${also ? ` One of them is ${room.name}. If this voice is the same person, heard as a second voice:` : ''}</div>` : ''}
             ${nobody ? html`<div>These lines were written while no voice was heard: nobody the recording knows. Name the voice if you know who it is.</div>` : ''}
@@ -2994,9 +3019,17 @@
       if (!name) { f.elements.name.focus(); return; }
       const remember = !!(f.elements.remember && f.elements.remember.checked);
       const plan = rememberPlan(f.dataset.voice, name);
+      const before = whoOf(f.dataset.voice).profile;
       $$('button', f).forEach((b) => { b.disabled = true; });
-      if (await changeWho('PUT', `/voices/${f.dataset.voice}`, { name, remember })) toast(remember ? plan.done || `${name}'s voice will be remembered` : 'Named');
-      else $$('button', f).forEach((b) => { b.disabled = false; });
+      if (await changeWho('PUT', `/voices/${f.dataset.voice}`, { name, remember })) {
+        toast(remember ? newWayOfSounding(f.dataset.voice, before) || plan.done || `${name}'s voice will be remembered` : 'Named');
+      } else $$('button', f).forEach((b) => { b.disabled = false; });
+    };
+    /** What to say when remembering voice ``v`` has just kept it as another way its person
+     * sounds (its ``profile`` is new: ``before`` was what the page had until then); '' if it didn't. */
+    const newWayOfSounding = (v, before) => {
+      const now = whoOf(v).profile;
+      return now && !(before && before.profile === now.profile) ? soundedDifferent(now) : '';
     };
     /** As a name is typed, the hint beside "Remember this voice" says what it would do for that name. */
     const onNameTyped = (e) => {
@@ -3056,9 +3089,13 @@
           return;
         }
         if (b.dataset.accept) {
-          // One voice, or several the screen takes for one person heard as more.
-          for (const v of b.dataset.accept.split(',')) if (!(await changeWho('POST', `/voices/${v}/suggestion`, { name: b.dataset.name, accept: true }))) return;
-          toast(`Named ${b.dataset.name}`);
+          // One voice, or several the screen takes for one person heard as more. A voice suggested
+          // across the band is remembered with it (``data-remember``: remembersOnYes).
+          const remember = 'remember' in b.dataset, voices = b.dataset.accept.split(',');
+          const before = voices.map((v) => whoOf(v).profile);
+          for (const v of voices) if (!(await changeWho('POST', `/voices/${v}/suggestion`, { name: b.dataset.name, accept: true, ...(remember ? { remember: true } : {}) }))) return;
+          const kept = remember ? voices.map((v, i) => newWayOfSounding(v, before[i])).find(Boolean) : '';
+          toast(kept ? `Named ${b.dataset.name}. ${kept}` : remember ? `Named ${b.dataset.name}, and the voice is remembered` : `Named ${b.dataset.name}`);
           return;
         }
         if (b.dataset.reject) {
@@ -4630,6 +4667,17 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         return html`<div>No picture is kept: it was forgotten.</div>
           <div><button class="link small" type="button" data-allow-picture="${p.id}">Allow one again</button> · kept from the next meeting where they have a tile of their own</div>`;
       };
+      // The ways a person's voice is known (profiles: by the band it was heard in, then by how it
+      // sounded), each matched by itself; listed where there is more than one, or the one isn't
+      // of a meeting's sound. Each can be forgotten with everything kept of it.
+      const profilesLine = (p) => {
+        const ways = p.profiles || [];
+        if (!ways.length || (ways.length === 1 && ways[0].band === 'wide')) return '';
+        return html`<div class="muted small person-profiles">${ways.length === 1 ? 'Known one way' : `Known ${ways.length} ways`}:
+          ${ways.map((f, i) => html`${i ? '; ' : ' '}${BAND_ON[f.band] || f.band}${f.started && f.started.why === 'sound' ? ', sounding different' : ''}${f.recognized ? '' : ', not recognized yet'}
+            (${f.sessions.length ? f.sessions.map((s, k) => html`${k ? ', ' : ''}${where(s)}`) : 'no meeting here'})
+            <button class="link small" type="button" data-forget-profile="${f.id}" data-person="${p.id}" data-name="${p.name}" data-band="${BAND_ON[f.band] || f.band}" data-count="${f.entries.length}">forget</button>`)}</div>`;
+      };
       // What the model that tells voices apart is called, if one is set up.
       const teller = info.speakerModel ? (info.models.find((m) => m.id === info.speakerModel) || {}).name || info.speakerModel : null;
       box.innerHTML = out(html`
@@ -4646,6 +4694,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
             ${p.recognized ? '' : html`<div class="small person-standing">Not recognized in other recordings yet: ${wholeSeconds(p.voiceSeconds)} s of their speech counts, of the ${lib.minSeconds} s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up.</div>`}
             <div class="muted small person-voice">${kept(p)}:
             ${[...p.prints, ...samplesOf(p)].map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${wholeSeconds(x.seconds)} s${p.prints.includes(x) ? '' : ', a sample'} <button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${p.prints.includes(x) ? 'voiceprint' : 'sample'}">delete</button>`)}</div>
+            ${profilesLine(p)}
             <div class="muted small person-picture">${pictureLine(p)}</div></div></div>
           <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
         </div>`) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>`);
@@ -4676,6 +4725,11 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       $$('[data-delete-print]', box).forEach((b) => b.addEventListener('click', async () => {
         if (!confirm(`Delete this ${b.dataset.what} of ${b.dataset.name}'s voice? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
         try { await api(`/people/${b.dataset.person}/prints/${b.dataset.deletePrint}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
+        renderWho();
+      }));
+      $$('[data-forget-profile]', box).forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm(`Forget how ${b.dataset.name} sounds ${b.dataset.band}, with the ${b.dataset.count === '1' ? 'voiceprint or sample' : `${b.dataset.count} voiceprints and samples`} kept of it? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
+        try { await api(`/people/${b.dataset.person}/profiles/${b.dataset.forgetProfile}`, { method: 'DELETE' }); toast('Forgotten'); } catch (err) { toast(err.message, 'err'); }
         renderWho();
       }));
       $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {

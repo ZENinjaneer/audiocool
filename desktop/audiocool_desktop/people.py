@@ -16,18 +16,19 @@ to the phone. Nothing is added to it except by "Remember this voice" on a name a
 
 One print for each recording a person was remembered from, with the model that made it (prints
 of different models can't be compared), how much speech went into it and where it came from, so
-that a print that turns out wrong can be found and removed. A person is matched by all their
-prints of the current model together, each weighted by its seconds.
+that a print that turns out wrong can be found and removed. A person is matched by their prints
+of the current model, those of each profile of theirs (below) together, each weighted by its
+seconds.
 
 A voice with less than ``MIN_SECONDS`` of its own, but ``SAMPLE_MIN_SECONDS`` or more, is kept
 as a sample: a print like the others, of the same shape, in ``samples`` beside ``prints``.
-Samples add up: a person's stored voice is their prints and samples of the current model
-together, each weighted by its seconds, so that every second of their speech counts the same
-whichever recording it came from. A person is matched against other recordings only once what
-counts of it comes to ``MIN_SECONDS``: each session once, by the most one recording of it gave
+Samples add up: a profile's voice is its prints and samples of the current model together, each
+weighted by its seconds, so that every second of the person's speech counts the same whichever
+recording it came from. A profile is matched against other recordings only once what counts of
+it comes to ``MIN_SECONDS``: each session once, by the most one recording of it gave
 (``People._counted_seconds``), since a session's recordings may be one meeting heard twice. A
-print counts as enough by itself. Until then they are a person of the library for everything
-that goes by name, and not recognized. Samples are a list of their own so that a version of the
+print counts as enough by itself. Until one of their profiles is, a person is one of the library
+for everything that goes by name, and not recognized. Samples are a list of their own so that a version of the
 app from before them, which knows ``prints`` only, never matches anybody on less than
 ``MIN_SECONDS``; it keeps them as they are when it writes the file.
 
@@ -36,6 +37,57 @@ app from before them, which knows ``prints`` only, never matches anybody on less
 
 A print or sample that two voices of one recording gave keeps what each gave (``parts``: their
 voices, vector and seconds), so that one of them remembered again replaces its own part only.
+
+Each print and sample, and each of its parts, says how its voice was heard (``heard``) and how
+good its sound was (``quality``), each with a version of its own (``v``) so that a later version
+can tell what it is reading:
+
+    "heard":   {"v": 1, "band": "narrow", "hfDb": -53.2, "via": "meeting"},
+    "quality": {"v": 1, "pieces": 12, "agreement": 0.71, "stnrDb": 31.4, "norm": 20.3}
+
+``band`` is measured on the speech the print is made of (``heard_in``): the energy from 4 to
+7.5 kHz against that from 0.3 to 3.4 kHz (``hfDb``) is below ``NARROW_DB`` for a voice that came
+through a telephone's band, "narrow", and "wide" for anything else. Each stretch of the voice alone
+is measured on its own and the stretches' energy added up (``band_db``), as the steps where two
+stretches are run together have sound of their own above 4 kHz. Of a recording whose channels the
+models hear mixed (a meeting recorded with headphones on, its microphone beside its sound; a file
+of two channels), each stretch is measured on the channel with the most of its energy, which
+carries the voice there (``voice_stretches``): mixed, a room's sound on the microphone would read a
+phone line's voice as a meeting's. The print is made of the mix, as the models hear it. (The
+voice-quality study's recordings are of one channel: that rule is not measured on open data.)
+``via`` is how the recording reached the desktop (``VIA``). ``quality`` is the print's pieces, how
+alike they are to each other (the mean cosine of each pair), the signal-to-noise ratio within the
+speech and the mean length of the model's output before it is made of unit length: kept for later,
+not used in matching. An entry without ``heard`` (remembered by an older version) wasn't measured
+and counts as the wide band. A telephone's prints are in ``prints`` and ``samples`` with the rest,
+so that an older version, which knows nothing of bands, still matches by them.
+
+A person's prints and samples are grouped into profiles, the ways they sound: by band first, then
+by sound. Each entry names its profile (``profile``), and the one that started a profile says why
+(``newProfile``): ``{"why": "first"}`` for the person's first; ``"band"``, the first of its band;
+``"sound"``, a voice of ``MIN_SECONDS`` or more less than ``JOIN`` alike to each profile of the
+person's in its band (``"alike"``: to the nearest), which sounded different; ``"confirmed": true``
+where a person confirmed a name suggested across the band. Such a voice, of a person with no
+profile of its band recognized, is kept so that it names from then on, as the page says Yes does:
+it joins the nearest of the band's profiles that a voice sounding different didn't start, if it
+is ``JOIN`` alike to it (the samples already kept there, say), and else starts a "band" profile,
+never a "sound" one. A profile's id says which kind it is:
+"f" for the first of a person's band, made from the person and the band, "s" for one that a voice
+sounding different started, made at random (``Profile.sound``), so that it stays so whichever of
+its entries goes and whatever an older version writes. A voice remembered otherwise joins the
+nearest profile of its band; a sample, always, where the band has one: so little speech can't say
+that a voice sounds different. An entry without a profile, or of a profile of another band (an
+older version's), belongs to the first profile of its band (``_band_profile``): a library from
+before profiles is one profile for each band. Each profile is matched on its own, by its
+seconds-weighted average, and is recognized on its own (a print, or samples that come to
+``MIN_SECONDS``): samples add up within a profile, not across them. A person's score is that of
+their best profile of the voice's band or, where they have none recognized there, of the other
+band, which naming.py then only suggests. A match marks a profile that a voice sounding different
+started and only one session has given (``"once"``: the sessions of its prints, and of those of
+its samples at least ``JOIN`` alike to what other sessions gave it), which naming.py names nobody
+by either; and, only where the window near the line between the bands is set
+(naming.PRINT_NEAR_DB, off as the desktop ships), one all of whose speech was measured in it
+(``"near"``, ``near_line``).
 
 A person may also have a picture: the latest one of them cut from their own tile in a meeting's
 screen, a small square JPEG in ``people-pictures/`` beside ``people.json``, readable by its owner
@@ -56,6 +108,7 @@ here and one made on the phone are of one kind. The rules for trusting a match a
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -63,6 +116,7 @@ import os
 import re
 import secrets
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -70,6 +124,7 @@ import numpy as np
 
 from . import naming
 from .config import atomic_write_text
+from .naming import BANDS, NARROW, WIDE
 from .sessionfmt import BadInput, now_ms
 
 log = logging.getLogger(__name__)
@@ -98,6 +153,36 @@ MIN_SECONDS = naming.PRINT_MIN_SECONDS
 #: meeting would otherwise never be kept. How well a person is recognized from samples pooled
 #: this way has not been measured on open data either.
 SAMPLE_MIN_SECONDS = 5.0
+
+#: A voice came through a telephone's band (``heard.band`` "narrow") when the energy of its
+#: speech from 4 to 7.5 kHz is this far below that from 0.3 to 3.4 kHz, or further. From the
+#: voice-quality study (AMI and OpenSLR 28, open data), and kept when its prints were measured
+#: again stretch by stretch (``band_db``): 464 of its 468 telephone prints are below it and 14 of
+#: its 1,560 others, all of those in rooms whose echo carries little above 4 kHz. Lines from -38
+#: to -44 dB gave the same wrong names there; below this one, a dial-in print read as a meeting's
+#: had somebody not in the library suggested as its person (docs/EVALUATION.md, "A voice heard
+#: another way" and "Voices that sound different").
+NARROW_DB = -40.0
+#: The versions of ``heard`` and ``quality`` this version writes.
+HEARD_V = QUALITY_V = 1
+#: How a recording reached the desktop (``heard.via``): the sound of a meeting (of a recording of
+#: two channels, the one that isn't the microphone of the person recording), a microphone (the
+#: Record page's, or anything streamed as one channel), the phone app's recording, a file imported.
+VIA = ("meeting", "mic", "phone", "file")
+#: A voice of ``MIN_SECONDS`` or more remembered for a person joins the nearest of their profiles
+#: of its band if it is at least this alike to that profile's voice, and starts a profile of its
+#: own if it is less alike to each one: it sounded different. By band, the threshold from which a
+#: voice is named there (naming.PRINT_WITHIN): a voice its profile wouldn't have named sounds
+#: different from it. In the voice-quality study's prints (AMI, open data), the same person's
+#: prints of two meetings in one condition were less alike than that 1 % of the time in the wide
+#: band and never in the narrow one; within the wide band the voices that sounded different were
+#: nearly all those heard with other voices or noise in the sound (docs/EVALUATION.md, "Voices
+#: that sound different"). Measured from 0.50 to 0.80, the threshold changed how many were named
+#: right by 1.2 points at most (wideband voices; 0.9 of all), and gave no other wrong name.
+JOIN = {band: values[0] for band, values in naming.PRINT_WITHIN.items()}
+#: A profile's id: "f" and ten hexadecimal digits, or "s" for one a voice that sounded different
+#: started (``Profile.sound``).
+PROFILE_ID = re.compile(r"[fs][0-9a-f]{10}")
 
 #: The model: repository, revision, file, size in bytes, SHA-256. As the phone pins it.
 MODEL_ID = "3dspeaker-eres2net-en-voxceleb-16k"
@@ -209,6 +294,44 @@ def own_seconds(turns: list[tuple[int, int, int]], voice: int) -> float:
     return sum(e - s for s, e in own_speech(turns, voice) if e - s >= 500) / 1000
 
 
+def _stretches(turns: list[tuple[int, int, int]], voice: int) -> tuple[list[tuple[int, int]], float]:
+    """What a voice's print is made of: its longest stretches alone (of half a second or more),
+    up to ``MAX_SECONDS``, in time order; and the seconds of speech it has to itself, all of it."""
+    stretches = [(s, e) for s, e in own_speech(turns, voice) if e - s >= 500]
+    seconds = sum(e - s for s, e in stretches) / 1000
+    used, left = [], int(MAX_SECONDS * 1000)
+    for start, end in sorted(stretches, key=lambda x: x[0] - x[1]):
+        if left <= 0:
+            break
+        used.append((start, min(end, start + left)))
+        left -= end - start
+    return sorted(used), seconds
+
+
+def voice_speech(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: int) -> tuple[np.ndarray, float]:
+    """The speech a voice's print is made of (``_stretches``), run together, from a recording
+    (16 kHz mono), and the seconds of speech the voice has to itself."""
+    used, seconds = _stretches(turns, voice)
+    speech = np.concatenate([samples[s * RATE // 1000:e * RATE // 1000] for s, e in used]) if used else np.zeros(0, np.float32)
+    return speech, seconds
+
+
+def _pieces(speech: np.ndarray, embedder: Embedder) -> tuple[list[np.ndarray], list[float]]:
+    """The prints of speech cut into pieces of ``PIECE_S``, each of unit length, and the length
+    of each as the model made it (``quality.norm``)."""
+    piece = int(PIECE_S * RATE)
+    cuts = list(range(0, len(speech), piece))
+    if len(cuts) > 1 and len(speech) - cuts[-1] < piece // 3:
+        cuts.pop()  # a short remainder goes with the piece before it
+    prints, norms = [], []
+    for i, at in enumerate(cuts):
+        found = embedder.embed(speech[at:cuts[i + 1] if i + 1 < len(cuts) else len(speech)])
+        if found is not None:
+            prints.append(unit(found))
+            norms.append(float(np.linalg.norm(found)))
+    return prints, norms
+
+
 def voice_pieces(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: int, embedder: Embedder,
                  least: float = MIN_SECONDS) -> tuple[list[np.ndarray], float]:
     """The prints of a voice's own speech in a recording (16 kHz mono), piece by piece, and the
@@ -218,27 +341,10 @@ def voice_pieces(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: 
     Its longest stretches are used, up to ``MAX_SECONDS``, run together and cut into pieces of
     ``PIECE_S``.
     """
-    stretches = [(s, e) for s, e in own_speech(turns, voice) if e - s >= 500]
-    seconds = sum(e - s for s, e in stretches) / 1000
+    used, seconds = _stretches(turns, voice)
     if seconds < least:
         return [], seconds
-    used, left = [], int(MAX_SECONDS * 1000)
-    for start, end in sorted(stretches, key=lambda x: x[0] - x[1]):
-        if left <= 0:
-            break
-        used.append((start, min(end, start + left)))
-        left -= end - start
-    speech = np.concatenate([samples[s * RATE // 1000:e * RATE // 1000] for s, e in sorted(used)])
-    piece = int(PIECE_S * RATE)
-    cuts = list(range(0, len(speech), piece))
-    if len(cuts) > 1 and len(speech) - cuts[-1] < piece // 3:
-        cuts.pop()  # a short remainder goes with the piece before it
-    prints = []
-    for i, at in enumerate(cuts):
-        found = embedder.embed(speech[at:cuts[i + 1] if i + 1 < len(cuts) else len(speech)])
-        if found is not None:
-            prints.append(unit(found))
-    return prints, seconds
+    return _pieces(voice_speech(samples, turns, voice)[0], embedder)[0], seconds
 
 
 def voice_print(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: int, embedder: Embedder,
@@ -250,6 +356,244 @@ def voice_print(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: i
     if not prints:
         return None, seconds
     return unit(np.mean(prints, axis=0)), min(seconds, MAX_SECONDS)
+
+
+@dataclass
+class VoiceSound:
+    """A voice's print from a recording, piece by piece, with how it was heard and how good its
+    sound was (``voice_sound``)."""
+
+    pieces: list[np.ndarray]
+    #: The seconds of speech the voice has to itself.
+    seconds: float
+    #: ``{"v", "band", "hfDb"}`` (``heard_in``; ``via`` is the caller's to say), or None.
+    heard: dict | None = None
+    #: ``{"v", "pieces", "agreement", "stnrDb", "norm"}`` (``quality_of``), or None.
+    quality: dict | None = None
+
+    @property
+    def vector(self) -> np.ndarray | None:
+        """The voice's print: the average of its pieces' (as ``voice_print``)."""
+        return unit(np.mean(self.pieces, axis=0)) if self.pieces else None
+
+    @property
+    def band(self) -> str | None:
+        return self.heard["band"] if self.heard else None
+
+
+def voice_sound(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: int, embedder: Embedder,
+                least: float = MIN_SECONDS, tracks: np.ndarray | None = None) -> VoiceSound:
+    """A voice's print as ``voice_pieces`` makes it, and the measures of the speech it is made
+    of: the band it was heard in (``heard_in``, stretch by stretch; with ``tracks``, the
+    recording's channels apart where ``samples`` mixes them, on the channel that carries the
+    voice: ``voice_stretches``) and its quality (``quality_of``). The print is made of
+    ``samples`` all the same. No pieces, and nothing measured, when the voice has less than
+    ``least`` of its own speech."""
+    used, seconds = _stretches(turns, voice)
+    if seconds < least:
+        return VoiceSound([], seconds)
+    speech = voice_speech(samples, turns, voice)[0]
+    prints, norms = _pieces(speech, embedder)
+    if not prints:
+        return VoiceSound([], seconds)
+    return VoiceSound(prints, seconds, heard_in(voice_stretches(samples, turns, voice, tracks)), quality_of(prints, norms, speech))
+
+
+# ---------------------------------------------------------------------------------------------
+# How a voice was heard, and how good its sound was
+
+
+#: The window of the band's measure: 512 samples (32 ms), half of each the next one's.
+BAND_WINDOW = 512
+
+
+def _carrier(stretch: np.ndarray) -> np.ndarray:
+    """A stretch of sound as its band is measured: of several channels, (channels, samples), the
+    one with the most of the stretch's energy, which carries the voice there."""
+    x = np.asarray(stretch, np.float64)
+    if x.ndim == 2:
+        x = x[int(np.argmax(np.einsum("ij,ij->i", x, x)))] if len(x) else np.zeros(0)
+    return x
+
+
+def band_db(speech: np.ndarray | list[np.ndarray]) -> float | None:
+    """The energy of speech (16 kHz mono) from 4 to 7.5 kHz against that from 0.3 to 3.4 kHz, in
+    dB, from Welch's average of the periodograms of windows of ``BAND_WINDOW``, as the
+    voice-quality study measured it. A telephone's band carries next to nothing above 3.4 kHz.
+
+    Given a voice's stretches (a list of them), each is measured on its own and the windows of
+    all of them averaged together, each window counting the same: no window then spans the join
+    between two stretches, a step in the sound with energy of its own above 4 kHz, which would
+    read a telephone's voice nearer a meeting's the more its speech is cut up. A stretch shorter
+    than one window is left out. Given one array, it is measured whole: the voice's speech run
+    together is what the study measured, and what this measured before. A stretch of several
+    channels apart, (channels, samples), is measured on the channel with the most of its energy
+    (``_carrier``): the others' sound would be measured with the voice's if they were mixed, a
+    room's on a microphone beside a phone line's voice in a meeting's sound. None for less sound
+    than one window."""
+    from scipy import signal
+
+    stretches = [_carrier(x) for x in (speech if isinstance(speech, list) else [speech])]
+    stretches = [x for x in stretches if len(x) >= BAND_WINDOW]
+    if not stretches:
+        return None
+    high = low = 0.0
+    for x in stretches:
+        freqs, power = signal.welch(x, RATE, nperseg=BAND_WINDOW)
+        windows = 1 + (len(x) - BAND_WINDOW) // (BAND_WINDOW // 2)  # as many as Welch averaged
+        high += windows * float(power[(freqs >= 4000) & (freqs <= 7500)].sum())
+        low += windows * float(power[(freqs >= 300) & (freqs <= 3400)].sum())
+    return float(10 * np.log10((high + 1e-20) / (low + 1e-20)))
+
+
+def heard_in(speech: np.ndarray | list[np.ndarray]) -> dict | None:
+    """The band speech was heard in: ``{"v", "band", "hfDb"}``, "narrow" where ``band_db`` is
+    below ``NARROW_DB`` (a telephone line), else "wide". A voice's speech is given as its
+    stretches, each measured on its own (``band_db``). None for too little sound to say."""
+    db = band_db(speech)
+    if db is None:
+        return None
+    return {"v": HEARD_V, "band": NARROW if db < NARROW_DB else WIDE, "hfDb": round(db, 1)}
+
+
+def voice_stretches(samples: np.ndarray, turns: list[tuple[int, int, int]], voice: int,
+                    tracks: np.ndarray | None = None) -> list[np.ndarray]:
+    """The stretches of a recording (16 kHz mono) a voice's print is made of (``_stretches``),
+    each on its own, as the band is measured on them (``heard_in``). ``tracks`` are the
+    recording's channels apart, (channels, samples) on the timeline of ``samples``, where
+    ``samples`` is them mixed: each stretch is then of every channel, for the band to be measured
+    on the one that carries the voice there (``band_db``). A stretch they don't reach is of
+    ``samples``."""
+    used, _ = _stretches(turns, voice)
+    apart = tracks is not None and np.ndim(tracks) == 2 and len(tracks) > 1
+    out = []
+    for s, e in used:
+        start, end = s * RATE // 1000, e * RATE // 1000
+        out.append(tracks[:, start:end] if apart and tracks.shape[1] >= end else samples[start:end])
+    return out
+
+
+def stnr_db(speech: np.ndarray) -> float | None:
+    """The signal-to-noise ratio within speech, as NIST's ``stnr`` takes it: the loud end of its
+    20 ms frames' energies (the 95th percentile, frames every 10 ms) over the quiet end (the
+    10th), in dB. None for less than one frame."""
+    x = np.asarray(speech, np.float64)
+    if len(x) < 320:
+        return None
+    total = np.concatenate([[0.0], np.cumsum(x * x)])
+    starts = np.arange(0, len(x) - 320 + 1, 160)
+    energy = 10 * np.log10(np.maximum((total[starts + 320] - total[starts]) / 320, 0.0) + 1e-12)
+    return float(np.percentile(energy, 95) - np.percentile(energy, 10))
+
+
+def quality_of(pieces: list[np.ndarray], norms: list[float], speech: np.ndarray) -> dict:
+    """The measures of a print's sound kept beside it: how many pieces it is made of, how alike
+    they are to each other (the mean cosine of each pair; a voice heard badly, or that isn't one
+    person, has pieces that disagree), the speech's own signal-to-noise ratio (``stnr_db``), and
+    the mean length of the model's output for its pieces before they were made of unit length."""
+    out: dict[str, Any] = {"v": QUALITY_V, "pieces": len(pieces)}
+    if len(pieces) >= 2:
+        both = np.stack(pieces) @ np.stack(pieces).T
+        out["agreement"] = round(float((both.sum() - np.trace(both)) / (len(pieces) * (len(pieces) - 1))), 3)
+    stnr = stnr_db(speech)
+    if stnr is not None:
+        out["stnrDb"] = round(stnr, 1)
+    if norms:
+        out["norm"] = round(float(np.mean(norms)), 2)
+    return out
+
+
+def _heard(heard: Any) -> dict | None:
+    """``heard`` as it is kept: its known fields of the right kinds (``{"v", "band", "hfDb",
+    "via"}`` and ``"later"``, measured after the voice was remembered); None if it says no band."""
+    if not (isinstance(heard, dict) and heard.get("band") in BANDS):
+        return None
+    out: dict[str, Any] = {"v": HEARD_V, "band": heard["band"]}
+    if _number(heard.get("hfDb")) is not None:
+        out["hfDb"] = round(float(heard["hfDb"]), 1)
+    if heard.get("via") in VIA:
+        out["via"] = heard["via"]
+    if heard.get("later") is True:
+        out["later"] = True
+    return out
+
+
+def _quality(quality: Any) -> dict | None:
+    """``quality`` as it is kept: its known fields of the right kinds; None if it has none."""
+    if not isinstance(quality, dict):
+        return None
+    out: dict[str, Any] = {"v": QUALITY_V}
+    if isinstance(quality.get("pieces"), int) and not isinstance(quality["pieces"], bool) and quality["pieces"] >= 0:
+        out["pieces"] = quality["pieces"]
+    for key, digits in (("agreement", 3), ("stnrDb", 1), ("norm", 2)):
+        if _number(quality.get(key)) is not None:
+            out[key] = round(float(quality[key]), digits)
+    return out if len(out) > 1 else None
+
+
+def near_line(hf_db: Any) -> bool:
+    """Whether a band measured at ``hf_db`` is near the line between the two, so that it may be
+    the other: within naming.PRINT_NEAR_DB, and never while that is off (None), as it ships."""
+    window, db = naming.PRINT_NEAR_DB, _number(hf_db)
+    return window is not None and db is not None and window[0] <= db < window[1]
+
+
+def _measured(entry: dict) -> dict | None:
+    """An entry's ``heard``, if it is of a version that says a band."""
+    heard = entry.get("heard")
+    if isinstance(heard, dict) and isinstance(heard.get("v"), int) and not isinstance(heard["v"], bool) and heard["v"] >= 1 \
+            and heard.get("band") in BANDS:
+        return heard
+    return None
+
+
+def entry_band(entry: dict) -> str:
+    """The band a print or sample was heard in: its ``heard.band`` (of any version of ``heard``
+    that says one), or the wide band for one that wasn't measured."""
+    heard = _measured(entry)
+    return heard["band"] if heard else WIDE
+
+
+def entry_near(entry: dict) -> bool:
+    """Whether a print or sample was heard near the line between the bands (``near_line``). One
+    that wasn't measured is taken as the wide band it always was, and isn't."""
+    heard = _measured(entry)
+    return bool(heard) and near_line(heard.get("hfDb"))
+
+
+def _of_parts(parts: list[dict]) -> tuple[dict | None, dict | None]:
+    """The ``heard`` and ``quality`` of a print or sample made of ``parts`` (what each voice of
+    its recording gave): those of its one part; of several, the band most of their seconds were
+    heard in and the way the most of them came, the other figures weighted by the parts' seconds
+    (and the pieces added up)."""
+    if len(parts) == 1:
+        return _heard(parts[0].get("heard")), _quality(parts[0].get("quality"))
+    weights = [max(float(p.get("seconds") or 0.0), 0.0) for p in parts]
+    heard = [(h, w) for p, w in zip(parts, weights) if (h := _heard(p.get("heard"))) is not None]
+    out_heard = None
+    if heard:
+        by_band: dict[str, float] = {}
+        for h, w in heard:
+            by_band[h["band"]] = by_band.get(h["band"], 0.0) + w
+        band = max(BANDS, key=lambda b: (by_band.get(b, -1.0), b == NARROW))
+        out_heard = {"v": HEARD_V, "band": band}
+        dbs = [(h["hfDb"], w) for h, w in heard if "hfDb" in h]
+        if dbs and sum(w for _, w in dbs) > 0:
+            out_heard["hfDb"] = round(sum(db * w for db, w in dbs) / sum(w for _, w in dbs), 1)
+        most = max(heard, key=lambda hw: hw[1])[0]
+        if "via" in most:
+            out_heard["via"] = most["via"]
+    measured = [(q, w) for p, w in zip(parts, weights) if (q := _quality(p.get("quality"))) is not None]
+    out_quality = None
+    if measured:
+        out_quality = {"v": QUALITY_V}
+        if all("pieces" in q for q, _ in measured):
+            out_quality["pieces"] = sum(q["pieces"] for q, _ in measured)
+        for key, digits in (("agreement", 3), ("stnrDb", 1), ("norm", 2)):
+            found = [(q[key], w) for q, w in measured if key in q]
+            if found and sum(w for _, w in found) > 0:
+                out_quality[key] = round(sum(v * w for v, w in found) / sum(w for _, w in found), digits)
+    return out_heard, out_quality
 
 
 def encode(vector: np.ndarray) -> str:
@@ -314,6 +658,127 @@ def tenths(seconds: float) -> float:
     """Seconds to a tenth, rounded down, as a sample keeps them: samples added up never come to
     more than the speech in them, and the page, adding them as the library does, says the same."""
     return math.floor(float(seconds) * 10 + 1e-6) / 10
+
+
+# ---------------------------------------------------------------------------------------------
+# Profiles: the ways a person sounds
+
+
+def _band_profile(person_id: str, band: str) -> str:
+    """The id of a person's first profile of a band, the one a print or sample without a profile
+    of its own belongs to (an older version's): made of the person and the band, so that it is the
+    same each time the library is read."""
+    return "f" + hashlib.sha256(f"{person_id} {band}".encode()).hexdigest()[:10]
+
+
+def _membership(person: dict) -> list[tuple[str, str, list[dict]]]:
+    """A person's profiles, as ``(id, band, prints and samples)``, the oldest first (by the
+    oldest of each, ``addedAt``; of those added in the same millisecond, as they are listed, prints
+    first), whatever model made them. An entry is of the profile it names if that profile is of
+    its band (a profile's band is its oldest entry's, and a band's first profile is of that band);
+    else, as one without a profile, of its band's first profile."""
+    # (A stable sort: entries are appended as they are remembered, and their ids are random.)
+    entries = sorted((x for kind in ("prints", "samples") for x in person.get(kind) or [] if isinstance(x, dict)),
+                     key=lambda x: _number(x.get("addedAt")) or 0.0)
+    bands = {_band_profile(person["id"], band): band for band in BANDS}
+    groups: dict[str, list[dict]] = {}
+    for x in entries:
+        band, pid = entry_band(x), x.get("profile")
+        if not (isinstance(pid, str) and PROFILE_ID.fullmatch(pid)) or bands.setdefault(pid, band) != band:
+            pid = _band_profile(person["id"], band)
+        groups.setdefault(pid, []).append(x)
+    return [(pid, bands[pid], xs) for pid, xs in groups.items()]
+
+
+@dataclass
+class Profile:
+    """One way a person sounds: some of their prints and samples (``entries``, of any model), and
+    of those what it is matched by with the current model (``voice``: (entry, vector, seconds,
+    whether a print), as ``People._entries``)."""
+
+    id: str
+    band: str
+    entries: list[dict]
+    voice: list[tuple[dict, np.ndarray, float, bool]]
+
+    @property
+    def stored(self) -> np.ndarray:
+        """Its stored voice: the unit sum of its prints and samples, each weighted by its seconds."""
+        return unit(np.sum([unit(v) * w for _, v, w, _ in self.voice], axis=0))
+
+    @property
+    def line(self) -> list[tuple[Any, float, bool]]:
+        return [(x.get("session"), w, is_print) for x, _, w, is_print in self.voice]
+
+    @property
+    def counted(self) -> float:
+        """The seconds that count towards ``MIN_SECONDS`` (``People._counted_seconds``)."""
+        return People._counted_seconds(self.line)
+
+    @property
+    def recognized(self) -> bool:
+        """Whether it is matched in other recordings: it has a print, or its samples come to
+        ``MIN_SECONDS`` (each session once)."""
+        return any(is_print for _, _, is_print in self.line) or round(self.counted, 1) >= MIN_SECONDS
+
+    @property
+    def seconds(self) -> float:
+        return sum(w for _, _, w, _ in self.voice)
+
+    @property
+    def prints(self) -> int:
+        return sum(1 for _, _, _, is_print in self.voice if is_print)
+
+    @property
+    def samples(self) -> int:
+        return sum(1 for _, _, _, is_print in self.voice if not is_print)
+
+    @property
+    def started(self) -> dict | None:
+        """What its first entry says of why it was made (``newProfile``), if any does; for one a
+        voice that sounded different started whose first entry is gone, ``{"why": "sound"}``."""
+        found = next((x["newProfile"] for x in self.entries if isinstance(x.get("newProfile"), dict)), None)
+        return found if found is not None or not self.id.startswith("s") else {"why": "sound"}
+
+    @property
+    def sound(self) -> bool:
+        """Whether a voice that sounded different within its band started it ("sound"). Its id
+        says so ("s"), and every entry of it carries the id (``profile``), so that it stays one
+        whichever entry goes: the one that started it deleted, or kept again in the other band, or
+        kept again by an older version, which knows nothing of profiles."""
+        return (self.started or {}).get("why") == "sound"
+
+    def _alike_to_rest(self, i: int) -> float:
+        """How like the rest of the profile its ``i``-th print or sample is: its prints and samples
+        of other sessions, weighted by their seconds, as two of one meeting (its two recordings)
+        would only say that meeting sounds like itself. -1 where there is no rest."""
+        session = self.voice[i][0].get("session")
+        rest = [unit(v) * w for j, (x, v, w, _) in enumerate(self.voice) if j != i and x.get("session") != session]
+        return float(np.dot(unit(np.sum(rest, axis=0)), unit(self.voice[i][1]))) if rest else -1.0
+
+    @property
+    def near(self) -> bool:
+        """Whether its band may be the other one: every print and sample of it it is matched by
+        was heard near the line between the bands (``entry_near``)."""
+        return bool(self.voice) and all(entry_near(x) for x, _, _, _ in self.voice)
+
+    @property
+    def once(self) -> bool:
+        """Whether it is a way of sounding heard in one meeting only: started by a voice that
+        sounded different within its band (``sound``), with nothing of another session in it yet
+        that sounds like it. Such a voice is often one that holds somebody else's speech too, and
+        others' voices in the same sound are alike, so it names nobody until another meeting backs
+        it (naming.py, ``"once"``). What backs it is a print of another session (a print joins a
+        profile only at ``JOIN`` alike or more), or a sample at least that alike to what other
+        sessions gave the profile (``_alike_to_rest``): a sample joins the nearest profile of its
+        band however unlike it is, and two of one meeting are alike to each other."""
+        if not self.sound:
+            return False
+        sessions = {x.get("session") for x, _, _, is_print in self.voice if is_print}
+        for i, (x, _, _, is_print) in enumerate(self.voice):
+            if not is_print and x.get("session") not in sessions and self._alike_to_rest(i) >= JOIN[self.band]:
+                sessions.add(x.get("session"))
+        return len(sessions) < 2
 
 
 # ---------------------------------------------------------------------------------------------
@@ -391,23 +856,94 @@ class People:
 
     def standing(self, embedder: Embedder) -> dict[str, dict]:
         """Where each person stands with the current model, by id: ``{"seconds", "recognized"}``,
-        the seconds of their speech that count towards ``MIN_SECONDS`` (``_counted``), and whether
-        they are recognized, matched in other recordings (``_recognized``)."""
+        the seconds of their speech that count towards ``MIN_SECONDS`` in the profile that has the
+        most (``Profile.counted``: samples add up within a profile, as they are one way the person
+        sounds), and whether they are recognized, matched in other recordings: whether any profile
+        of theirs is."""
         with self._lock:
-            return {p["id"]: {"seconds": round(self._counted_seconds(self._line(p, embedder)), 1), "recognized": self._recognized(p, embedder)}
-                    for p in self._load()}
+            return {p["id"]: self._stand([π.line for π in self._profiles(p, embedder)]) for p in self._load()}
 
-    def after(self, person: str, session: str, recording: str, voice: int, seconds: float, embedder: Embedder) -> dict:
+    @classmethod
+    def _stand(cls, lines: list[list[tuple[Any, float, bool]]]) -> dict:
+        """``standing``'s answer for a person whose profiles count these (``Profile.line``)."""
+        counted = [round(cls._counted_seconds(line), 1) for line in lines]
+        return {"seconds": max(counted, default=0.0),
+                "recognized": any(any(is_print for _, _, is_print in line) or c >= MIN_SECONDS for line, c in zip(lines, counted))}
+
+    def after(self, person: str, session: str, recording: str, voice: int, seconds: float, embedder: Embedder,
+              band: str | None = None) -> dict:
         """Where a person would stand (as ``standing``) if a voice of a recording with
-        ``seconds`` of its own speech were remembered for them now (``remember``)."""
+        ``seconds`` of its own speech were remembered for them now (``remember``): in the profile
+        of what they have from that recording, if anything; else, as nobody can tell how the voice
+        sounds before its print is made, in their profile with the most that counts (of ``band``,
+        the band the voice was heard in, where that is known: none there, it would be a profile
+        of its own). Where the band isn't known (matched by a version from before bands), as it
+        would stand them in the band where that is worse: remembering measures the band, and the
+        voice may join a profile of theirs or start one of its own, whichever band they are known
+        in."""
         with self._lock:
             who = self.get(person)
             old, parts = self._combined(who, embedder, session, recording, voice, None, seconds)
             total = round(sum(part["seconds"] for part in parts), 1)
-            kept = [(x.get("session"), w, is_print) for x, _, w, is_print in self._entries(who, embedder) if x is not old]
-            kept.append((session, total, total >= MIN_SECONDS))
-            counted = self._counted_seconds(kept)
-            return {"seconds": round(counted, 1), "recognized": any(is_print for _, _, is_print in kept) or round(counted, 1) >= MIN_SECONDS}
+            profiles = self._profiles(who, embedder)
+            if old is None and band is None and any(π.voice for π in profiles):
+                return min((self.after(person, session, recording, voice, seconds, embedder, band=b) for b in BANDS),
+                           key=lambda s: (s["recognized"], s["seconds"]))
+            target = next((π for π in profiles if any(x is old for x in π.entries)), None) if old is not None else None
+            if target is None:
+                pool = [π for π in profiles if π.voice and (band is None or π.band == band)]
+                target = max(pool, key=lambda π: π.counted) if pool else None  # (of equals, the oldest)
+            lines = [[(x.get("session"), w, is_print) for x, _, w, is_print in π.voice if x is not old] for π in profiles]
+            mine = (session, total, total >= MIN_SECONDS)
+            if target is None:
+                lines.append([mine])
+            else:
+                lines[profiles.index(target)].append(mine)
+            return self._stand(lines)
+
+    def profiles(self, embedder: Embedder) -> dict[str, list[dict]]:
+        """Each person's profiles for showing, by person, the oldest first: ``{"id", "band",
+        "prints", "samples", "seconds", "recognized", "entries", "sessions"}`` and, for one made
+        because a voice sounded different, ``"started"`` (its ``newProfile``). ``prints``,
+        ``samples`` and ``seconds`` are of the current model, as it is matched by; ``entries`` are
+        the ids of all its prints and samples, of any model, and ``sessions`` the sessions they
+        came from (``{"session", "title", "date"}``), the latest first."""
+        with self._lock:
+            out = {}
+            for p in self._load():
+                shown = []
+                for π in self._profiles(p, embedder):
+                    sessions: dict[str, dict] = {}
+                    for x in π.entries:
+                        if isinstance(x.get("session"), str):
+                            sessions.setdefault(x["session"], {"session": x["session"], "title": x.get("title") or "", "date": x.get("date") or 0})
+                    item = {"id": π.id, "band": π.band, "prints": π.prints, "samples": π.samples, "seconds": round(π.seconds, 1),
+                            "recognized": π.recognized, "entries": [x.get("id") for x in π.entries],
+                            "sessions": sorted(sessions.values(), key=lambda s: (-(_number(s["date"]) or 0), s["session"]))}
+                    if π.started and π.started.get("why") in ("band", "sound"):
+                        item["started"] = dict(π.started)
+                    shown.append(item)
+                out[p["id"]] = shown
+            return out
+
+    def started_in(self, session: str) -> list[dict]:
+        """The profiles voices of a session started because they sounded different (``newProfile``
+        "band" or "sound"): ``{"person", "name", "profile", "band", "why", "voices", "recording"}``,
+        with ``"alike"`` and ``"confirmed"`` where they are kept."""
+        with self._lock:
+            out = []
+            for p in self._load():
+                for pid, band, xs in _membership(p):
+                    for x in xs:
+                        started = x.get("newProfile")
+                        if x.get("session") == session and isinstance(started, dict) and started.get("why") in ("band", "sound"):
+                            item = {"person": p["id"], "name": p["name"], "profile": pid, "band": band, "why": started["why"],
+                                    "voices": [v for v in x.get("voices") or [] if isinstance(v, int)], "recording": x.get("recording")}
+                            for key in ("alike", "confirmed"):
+                                if key in started:
+                                    item[key] = started[key]
+                            out.append(item)
+            return out
 
     def sampled_in(self, person: str, embedder: Embedder) -> set[str]:
         """The sessions a person's samples of this model came from."""
@@ -477,13 +1013,11 @@ class People:
                     out.append((x, v, float(x.get("seconds") or 1.0) if kind == "prints" else sample_seconds(x), kind == "prints"))
         return out
 
-    def _voice(self, person: dict, embedder: Embedder, shape: tuple | None = None) -> list[tuple[np.ndarray, float, bool]]:
-        """A person's stored voice as (vector, its seconds, whether it is a print) (``_entries``)."""
-        return [(v, w, is_print) for _, v, w, is_print in self._entries(person, embedder, shape)]
-
-    def _line(self, person: dict, embedder: Embedder, shape: tuple | None = None) -> list[tuple[Any, float, bool]]:
-        """What counts towards ``MIN_SECONDS`` for a person: (session, seconds, whether a print)."""
-        return [(x.get("session"), w, is_print) for x, _, w, is_print in self._entries(person, embedder, shape)]
+    def _profiles(self, person: dict, embedder: Embedder, shape: tuple | None = None) -> list[Profile]:
+        """A person's profiles (``_membership``), each with what it is matched by with this model
+        (``_entries``), the oldest first."""
+        usable = {id(item[0]): item for item in self._entries(person, embedder, shape)}
+        return [Profile(pid, band, xs, [usable[id(x)] for x in xs if id(x) in usable]) for pid, band, xs in _membership(person)]
 
     @staticmethod
     def _counted_seconds(line: list[tuple[Any, float, bool]]) -> float:
@@ -499,63 +1033,127 @@ class People:
         return sum(most.values())
 
     def _recognized(self, person: dict, embedder: Embedder, shape: tuple | None = None) -> bool:
-        """Whether a person is matched in other recordings: they have a print of this model
-        (one counts as enough by itself, whatever seconds it says, as prints always have), or
-        what counts of their samples comes to ``MIN_SECONDS`` (``_counted_seconds``)."""
-        line = self._line(person, embedder, shape)
-        return any(is_print for _, _, is_print in line) or round(self._counted_seconds(line), 1) >= MIN_SECONDS
+        """Whether a person is matched in other recordings: a profile of theirs is
+        (``Profile.recognized``): it has a print of this model (one counts as enough by itself,
+        whatever seconds it says, as prints always have), or what counts of its samples comes to
+        ``MIN_SECONDS`` (``_counted_seconds``)."""
+        return any(π.recognized for π in self._profiles(person, embedder, shape))
 
-    def match(self, vector: np.ndarray, embedder: Embedder, pieces: list[np.ndarray] | None = None) -> list[dict]:
-        """How like each recognized person's stored voice a print is, most alike first:
-        ``{"person", "name", "score", "seconds", "prints"}`` (and ``"samples"``, how many, when
-        there are any). A person's stored voice is their prints and samples of this model
-        together, each weighted by the seconds of speech in it; a person whose samples don't come
-        to ``MIN_SECONDS`` yet is left out. With the ``pieces`` the print was made of, also how
-        like it each of them is (``"pieces"``): a voice that is somebody's is theirs piece by
-        piece, not only on average."""
+    def match(self, vector: np.ndarray, embedder: Embedder, pieces: list[np.ndarray] | None = None, band: str | None = None) -> list[dict]:
+        """How like each recognized person a print is, most alike first: ``{"person", "name",
+        "score", "seconds", "prints", "against", "profile"}`` (and ``"samples"``, how many, when
+        there are any; ``"once"`` and ``"near"``, ``Profile.once`` and ``Profile.near``, where
+        true). A person is as alike as the profile of theirs the print is most like, of those
+        recognized (``Profile.stored``: its prints and samples of this model together, each
+        weighted by the seconds of speech in it); ``seconds``, ``prints`` and ``samples`` are that
+        profile's, ``against`` its band and ``profile`` its id (by which deleting a print of it
+        takes back what it gave: App.voice_taken_from). A print heard in ``band`` is set against
+        the person's profiles of that band, where they have one, else against those of the other
+        band (which naming.py only ever suggests); without a band, against all of them. A person
+        with no profile recognized yet is left out. With the ``pieces`` the print was made of,
+        also how like that profile each of them is (``"pieces"``): a voice that is somebody's is
+        theirs piece by piece, not only on average."""
         out = []
+        probe = unit(vector)
         with self._lock:
             for p in self._load():
-                voice = self._voice(p, embedder, vector.shape)
-                if not voice or not self._recognized(p, embedder, vector.shape):
+                ways = [π for π in self._profiles(p, embedder, vector.shape) if π.voice and π.recognized]
+                if not ways:
                     continue
-                stored = unit(np.sum([unit(v) * w for v, w, _ in voice], axis=0))
-                found = {"person": p["id"], "name": p["name"], "score": round(float(np.dot(stored, unit(vector))), 4),
-                         "seconds": round(sum(w for _, w, _ in voice), 1), "prints": sum(1 for _, _, is_print in voice if is_print)}
-                if not all(is_print for _, _, is_print in voice):
-                    found["samples"] = sum(1 for _, _, is_print in voice if not is_print)
+                chosen = [π for π in ways if band is None or π.band == band] or ways
+                scored = [(float(np.dot(π.stored, probe)), π) for π in chosen]
+                score, best = max(scored, key=lambda s: s[0])  # (of equals, the oldest)
+                found = {"person": p["id"], "name": p["name"], "score": round(score, 4), "seconds": round(best.seconds, 1),
+                         "prints": best.prints, "against": best.band, "profile": best.id}
+                if best.near:
+                    found["near"] = True
+                if best.once:
+                    found["once"] = True
+                if best.samples:
+                    found["samples"] = best.samples
                 if pieces is not None:
+                    stored = best.stored
                     found["pieces"] = [round(float(np.dot(stored, unit(piece))), 3) for piece in pieces if piece.shape == vector.shape]
                 out.append(found)
         return sorted(out, key=lambda m: -m["score"])
 
     def _combined(self, who: dict, embedder: Embedder, session: str, recording: str, voice: int,
-                  vector: np.ndarray | None, seconds: float) -> tuple[dict | None, list[dict]]:
+                  vector: np.ndarray | None, seconds: float, heard: dict | None = None,
+                  quality: dict | None = None) -> tuple[dict | None, list[dict]]:
         """What remembering a voice of a recording would make of what a person has from that
         recording: the print or sample it replaces (None if there is none), and the parts of the
-        one it makes, each what one voice gave (``{"voices", "vector", "seconds"}``): the parts
-        kept before, but the voice's own, and the voice's now. A print or sample without parts
-        (one voice's, or merged by a version from before parts were kept) is one part; merged, it
-        goes whole when one of its voices is remembered again, as it always did, since what each
-        gave can't be taken out of it."""
+        one it makes, each what one voice gave (``{"voices", "vector", "seconds"}``, and how it was
+        heard and its quality where they are known): the parts kept before, but the voice's own,
+        and the voice's now. A print or sample without parts (one voice's, or merged by a version
+        from before parts were kept) is one part; merged, it goes whole when one of its voices is
+        remembered again, as it always did, since what each gave can't be taken out of it."""
         old = next((x for x in self._usable(who, embedder) + self._usable(who, embedder, "samples")
                     if x.get("session") == session and x.get("recording") == recording), None)
         parts: list[dict] = []
         if old is not None:
             kept = old.get("parts")
             if not (isinstance(kept, list) and kept and all(_part(p) for p in kept)):
-                kept = [{"voices": list(old.get("voices") or []), "vector": old["vector"], "seconds": float(old.get("seconds") or 1.0)}]
+                kept = [{"voices": list(old.get("voices") or []), "vector": old["vector"], "seconds": float(old.get("seconds") or 1.0),
+                         **{k: old[k] for k in ("heard", "quality") if isinstance(old.get(k), dict)}}]
             parts = [dict(p) for p in kept if voice not in p["voices"]]
         own = float(seconds)
         parts.append({"voices": [voice], "vector": encode(unit(vector)) if vector is not None else None,
                       # (A sample's rounded down, so that samples never add up to more than they hold.)
-                      "seconds": round(own, 1) if own >= MIN_SECONDS else tenths(own)})
+                      "seconds": round(own, 1) if own >= MIN_SECONDS else tenths(own),
+                      **({"heard": heard} if heard else {}), **({"quality": quality} if quality else {})})
         return old, parts
+
+    def _profile_for(self, who: dict, embedder: Embedder, old: dict | None, made: dict, confirmed: bool) -> dict:
+        """The profile a print or sample about to be kept goes to: ``{"profile"}``, and
+        ``"newProfile"`` (why it starts one) where it does. What replaces something of the same
+        recording, heard in the same band, stays in its profile. Else, by the band it was heard
+        in: the person's first profile of that band starts there ("first", or "band" for a person
+        known in the other band only, with how alike it is to the nearest profile there); a sample
+        joins the nearest profile of the band, and so does a print at least ``JOIN`` alike to it; a
+        print less alike to every one of the band starts a profile of its own ("sound").
+
+        With ``confirmed``, where none of the person's profiles of the band is recognized, the
+        voice is kept so that it names from then on, as the page said Yes would: it joins only a
+        profile of the band that a voice sounding different didn't start (such a one names nobody
+        until another meeting backs it: ``Profile.once``), and where it joins none, it starts a
+        "band" profile, an "f" one, beside what the band has."""
+        band, vector = entry_band(made), decode(made["vector"])
+        if old is not None:
+            pid = next(pid for pid, _, xs in _membership(who) if any(x is old for x in xs))
+            if entry_band(old) == band:
+                return {"profile": pid, **({"newProfile": old["newProfile"]} if isinstance(old.get("newProfile"), dict) else {})}
+            # (Heard in another band this time, as one an older version kept, unmeasured, can be:
+            # placed as if it were new, by the rest.)
+        rest = {**who, **{kind: [x for x in who.get(kind) or [] if x is not old] for kind in ("prints", "samples")}}
+        membership = _membership(rest)
+        profiles = [π for π in self._profiles(rest, embedder, vector.shape) if π.entries]
+        here = [π for π in profiles if π.band == band]
+        naming_way = confirmed and not any(π.recognized for π in here)
+        if naming_way:
+            here = [π for π in here if not π.sound]
+        alike = sorted(((float(np.dot(π.stored, vector)), π) for π in here if π.voice), key=lambda s: -s[0])
+        if alike and (made["seconds"] < MIN_SECONDS or alike[0][0] >= JOIN[band]):
+            return {"profile": alike[0][1].id}
+        if here and not alike:
+            return {"profile": here[0].id}  # (all of another model: nothing to tell it apart by)
+        started: dict[str, Any] = {"why": "sound" if here and not naming_way else "band" if profiles else "first"}
+        nearest = alike or sorted(((float(np.dot(π.stored, vector)), π) for π in profiles if π.voice), key=lambda s: -s[0])
+        if started["why"] != "first" and nearest:
+            started["alike"] = round(nearest[0][0], 3)
+        if confirmed:
+            started["confirmed"] = True
+        # One a voice that sounded different starts has an id that says so ("s": Profile.sound).
+        taken, mark = {pid for pid, _, _ in membership}, "s" if started["why"] == "sound" else "f"
+        pid = _band_profile(who["id"], band) if mark == "f" else mark + secrets.token_hex(5)
+        while pid in taken:
+            pid = mark + secrets.token_hex(5)
+        return {"profile": pid, "newProfile": started}
 
     # -- changing -------------------------------------------------------------------------
 
     def remember(self, name: str, vector: np.ndarray, seconds: float, embedder: Embedder, session: str, recording: str, voice: int,
-                 title: str = "", date: int = 0, person: str | None = None) -> dict:
+                 title: str = "", date: int = 0, person: str | None = None, heard: dict | None = None, quality: dict | None = None,
+                 confirmed: bool = False) -> dict:
         """Adds a voice's print to the person called ``name`` (or ``person``, by id), who is new
         if nobody is called that: as a print if ``MIN_SECONDS`` or more of speech went into it,
         else as a sample (BadInput below ``SAMPLE_MIN_SECONDS``). A person has one print or
@@ -563,7 +1161,13 @@ class People:
         counts once, and another voice of the same recording is averaged into it, weighted by
         their seconds (two samples of one recording that come to ``MIN_SECONDS`` are a print).
         What each voice gave is kept apart in such a print or sample (``parts``, ``_combined``),
-        so that one remembered again leaves the others' speech in it."""
+        so that one remembered again leaves the others' speech in it.
+
+        ``heard`` is how the voice was heard (``heard_in``, with ``via``) and ``quality`` the
+        measures of its sound (``quality_of``), kept with it; without ``heard`` it counts as the
+        wide band. It goes to one of the person's profiles, or starts one (``_profile_for``);
+        ``confirmed`` says a person confirmed a name suggested for it across the band, which a
+        profile it starts keeps (``newProfile``). What came of it: ``kept_in``."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("the name can't be empty")
@@ -576,7 +1180,7 @@ class People:
             if who is None:
                 who = {"id": "p" + secrets.token_hex(6), "name": name, "createdAt": now, "updatedAt": now, "prints": []}
                 people.append(who)
-            old, parts = self._combined(who, embedder, session, recording, voice, vector, seconds)
+            old, parts = self._combined(who, embedder, session, recording, voice, vector, seconds, _heard(heard), _quality(quality))
             total = round(sum(part["seconds"] for part in parts), 1)
             made = {"id": secrets.token_hex(6), "model": embedder.model, "modelSha256": embedder.sha256,
                     "vector": encode(unit(np.sum([unit(decode(part["vector"])) * part["seconds"] for part in parts], axis=0))),
@@ -584,6 +1188,12 @@ class People:
                     "voices": sorted({v for part in parts for v in part["voices"]}), "title": title, "date": date, "addedAt": now}
             if len(parts) > 1:
                 made["parts"] = parts
+            made_heard, made_quality = _of_parts(parts)
+            if made_heard:
+                made["heard"] = made_heard
+            if made_quality:
+                made["quality"] = made_quality
+            made.update(self._profile_for(who, embedder, old, made, confirmed))
             if old is not None:
                 for kind in ("prints", "samples"):
                     if any(x is old for x in who.get(kind) or []):
@@ -738,6 +1348,16 @@ class People:
         if isinstance(kept, dict) and isinstance(kept.get("file"), str) and PICTURE_NAME.fullmatch(kept["file"]):
             (self.pictures / kept["file"]).unlink(missing_ok=True)
 
+    def way_of(self, person: str, entry: str | None = None, profile: str | None = None) -> tuple[str, str] | None:
+        """The profile a print or sample of a person's is of (``entry``, by id), or the profile of
+        that id: ``(its id, its band)``, as what matching finds names it (``match``'s
+        ``profile``). None if there is none. NotKnown if there is no such person."""
+        with self._lock:
+            for pid, band, xs in _membership(self.get(person)):
+                if pid == profile or (entry is not None and any(x.get("id") == entry for x in xs)):
+                    return pid, band
+            return None
+
     def delete_print(self, person: str, print_id: str) -> None:
         """Deletes one print or sample of a person's (the person stays, with or without any)."""
         with self._lock:
@@ -753,32 +1373,69 @@ class People:
                     return
             raise NotKnown("no such print")
 
+    def forget_profile(self, person: str, profile: str) -> int:
+        """Deletes one of a person's profiles: every print and sample of it, of any model (the
+        person stays, with or without any). Returns how many there were."""
+        with self._lock:
+            who = self.get(person)
+            found = next((xs for pid, _, xs in _membership(who) if pid == profile), None)
+            if not found:
+                raise NotKnown("no such profile")
+            for kind in ("prints", "samples"):
+                if kind in who:
+                    who[kind] = [x for x in who[kind] if not any(x is y for y in found)]
+            if not who.get("samples"):
+                who.pop("samples", None)
+            who["updatedAt"] = now_ms()
+            self._save()
+            return len(found)
+
 
 def matches(samples: np.ndarray, turns: list[tuple[int, int, int]], people: People, embedder: Embedder,
-            progress=lambda fraction, phase=None: None, cancelled=lambda: False) -> dict:
-    """Matches every voice of a recording against the voice library. Returns what
+            progress=lambda fraction, phase=None: None, cancelled=lambda: False, tracks: np.ndarray | None = None) -> dict:
+    """Matches every voice of a recording against the voice library. ``tracks`` are the
+    recording's channels apart, where ``samples`` mixes them: each voice's band is measured on the
+    channel that carries it (``voice_stretches``), its print made of ``samples``. Returns what
     ``names.evidence[<recording>].voiceprint`` keeps::
 
         {"at": ..., "model": "3dspeaker-eres2net-en-voxceleb-16k", "minSeconds": 30,
-         "voices": {"1000": {"seconds": 212.5, "matches": [{"person": "p4f2...", "name": "Ada Lovelace", "score": 0.83,
-                                                             "pieces": [0.81, 0.79, ...], ...}, ...]},
-                    "1003": {"seconds": 12.0}}}
+         "voices": {"1000": {"seconds": 212.5, "band": "wide",
+                             "matches": [{"person": "p4f2...", "name": "Ada Lovelace", "score": 0.83, "against": "wide",
+                                          "pieces": [0.81, 0.79, ...], ...}, ...]},
+                    "1003": {"seconds": 12.0, "band": "narrow"}}}
 
-    ``score`` is how like the person's stored voice the voice's speech is taken together, and
-    ``pieces`` how like it each ten-second piece of that speech is. A voice with too little
-    speech of its own has its seconds and no matches. The prints themselves are not kept. At
-    most the three people a voice is most like are listed.
+    ``band`` is the band the voice's speech was heard in (``heard_in``), also for a voice too short
+    to be matched that could be kept as a sample (``SAMPLE_MIN_SECONDS``), with ``"near": true``
+    where it was measured near the line between the bands, if that window is set (``near_line``:
+    naming.PRINT_NEAR_DB, off as the desktop ships); ``score`` how like the person's profile it is
+    most like (``People.match``) the voice's speech is taken together, ``against`` the band of
+    that profile, and ``pieces`` how like it each ten-second piece of that speech is. A voice with
+    too little speech of its own has its seconds and no matches, and so has every voice while
+    nobody in the library is recognized. The prints themselves are not kept, nor anything else of
+    a person's voice. At most the three people a voice is most like are listed.
     """
     voices = sorted({voice for _, _, voice in turns})
     out: dict[str, Any] = {"at": now_ms(), "model": embedder.model, "modelSha256": embedder.sha256, "minSeconds": MIN_SECONDS, "voices": {}}
+    # With nobody recognized there is nothing to match a voice against: no print is made, and
+    # what is kept is each voice's seconds and band.
+    anybody = people.has_prints(embedder)
     for i, voice in enumerate(voices):
         if cancelled():
             raise Cancelled()
         progress(i / max(len(voices), 1), "Matching voices")
-        prints, seconds = voice_pieces(samples, turns, voice, embedder)
-        entry: dict[str, Any] = {"seconds": round(seconds, 1)}
-        if prints:
-            entry["matches"] = people.match(unit(np.mean(prints, axis=0)), embedder, prints)[:3]
+        sound = voice_sound(samples, turns, voice, embedder, tracks=tracks) if anybody else VoiceSound([], _stretches(turns, voice)[1])
+        entry: dict[str, Any] = {"seconds": round(sound.seconds, 1)}
+        heard = sound.heard
+        if not sound.pieces and sound.seconds >= SAMPLE_MIN_SECONDS:
+            # Not matched (too little to, or nobody to match it against), enough to keep: the band
+            # it would be kept in, for what remembering it would do (People.after).
+            heard = heard_in(voice_stretches(samples, turns, voice, tracks))
+        if heard:
+            entry["band"] = heard["band"]
+            if near_line(heard.get("hfDb")):
+                entry["near"] = True
+        if sound.pieces:
+            entry["matches"] = people.match(sound.vector, embedder, sound.pieces, band=sound.band)[:3]
         out["voices"][str(voice)] = entry
     progress(1.0)
     return out

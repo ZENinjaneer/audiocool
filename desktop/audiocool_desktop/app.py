@@ -1007,9 +1007,10 @@ class App:
 
     def queue_voices(self, session_id: str, rec_id: str) -> list[dict]:
         """Queues matching a recording's voices against the voice library, if the recording has
-        speaker turns and its audio, and the library is on and has anybody recognized in it, or
-        what matching found before names somebody (who may be recognized no longer: matched
-        again, that goes)."""
+        speaker turns and its audio, and the library is on and has anybody in it, or what
+        matching found before names somebody (who may be recognized no longer: matched again,
+        that goes). With nobody recognized, matching only measures the band each voice was heard
+        in, for what remembering it would do (people.matches, People.after)."""
         entry = self.library.get(session_id)
         rec = entry.recording(rec_id) if entry else None
         if rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not self.config.voice_library:
@@ -1017,7 +1018,7 @@ class App:
         found = naming.section(entry.sidecar)["evidence"].get(rec_id, {}).get(naming.VOICEPRINT)
         named = isinstance(found, dict) and isinstance(found.get("voices"), dict) and any(
             isinstance(v, dict) and v.get("matches") for v in found["voices"].values())
-        if not named and not self.people.has_prints(self.embedder):
+        if not named and not self.people.names():
             return []
         return [self.jobs.submit(session_id, rec_id, VOICES, kind=VOICES)]
 
@@ -1175,8 +1176,28 @@ class App:
         """A recording's sound as its transcript was made of it (``heard``), decoded to one track:
         what its speaker turns are about, for the voice library. Not what the models are to hear
         next (``models_hear``), which may not have been transcribed yet."""
+        return self.sound_of(entry, rec, apart=False)[0]
+
+    def sound_of(self, entry, rec: dict, apart: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
+        """A recording's sound for the voice library (``samples_of``) and, where that is the
+        recording as it is, of more than one channel mixed (a meeting recorded with headphones on,
+        its microphone beside its sound; a file of two channels), its channels apart on the same
+        timeline, both of one pass through the file (audio.decode_apart): a voice's band is
+        measured on the channel that carries it, its print made of the mix
+        (people.voice_stretches). No channels (None) for a file of one, for one channel of the two
+        alone, for the two in step, the microphone there only where it has the person recording
+        (channels.heard), and wherever the channels can't be had apart: the mix is measured then,
+        as before channels were. ``apart`` False: none decoded."""
         track, _ = self.track_for_models(entry, rec, (entry.desktop_transcript(rec["id"]) or {}).get("heard"))
-        return track if track is not None else audio.decode(entry.audio_file(rec))
+        if track is not None:
+            return track, None
+        path = entry.audio_file(rec)
+        if apart:
+            try:
+                return audio.decode_apart(path)
+            except Exception as e:  # noqa: BLE001 - decoded as it always was, mixed, below
+                log.warning("%s/%s can't be decoded with its channels apart (%s): the mix is used", entry.folder.name, rec["file"], e)
+        return audio.decode(path), None
 
     @contextlib.contextmanager
     def file_for_models(self, entry, rec: dict):
@@ -1272,8 +1293,9 @@ class App:
         if path is None:
             raise RuntimeError(f"{rec['file']} hasn't been uploaded yet")
         progress(0.0, "Reading the audio")
-        samples = self.samples_of(entry, rec)
-        found = people.matches(samples, turns, self.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled)
+        samples, tracks = self.sound_of(entry, rec)
+        found = people.matches(samples, turns, self.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled,
+                               tracks=tracks)
         self.library.set_evidence(entry.id, rec["id"], naming.VOICEPRINT, found, turns=turns_key(rec))
         claims = naming.voiceprint_claims(found)
         strong = sum(1 for found_for in claims.values() for claim in found_for if claim["strong"])
@@ -1505,11 +1527,36 @@ class App:
                 best = (mine, rec, turns)
         return (best[1], best[2]) if best else None
 
-    def remember_voice(self, session_id: str, voice: int, name: str) -> dict:
-        """Adds a voice of a session to the voice library under ``name``: its print from the
-        recording it speaks most in (``remembered_from``), kept as a print or, with less than
-        ``people.MIN_SECONDS`` of its own speech there, as a sample (people.People.remember). An
-        explicit act, on a name a person gave. Returns the person."""
+    @staticmethod
+    def heard_via(entry, rec: dict, voice: int) -> str:
+        """How a voice of a recording reached the desktop (``heard.via``, people.VIA): "file" for
+        an imported file; of a meeting recorded with the microphone of the person recording
+        beside its sound, "mic" for a voice the microphone says is on it alone
+        (naming.microphone_claims), or the channel the transcript was made of alone, and
+        "meeting" for the rest; of anything else streamed, "meeting" for the Record page's sound
+        of a meeting without the microphone (its source says so) and "mic" otherwise; "phone" for
+        the phone app's recording. Kept for later: nothing is matched by it."""
+        if isinstance(entry.sidecar.get("import"), dict):
+            return "file"
+        stream = entry.stream_info(rec["id"])
+        if stream is None:
+            return "phone"
+        if entry.channel_roles(rec["id"]) is None:
+            return "meeting" if "without the microphone" in str(stream.get("source") or "") else "mic"
+        heard = (entry.desktop_transcript(rec["id"]) or {}).get("heard")
+        if heard in ("meeting", "mic"):
+            return heard
+        found = naming.section(entry.sidecar)["evidence"].get(rec["id"], {}).get(naming.MICROPHONE)
+        return "mic" if isinstance(found, dict) and str(voice) in naming.microphone_claims(found) else "meeting"
+
+    def remember_voice(self, session_id: str, voice: int, name: str, person: str | None = None, confirmed: bool = False) -> dict:
+        """Adds a voice of a session to the voice library under ``name`` (or as the person
+        ``person``, by id): its print from the recording it speaks most in (``remembered_from``),
+        kept as a print or, with less than ``people.MIN_SECONDS`` of its own speech there, as a
+        sample, with the band it was heard in and how (``heard_via``) and the measures of its
+        sound, in one of the person's profiles or a new one (people.People.remember;
+        ``confirmed``: a person confirmed a name suggested for it across the band). An explicit
+        act, on a name a person gave. Returns the person."""
         if not self.config.voice_library:
             raise BadInput("the voice library is switched off (Settings)")
         entry = self.library.require(session_id)
@@ -1517,11 +1564,14 @@ class App:
         if found is None:
             raise BadInput("this voice has no speech with its audio here")
         rec, turns = found
-        vector, seconds = people.voice_print(self.samples_of(entry, rec), turns, voice, self.embedder, least=people.SAMPLE_MIN_SECONDS)
-        if vector is None:
-            raise BadInput(f"this voice has {people.whole(seconds)} s of speech to itself; keeping even a sample of a voice takes {people.SAMPLE_MIN_SECONDS:.0f} s")
-        return self.people.remember(name, vector, seconds, self.embedder, session=entry.id, recording=rec["id"], voice=voice,
-                                    title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0))
+        samples, tracks = self.sound_of(entry, rec)
+        sound = people.voice_sound(samples, turns, voice, self.embedder, least=people.SAMPLE_MIN_SECONDS, tracks=tracks)
+        if sound.vector is None:
+            raise BadInput(f"this voice has {people.whole(sound.seconds)} s of speech to itself; keeping even a sample of a voice takes {people.SAMPLE_MIN_SECONDS:.0f} s")
+        heard = {**sound.heard, "via": self.heard_via(entry, rec, voice)} if sound.heard else None
+        return self.people.remember(name, sound.vector, min(sound.seconds, people.MAX_SECONDS), self.embedder, session=entry.id, recording=rec["id"],
+                                    voice=voice, title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0), person=person,
+                                    heard=heard, quality=sound.quality, confirmed=confirmed)
 
     def recognized(self, person_id: str) -> bool:
         """Whether a person of the voice library is recognized in other recordings now
@@ -1540,33 +1590,72 @@ class App:
         elif before and not now:
             self.forget_matches_of(person_id)
 
+    def voice_taken_from(self, person_id: str, way: tuple[str, str] | None = None) -> None:
+        """Some of a person's prints or samples were deleted: one, or a way their voice is known
+        (a profile), of the way ``way`` (its id and band: People.way_of). What matching found of
+        them against that way was found with what is gone, and a voice it named may be named by
+        nothing that is left, so it goes from every session as when they are no longer recognized
+        (``forget_matches_of``). Where they still are, the recordings it went from are matched
+        again, by what is left of their voice, and until then what matching found there of
+        anybody else only suggests (``_drop_matches_of``, ``hold``): it was set beside a voice of
+        theirs that is no longer as it was, and with theirs gone from it, somebody too close to
+        them to be named would be named. Where they are recognized no longer, every match of
+        theirs goes, and the rest stands, as a match made without them would."""
+        still = self.recognized(person_id)
+        changed = self._drop_matches_of(person_id, way=way if still else None, hold=still)
+        if still:
+            for session_id, rec_id in changed:
+                self.queue_voices(session_id, rec_id)
+
     def forget_matches_of(self, person_id: str) -> int:
         """Drops what matching found of a person from every session's evidence, as deleting them
         does (Library.forget_person), while they stay in the voice library: the names their voice
         gave go, a name a person gave stays, and their voice names nobody until they are
         recognized again. Their pictures are seen to again where that changed a name. Returns
         how many sessions changed."""
-        count = 0
+        return len({session_id for session_id, _ in self._drop_matches_of(person_id)})
+
+    def _drop_matches_of(self, person_id: str, way: tuple[str, str] | None = None, hold: bool = False) -> list[tuple[str, str]]:
+        """``forget_matches_of``'s work: the (session, recording) pairs whose evidence changed.
+        With ``way`` (a way's id and band), only the matches made against that way go: those that
+        say so (``profile``), and of those kept before matches said which, those against its band
+        (``against``) or that say none. ``hold``: the voices of a recording that changed keep what
+        matching found of the others, as suggestions only, until it is matched again (``"again"``,
+        and no ``pieces``, which a version from before ``again`` reads the same way:
+        naming.voiceprint_claims)."""
+
+        def theirs(m) -> bool:
+            if not (isinstance(m, dict) and m.get("person") == person_id):
+                return False
+            if way is None:
+                return True
+            return m["profile"] == way[0] if "profile" in m else m.get("against") in (way[1], None)
+
+        out: list[tuple[str, str]] = []
         for entry in self.library.entries():
             changed = False
             for rec_id, sources in naming.section(entry.sidecar)["evidence"].items():
                 found = sources.get(naming.VOICEPRINT)
                 voices = found.get("voices") if isinstance(found, dict) else None
                 if not isinstance(voices, dict) or not any(isinstance(v, dict) and isinstance(v.get("matches"), list)
-                                                           and any(isinstance(m, dict) and m.get("person") == person_id for m in v["matches"])
-                                                           for v in voices.values()):
+                                                           and any(theirs(m) for m in v["matches"]) for v in voices.values()):
                     continue
                 found = copy.deepcopy(found)
                 looked = found.pop("turns", None)
                 for v in found["voices"].values():
                     if isinstance(v, dict) and isinstance(v.get("matches"), list):
-                        v["matches"] = [m for m in v["matches"] if not (isinstance(m, dict) and m.get("person") == person_id)]
+                        v["matches"] = [m for m in v["matches"] if not theirs(m)]
+                        for m in v["matches"] if hold else ():
+                            if isinstance(m, dict):
+                                m.pop("pieces", None)
+                if hold:
+                    found["again"] = True
                 self.library.set_evidence(entry.id, rec_id, naming.VOICEPRINT, found, turns=looked)
+                out.append((entry.id, rec_id))
                 changed = True
             if changed:
-                count += 1
                 self.queue_pictures(entry.id)
-        return count
+        return out
 
     def match_where_sampled(self, person_id: str, but: str | None = None) -> list[dict]:
         """Queues matching again in the sessions a person's samples of this model came from (but

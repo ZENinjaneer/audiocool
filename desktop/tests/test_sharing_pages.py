@@ -467,7 +467,7 @@ def test_an_editor_takes_back_only_a_name_given_through_a_share():
 
 
 NAME_FORM = ["const ESC", "const esc", "class Raw", "const raw", "const out", "const html", "function sessionRights(", "function mayTakeBack(",
-             "function nameForm("]
+             "const BAND_ON", "const remembersOnYes", "function nameForm("]
 
 
 def name_form(access, voice: dict, in_transcript: bool = True) -> dict:

@@ -1433,6 +1433,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         library = app.people.all() if view is None else []
         remembered = {p["id"] for p in library}
         standing = app.people.standing(app.embedder) if view is None else {}
+        # The ways of sounding voices of this session started for a person of the voice library
+        # (People.started_in): they sounded different here from how the person was known.
+        recordings = {r["id"] for r in recs}
+        started = [s for s in app.people.started_in(entry.id) if s["recording"] in recordings] if view is None else []
+        evidence = naming.section(entry.sidecar)["evidence"]
         resolved = entry.who()
         if view is not None:
             resolved = {voice: {**found, "person": None, "suggestions": [],
@@ -1453,16 +1458,27 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if source:
                 keep = {"seconds": people.tenths(min(people.own_seconds(source[1], voice), people.MAX_SECONDS)), "after": {}}
                 if app.config.voice_library and keep["seconds"] >= people.SAMPLE_MIN_SECONDS:
-                    keep["after"] = {p["id"]: app.people.after(p["id"], entry.id, source[0]["id"], voice, keep["seconds"], app.embedder) for p in library}
+                    # In the band the voice was heard in there, where matching measured it (what is
+                    # kept may be damaged: then nobody knows).
+                    matched = (evidence.get(source[0]["id"]) or {}).get(naming.VOICEPRINT)
+                    heard = matched.get("voices") if isinstance(matched, dict) else None
+                    mine = heard.get(str(voice)) if isinstance(heard, dict) else None
+                    band = mine.get("band") if isinstance(mine, dict) else None
+                    keep["after"] = {p["id"]: app.people.after(p["id"], entry.id, source[0]["id"], voice, keep["seconds"], app.embedder,
+                                                               band=band if band in naming.BANDS else None) for p in library}
             # ``remembered``: the name stands for a person of the voice library, who is still there.
             # ``picture``: the voice's picture, its own tile's here or its person's (voice_pictures).
             # ``via``: "share" for a name given by somebody the meeting is shared with (sharing.py),
             # the one name they may take back.
+            # ``profile``: the voice started a way of sounding of a person here ({"person", "name",
+            # "band", "why", ...}: People.started_in) and is still named as that person, or null
+            # (always, for somebody it is shared with).
             via = sharing.SHARED_NAME if found["source"] == naming.YOU and given.get(str(voice), {}).get("via") == sharing.SHARED_NAME else None
             voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered,
-                                  "picture": pictures.get(voice), "keep": keep, "via": via}
+                                  "picture": pictures.get(voice), "keep": keep, "via": via,
+                                  "profile": next(({k: v for k, v in s.items() if k not in ("voices", "recording")}
+                                                   for s in started if voice in s["voices"] and s["person"] == found.get("person")), None)}
         screens = {}
-        evidence = naming.section(entry.sidecar)["evidence"]
         for r in recs:
             kept, read = entry.screen_info(r["id"]), entry.screen_read(r["id"])
             if kept is None and read is None:
@@ -1794,7 +1810,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         await run_in_threadpool(name_voice, sid, number, name, remember, False, view is not None)
         return ui_detail(entry_or_404(sid), view)
 
-    def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False, alone: bool = False) -> str:
+    def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False, alone: bool = False,
+                   source: str | None = None, person_id: str | None = None, confirmed: bool = False) -> str:
         """Names a voice of a session (the page, and the agents' name_speaker, ``by_agent``),
         linking it to the person of the voice library of that name, or, ``remember``, adding its
         voice to the library as that person's (and seeing to what follows if that has them
@@ -1802,14 +1819,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         pictures are seen to afterwards, on the worker (App.queue_pictures): a moment later.
         ``alone``: a name of this meeting's alone, given by somebody the meeting is shared with,
         linked to nobody of the voice library and kept apart from the owner's (Library.name_voice's
-        ``shared``): the voice library's pictures don't follow it, so nothing is seen to."""
+        ``shared``): the voice library's pictures don't follow it, so nothing is seen to. A
+        suggestion accepted and remembered at once (by the owner) says whose it was (``source``),
+        the person it stands for (``person_id``) and whether it was suggested across the band
+        (``confirmed``: App.remember_voice)."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("a name is needed")
         if remember:
-            known = app.people.named(name)
+            known = app.people.get(person_id) if person_id else app.people.named(name)
             before = app.recognized(known["id"]) if known else False
-            person = app.remember_voice(sid, number, name)
+            person = app.remember_voice(sid, number, name, person=person_id, confirmed=confirmed)
             app.recognition_changed(person["id"], before, but=sid)
         elif alone:
             person = None
@@ -1817,7 +1837,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             person = app.people.named(name)  # somebody already known is linked, so that renaming them renames this
         if person:
             name = person["name"]  # as that person is spelled
-        lib.name_voice(sid, number, name, person["id"] if person else None, by=naming.AGENT if by_agent else None, shared=alone)
+        lib.name_voice(sid, number, name, person["id"] if person else None, source, by=naming.AGENT if by_agent else None, shared=alone)
         if remember:
             # Other voices here may be the same person: match again with the new print.
             for rec in entry_or_404(sid).session.get("recordings", []):
@@ -1845,13 +1865,20 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     async def ui_suggestion(sid: str, voice: str, request: Request):
         """Accepts or rejects a name a machine source has for a voice: {"name": "...", "accept": true}.
         Accepted, it is a name you gave; rejected, it is not offered for that voice again. The
-        owner's alone (SHARED_ROUTES): suggestions come of their voice library, among others."""
+        owner's alone (SHARED_ROUTES): suggestions come of their voice library, among others.
+        ``"remember": true`` with it also adds the voice to the voice library as the person it
+        stands for (``name_voice``), as the page does on confirming a voice suggested across the
+        band: it is kept as the person's way of sounding in that band, which names from then on
+        (people.People._profile_for)."""
         entry = entry_or_404(sid)
         number = voice_of(entry, voice)
         body = await read_json(request)
         name = naming.clean_name(body.get("name")) if isinstance(body, dict) else ""
         if not name or not isinstance(body.get("accept"), bool):
             raise BadInput('expected {"name": "...", "accept": true or false}')
+        remember = body.get("remember", False)
+        if not isinstance(remember, bool) or (remember and not body["accept"]):
+            raise BadInput("remember must be true or false, and only with a name accepted")
         if body["accept"]:
             found = entry.who()[number]
             claim = next((c for c in found["evidence"] + found["suggestions"] if naming.same_name(c["name"], name)), None)
@@ -1861,7 +1888,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 claim = {"name": found["room"]["name"], "source": naming.SCREEN}
             if claim is None:
                 raise BadInput(f"nothing suggests {name} for this voice")
-            await run_in_threadpool(lib.name_voice, sid, number, claim["name"], claim.get("person"), claim["source"])
+            if remember:
+                await run_in_threadpool(name_voice, sid, number, claim["name"], True, False, False, claim["source"],
+                                        claim.get("person"), bool(claim.get("across")))
+            else:
+                await run_in_threadpool(lib.name_voice, sid, number, claim["name"], claim.get("person"), claim["source"])
         else:
             await run_in_threadpool(lib.reject_voice_name, sid, number, name)
         app.queue_pictures(sid)
@@ -2194,9 +2225,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         (never its numbers), their picture (``{"url", "session", "date", "at"}``, or None),
         whether one may be kept (``keepPicture``), and whether they are recognized in other
         recordings, with the seconds of their speech that counts for it (``recognized``,
-        ``voiceSeconds``: People.standing; ``minSeconds`` are needed)."""
+        ``voiceSeconds``: People.standing; ``minSeconds`` are needed), and the ways their voice is
+        known (``profiles``: People.profiles)."""
         found = []
         standing = app.people.standing(app.embedder)
+        profiles = app.people.profiles(app.embedder)
         for p in app.people.all():
             kept, url = p.pop("picture", None), person_picture(p)
             p["picture"] = {"url": url, **{k: kept.get(k) for k in ("session", "date", "at")}} if url and isinstance(kept, dict) else None
@@ -2204,6 +2237,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             p.pop("pictureSources", None)
             now = standing.get(p["id"], {"seconds": 0, "recognized": False})
             p["recognized"], p["voiceSeconds"] = now["recognized"], now["seconds"]
+            p["profiles"] = profiles.get(p["id"], [])
             found.append(p)
         return {"people": found, "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS,
                 "sampleSeconds": people.SAMPLE_MIN_SECONDS}
@@ -2265,11 +2299,24 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.delete("/ui/api/people/{pid}/prints/{print_id}")
     def ui_print_delete(pid: str, print_id: str):
-        """Deletes one print of a person's, or one sample (their ids are of one kind); if that
-        leaves them no longer recognized, the names their voice gave go (App.recognition_changed)."""
-        before = app.recognized(pid)
+        """Deletes one print of a person's, or one sample (their ids are of one kind). The names
+        their voice gave by the way of sounding it was of go, and where they are still
+        recognized, those recordings are matched again by what is left of it
+        (App.voice_taken_from)."""
+        way = app.people.way_of(pid, entry=print_id)
         app.people.delete_print(pid, print_id)
-        app.recognition_changed(pid, before)
+        app.voice_taken_from(pid, way)
+        return ui_people()
+
+    @api.delete("/ui/api/people/{pid}/profiles/{profile_id}")
+    def ui_profile_delete(pid: str, profile_id: str):
+        """Forgets one of the ways a person's voice is known (a profile: People.forget_profile),
+        every print and sample of it. The names their voice gave by it go, and where they are
+        still recognized, those recordings are matched again by what is left of it
+        (App.voice_taken_from)."""
+        way = app.people.way_of(pid, profile=profile_id)
+        app.people.forget_profile(pid, profile_id)
+        app.voice_taken_from(pid, way)
         return ui_people()
 
     def live_models() -> list[str]:
