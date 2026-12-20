@@ -71,6 +71,15 @@ spec:
             - --cookie-samesite=lax
             - {{ printf "--cookie-refresh=%s" $p.cookieRefresh | quote }}
             - {{ printf "--cookie-expire=%s" $p.cookieExpire | quote }}
+            # Each sign-in gets a cookie of its own, named by its state, and the proxy takes the
+            # return from the provider for cookieCsrfExpire: a sign-in page left open (overnight,
+            # say) still signs the person in, and two begun at once (two tabs) don't put each
+            # other's out. The proxy's default, one cookie for 15 minutes, answered those 403. It
+            # keeps ten at most, the oldest going first, so that pages left unfinished don't grow
+            # every request's cookies.
+            - --cookie-csrf-per-request=true
+            - {{ printf "--cookie-csrf-expire=%s" $p.cookieCsrfExpire | quote }}
+            - --cookie-csrf-per-request-limit=10
             - --skip-provider-button=true
             {{- if $p.endProviderSession }}
             # Sign out (/oauth2/sign_out) ends the session at the provider too, with the person's ID

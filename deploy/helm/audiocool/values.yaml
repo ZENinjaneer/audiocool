@@ -272,6 +272,10 @@ oauth2Proxy:
   # with the team by the person's first request after this long.
   cookieRefresh: 4m
   cookieExpire: 12h
+  # How long a sign-in page stays good: the proxy takes the provider's return to it for this long
+  # after the page was opened (a cookie of its own for each sign-in). Longer than a night, so a
+  # page left open isn't answered 403 in the morning.
+  cookieCsrfExpire: 24h
   # Sign out ends the person's session at the provider too, not only the proxy's cookie: the
   # proxy calls the provider's end-session endpoint with their ID token (--backend-logout-url),
   # so whoever uses that browser next is asked for a password. A copy of the cookie taken before

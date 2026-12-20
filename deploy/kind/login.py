@@ -8,6 +8,7 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... list
     python3 -I login.py ... unlock NAME [NAME ...]
     python3 -I login.py ... guard
+    python3 -I login.py ... remember
     python3 -I login.py ... teams [--realm-file FILE]
 
 ``add`` makes a login for a person: the username, in the realm's users group, and in its admins
@@ -28,6 +29,13 @@ again and again is locked out for a while, its right password refused too, and l
 the wait has passed. up.sh runs it on every run of a kept instance, so that a database made
 before it, which realm.json doesn't reach, has it too. It sets nothing else: no password policy.
 ``unlock`` lets a locked-out login in again at once.
+
+``remember`` puts Keycloak's own "Remember me" box on the realm's sign-in page. Ticked, a
+sign-in lasts through 12 hours away and for 7 days at most; unticked, as Keycloak's defaults
+have it, through 30 minutes away (no AudioCool page open, or the computer asleep) and for 10
+hours at most, which it leaves as they are. up.sh runs it on every run, of a test cluster as of a
+kept instance: through the admin API, as for ``guard``, so that a database made before it has it
+too, and so that realm.json, whose sum starts Keycloak again when it changes, stays as it was.
 
 ``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``; its README,
 "Teams"): the realm's fine-grained admin permissions on, the parent group /audiocool-teams,
@@ -249,6 +257,34 @@ def guard(kc: Keycloak) -> None:
           + ", ".join(f"{k} {realm.get(k)}" for k in THRESHOLDS))
 
 
+#: The realm's "Remember me", as remember sets it: the box on the sign-in page, and how long a
+#: sign-in with it ticked lasts (seconds; Keycloak's 0 would be the same as without it).
+REMEMBER = {"rememberMe": True, "ssoSessionIdleTimeoutRememberMe": 12 * 3600, "ssoSessionMaxLifespanRememberMe": 7 * 24 * 3600}
+#: How long a sign-in without the box lasts (Keycloak's names), which remember leaves as it is.
+UNTICKED = ("ssoSessionIdleTimeout", "ssoSessionMaxLifespan")
+
+
+def span(seconds) -> str:
+    """Seconds in words: '30 minutes', '12 hours', '7 days'."""
+    if not isinstance(seconds, int) or isinstance(seconds, bool):
+        return repr(seconds)
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size and seconds % size == 0:
+            return f"{seconds // size} {unit}{'s' if seconds != size else ''}"
+    return f"{seconds} seconds"
+
+
+def remember(kc: Keycloak) -> None:
+    kc.call("PUT", "", REMEMBER)
+    realm = kc.call("GET", "")
+    if any(realm.get(k) != v for k, v in REMEMBER.items()):
+        raise Failed(f"the realm {kc.realm} didn't keep its Remember me: " + ", ".join(f"{k}={realm.get(k)}" for k in REMEMBER))
+    idle, most = (realm.get(k) for k in UNTICKED)
+    print(f"The realm {kc.realm}'s sign-in page has Remember me. Ticked, a sign-in lasts through "
+          f"{span(realm['ssoSessionIdleTimeoutRememberMe'])} away and {span(realm['ssoSessionMaxLifespanRememberMe'])} at most; "
+          f"unticked, through {span(idle)} away and {span(most)} at most.")
+
+
 def locked(kc: Keycloak, uid: str) -> bool:
     status = kc.call("GET", f"/attack-detection/brute-force/users/{uid}", want=(200, 404)) or {}
     return bool(status.get("disabled"))
@@ -419,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     u = sub.add_parser("unlock", help="let locked-out logins in again at once")
     u.add_argument("usernames", nargs="+")
     sub.add_parser("guard", help="the realm's brute-force detection on (up.sh, in a kept instance)")
+    sub.add_parser("remember", help="a Remember me box on the realm's sign-in page (up.sh, on every run)")
     t = sub.add_parser("teams", help="the realm's teams as realm.json has them (up.sh, in a kept instance)")
     t.add_argument("--realm-file", type=Path, help="the realm as fill-realm.py filled it (STATE/realm.json)")
     args = p.parse_args(argv)
@@ -444,6 +481,8 @@ def main(argv: list[str] | None = None) -> int:
             unlock(kc, args.usernames)
         elif args.what == "guard":
             guard(kc)
+        elif args.what == "remember":
+            remember(kc)
         elif args.what == "teams":
             try:
                 realm = json.loads((args.realm_file or args.state / "realm.json").read_text(encoding="utf-8"))

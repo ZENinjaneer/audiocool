@@ -56,6 +56,13 @@ tag and pulled `IfNotPresent`.
    Keep the access token's lifespan above `oauth2Proxy.cookieRefresh` (4 minutes; Keycloak's
    default lifespan is 5), or the token the proxy passes on runs out between renewals.
 
+   Keycloak ends a sign-in after 30 minutes with no AudioCool page open (or the computer
+   asleep), and after 10 hours in any case, unless the realm says otherwise (*Realm settings*,
+   *Sessions*). Its *Remember me* (*Realm settings*, *Login*) puts a box on the sign-in page,
+   and a sign-in with it ticked lasts for the realm's *Remember Me* idle and maximum times
+   instead. The kind cluster's realm has the box, ticked lasting through 12 hours away and a week
+   at most ([An instance people keep](#an-instance-people-keep)).
+
    The server takes only tokens issued to the clients in `auth.oidc.clients` (their `azp`),
    which is the proxy's `oauth2Proxy.clientId` unless set.
 
@@ -433,6 +440,11 @@ goes over its limit is stopped, and everybody's recordings and jobs with it.
   those the proxy drops any `X-Forwarded-Access-Token` a client sent
   (`--skip-auth-strip-headers=true`, which the chart sets and won't let `extraArgs` undo).
   Every other path needs the proxy's sign-in.
+- **A sign-in page left open** still signs the person in for `oauth2Proxy.cookieCsrfExpire` (a
+  day) after it was opened, and two begun at once (two tabs) both do: the proxy gives each
+  sign-in a cookie of its own, named by its state (`--cookie-csrf-per-request`, ten at most,
+  the oldest going first). With oauth2-proxy's default, one cookie kept for 15 minutes, a page
+  left open overnight, or the first of two, was answered 403 once the password was given.
 - The proxy believes no `X-Forwarded-*` header unless `oauth2Proxy.trustedProxyIps` names whose
   (the ingress controller's pods): with `--reverse-proxy` on and none named, oauth2-proxy
   believes anybody's, and matches `skipAuthRoutes` against a caller's own `X-Forwarded-Uri`, so
@@ -972,6 +984,12 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   minute at first, growing with more wrong passwords to 15 minutes at most); then the right
   password lets the person in. `login.sh list` shows a login that is locked out, and `login.sh
   unlock NAME` lets it in again at once. No password policy is set.
+- **Staying signed in.** The realm's sign-in page has Keycloak's *Remember me* box: `up.sh`
+  sets it through the admin API on every run, of a test cluster as of a kept instance
+  (`login.sh remember`), and not in `realm.json`, whose new sum would start a kept instance's
+  Keycloak again for a setting its import doesn't reach. Ticked, a sign-in lasts through 12
+  hours away and a week at most; unticked, as Keycloak's defaults have it, through 30 minutes
+  with no AudioCool page open (or the computer asleep) and 10 hours at most.
 - **`down.sh`** deletes the cluster and its network and leaves the folder and the state folder as
   they are; `up.sh` with the same two makes the same instance again (with the GPUs it is given
   then, which is also how it gets more of them). To delete such an instance on purpose, after

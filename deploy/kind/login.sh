@@ -13,6 +13,9 @@
 #   deploy/kind/login.sh guard         the realm's brute-force detection on (up.sh runs it in a kept
 #                                      instance: a login is locked out for a while, never for good,
 #                                      after repeated wrong passwords, at Keycloak's default thresholds)
+#   deploy/kind/login.sh remember      a Remember me box on the realm's sign-in page (up.sh runs it
+#                                      on every run): ticked, a sign-in lasts through 12 hours away
+#                                      and 7 days at most; unticked, 30 minutes and 10 hours
 #   deploy/kind/login.sh teams         the realm's teams as realm.json has them: the parent group,
 #                                      AudioCool's client for Keycloak's admin API and its
 #                                      permissions (up.sh runs it in a kept instance, whose database

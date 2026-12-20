@@ -68,6 +68,31 @@ tests:
       - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-strip-headers=true"}
       - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
 
+  - it: takes the return to a sign-in page left open for a day, each sign-in with a cookie of its own
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      # (A sign-in page left open overnight was answered 403: one cookie, kept 15 minutes.)
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-csrf-per-request=true"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-csrf-expire=24h"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-csrf-per-request-limit=10"}
+
+  - it: keeps a sign-in page good for as long as it is told
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      oauth2Proxy.cookieCsrfExpire: 72h
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--cookie-csrf-expire=72h"}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--cookie-csrf-expire=24h"}
+
+  - it: refuses a sign-in page's life that isn't a duration
+    template: templates/oauth2-proxy.yaml
+    set:
+      oauth2Proxy.cookieCsrfExpire: "1d; rm"
+    asserts:
+      - failedTemplate: {}
+
   - it: sends people back over plain HTTP only when told to
     template: templates/oauth2-proxy.yaml
     documentIndex: 0

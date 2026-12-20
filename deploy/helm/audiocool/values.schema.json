@@ -223,6 +223,7 @@
         "trustedProxySetsForwardedUri": {"type": "boolean", "description": "Says that the controllers named in trustedProxyIps set X-Forwarded-Uri themselves, from the request they were sent."},
         "cookieRefresh": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
         "cookieExpire": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
+        "cookieCsrfExpire": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
         "endProviderSession": {"type": "boolean"},
         "endSessionUrl": {"type": "string", "pattern": "^(https?://\\S+)?$"},
         "apiRoutes": {"type": "array", "items": {"type": "string", "minLength": 1}},

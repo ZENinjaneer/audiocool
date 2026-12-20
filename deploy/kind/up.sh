@@ -248,6 +248,17 @@ k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/
 realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"
 keycloak_manifest "$realm_sum" | k apply -f - >/dev/null
 k -n keycloak rollout status deployment/keycloak --timeout=600s
+# A Remember me box on the realm's sign-in page: ticked, a sign-in lasts through 12 hours away
+# and 7 days at most (unticked, Keycloak's 30 minutes and 10 hours). Set on every run, of a test
+# cluster as of a kept instance, through the admin API: a kept instance's database made before it
+# needs it too, and realm.json stays as it was, so that its sum doesn't start a kept instance's
+# Keycloak again for something its import wouldn't reach. A few tries, as Keycloak's published
+# port may answer a moment after its pod is ready.
+for try in $(seq 30); do
+  python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" remember && break
+  [ "$try" -lt 30 ] || { echo "The realm's Remember me couldn't be set: deploy/kind/login.sh remember says why." >&2; exit 1; }
+  sleep 2
+done
 if [ -n "$KEEP" ]; then
   # A kept instance is reached over a network: its realm locks a login out for a while after
   # repeated wrong passwords (Keycloak's brute-force detection, at its default thresholds, never

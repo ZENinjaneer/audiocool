@@ -404,11 +404,14 @@ class FakeKeycloak:
         self.passwords: dict[str, tuple[str, bool]] = {}
         self.asked: list[str] = []
         self.logged_out: list[str] = []
-        # The realm as Keycloak keeps it (its brute-force settings at Keycloak's defaults, off), and
-        # the ids of the logins locked out by wrong passwords.
+        # The realm as Keycloak keeps it (its brute-force settings at Keycloak's defaults, off; its
+        # sign-ins' lifespans at its defaults, and no Remember me), and the ids of the logins
+        # locked out by wrong passwords.
         self.realm = {"realm": "demo", "bruteForceProtected": False, "permanentLockout": False, "failureFactor": 30,
                       "waitIncrementSeconds": 60, "maxFailureWaitSeconds": 900, "maxDeltaTimeSeconds": 43200,
-                      "quickLoginCheckMilliSeconds": 1000, "minimumQuickLoginWaitSeconds": 60, "passwordPolicy": None}
+                      "quickLoginCheckMilliSeconds": 1000, "minimumQuickLoginWaitSeconds": 60, "passwordPolicy": None,
+                      "rememberMe": False, "ssoSessionIdleTimeout": 1800, "ssoSessionMaxLifespan": 36000,
+                      "ssoSessionIdleTimeoutRememberMe": 0, "ssoSessionMaxLifespanRememberMe": 0}
         self.realm_puts: list[dict] = []
         self.keeps_realm_puts = True
         self.locked: set[str] = set()
@@ -789,6 +792,46 @@ def test_up_turns_the_lockout_on_in_a_kept_instance_on_every_run_and_not_in_a_te
     assert block.index(call) < block.index("\nfi\n") and "exit 1" in block[:block.index("\nfi\n")]
     # realm.json, which a test cluster imports at every start, stays as it was: no lockout there.
     assert "bruteForce" not in (KIND / "realm.json").read_text()
+
+
+# ---------------------------------------------------------------------------------------------
+# Staying signed in: a Remember me box on the realm's sign-in page
+
+
+@pytest.mark.parametrize("python", PYTHONS)
+def test_remember_puts_a_remember_me_box_on_the_sign_in_page_and_leaves_the_unticked_sign_in_as_it_was(tmp_path, kc, python):
+    done = login(tmp_path, kc, "remember", python=python)
+    assert done.returncode == 0, done.stderr
+    # The box, and how long a sign-in with it ticked lasts: through 12 hours away, a week at most.
+    assert kc.realm_puts == [{"rememberMe": True, "ssoSessionIdleTimeoutRememberMe": 43200, "ssoSessionMaxLifespanRememberMe": 604800}]
+    # Unticked, as Keycloak's defaults have it: half an hour away, 10 hours at most.
+    assert kc.realm["ssoSessionIdleTimeout"] == 1800 and kc.realm["ssoSessionMaxLifespan"] == 36000
+    assert ("Ticked, a sign-in lasts through 12 hours away and 7 days at most; "
+            "unticked, through 30 minutes away and 10 hours at most.") in done.stdout
+    # Again, as each up.sh run does: the same.
+    assert login(tmp_path, kc, "remember", python=python).returncode == 0
+    assert kc.realm["rememberMe"] is True and len(kc.realm_puts) == 2 and kc.realm_puts[0] == kc.realm_puts[1]
+
+
+def test_remember_says_so_when_keycloak_doesnt_keep_it(tmp_path, kc):
+    kc.keeps_realm_puts = False
+    done = login(tmp_path, kc, "remember")
+    assert done.returncode == 1 and "didn't keep its Remember me" in done.stderr
+
+
+def test_up_sets_remember_me_on_every_run_of_a_test_cluster_as_of_a_kept_instance():
+    up = (KIND / "up.sh").read_text()
+    call = '"$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" remember'
+    assert up.count(call) == 1
+    at = up.index(call)
+    # After Keycloak is up, before the kept instance's block (so on every run of either), with a
+    # few tries for Keycloak's port, and stopping up.sh if it can't.
+    assert up.index("k -n keycloak rollout status deployment/keycloak") < at < up.index('if [ -n "$KEEP" ]; then', at) < up.index('h upgrade --install')
+    loop = up[up.rindex("for try in", 0, at):up.index("done\n", at)]
+    assert "exit 1" in loop and "&& break" in loop
+    # Through the admin API and not realm.json, whose new sum would start a kept instance's
+    # Keycloak again (keycloak.yaml) for a setting its import doesn't reach.
+    assert "rememberMe" not in (KIND / "realm.json").read_text()
 
 
 # ---------------------------------------------------------------------------------------------

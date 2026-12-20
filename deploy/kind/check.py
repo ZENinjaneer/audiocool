@@ -5,7 +5,8 @@ without signing in, as each of the test realm's people, and with a forged sessio
 it checks that people are kept apart through the whole stack: ada and grace each send a meeting
 from their phone's own code, and each sees only their own, by page, phone code, agent token and
 command-line token; admin rights come with the browser's sign-in only; mallory gets nothing.
-Then teams, the realm's groups that AudioCool changes through Keycloak's admin API (teams()),
+Two sign-in pages begun at once both sign ada in, each with a cookie of its own kept a day, and
+the sign-in page's Remember me keeps her sign-in a week (sign_in_pages()). Then teams, the realm's groups that AudioCool changes through Keycloak's admin API (teams()),
 and a meeting shared by its owner, with a person and with a team, and opened by an admin
 (shared()), and Keycloak's admin API as the realm's people can reach it, which changes none of the
 groups that matter for them (guarded()). Last, ada signs out, and her browser is asked for a
@@ -242,6 +243,7 @@ def main() -> int:
     # A wrong password stays at Keycloak.
     b, status, body, url = sign_in(app, "grace", "wrong-" + password["grace"])
     check(url.startswith(issuer) and "<title>AudioCool Desktop</title>" not in body, f"a wrong password stays at Keycloak ({status})")
+    sign_in_pages(app, password, browsers["ada"])
 
     sid, word = kept_apart(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes())
     teams(app, issuer, browsers, lambda user: cli_token(issuer, user, password[user]), args.state / "teams-client-secret")
@@ -249,6 +251,58 @@ def main() -> int:
     guarded(issuer, password, (args.state / "keycloak-admin").read_text().strip())
     signed_out(app, issuer, browsers["ada"], password, sid, word)
     return summary()
+
+
+def csrf_cookies(b: Browser) -> list:
+    """The proxy's cookies of the sign-ins b has begun (one for each, by the chart's
+    --cookie-csrf-per-request)."""
+    return [c for c in b.jar if c.name.startswith("_oauth2_proxy") and "csrf" in c.name]
+
+
+def sign_in_pages(app: str, password: dict[str, str], unticked: Browser) -> None:
+    """A sign-in page left open, or two begun at once (two tabs): each sign-in has a cookie of
+    its own at the proxy, kept a day (the chart's oauth2Proxy.cookieCsrfExpire), so the older of
+    two pages still signs ada in, and the newer one too. With the proxy's default, one cookie for
+    15 minutes, the page begun second put out the first, and a page left open overnight was
+    answered 403. Then the realm's Remember me (login.sh remember): ticked, Keycloak's cookie of
+    the sign-in lasts the week a sign-in may; without it (``unticked``, ada's first sign-in) it
+    goes when the browser closes."""
+    b = Browser()
+    status, _, first, _ = b.go(app + "/")
+    kept = csrf_cookies(b)
+    hours = [round(((c.expires or 0) - time.time()) / 3600, 1) for c in kept]
+    check(len(kept) == 1 and hours[0] > 23,
+          f"a sign-in page's cookie at the proxy is kept a day ({[c.name for c in kept]}, {hours} hours left)")
+    status, _, _, second = b.go(app + "/")
+    check(len(csrf_cookies(b)) == 2, f"... and a second sign-in page, begun beside it, has a cookie of its own ({len(csrf_cookies(b))} cookies)")
+    form = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', first)
+    if form is None:
+        check(False, f"... the first sign-in page has Keycloak's form ({status} -> {' -> '.join(b.trail)})")
+        return
+    status, _, body, url = b.go(html.unescape(form.group(1)), {"username": "ada", "password": password["ada"], "credentialId": ""})
+    check(status == 200 and "<title>AudioCool Desktop</title>" in body and url.startswith(app),
+          f"ada signs in at the first of the two and gets the app's page, not 403 ({' -> '.join(b.trail[-4:])})")
+    # The second page, as Keycloak's own script has a tab do once another has signed in: its
+    # address again, which Keycloak, signed in by then, answers straight back to the proxy.
+    status, _, body, url = b.go(second)
+    check(status == 200 and "<title>AudioCool Desktop</title>" in body and url.startswith(app),
+          f"... and the second, opened again once she is signed in, goes straight to the app's page ({' -> '.join(b.trail[-3:])})")
+
+    b = Browser()
+    status, _, page, _ = b.go(app + "/")
+    form = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', page)
+    check(form is not None and re.search(r'<input[^>]+name="rememberMe"[^>]+type="checkbox"|<input[^>]+type="checkbox"[^>]+name="rememberMe"', page) is not None,
+          "the sign-in page has a Remember me box")
+    if form is None:
+        return
+    status, _, body, url = b.go(html.unescape(form.group(1)), {"username": "ada", "password": password["ada"], "credentialId": "", "rememberMe": "on"})
+    identity = [c for c in b.jar if c.name == "KEYCLOAK_IDENTITY"]
+    days = [round(((c.expires or 0) - time.time()) / 86400, 2) for c in identity]
+    check(status == 200 and "<title>AudioCool Desktop</title>" in body and len(identity) == 1 and 6.9 < days[0] <= 7.01,
+          f"ada signs in with it ticked, and Keycloak's cookie of her sign-in lasts a week ({days} days)")
+    identity = [c for c in unticked.jar if c.name == "KEYCLOAK_IDENTITY"]
+    check(len(identity) == 1 and identity[0].expires is None,
+          f"... and without it, Keycloak's cookie of her sign-in goes when the browser closes ({[c.expires for c in identity]})")
 
 
 def summary() -> int:

@@ -565,6 +565,7 @@ goes through the proxy, as below):
 --pass-access-token=true              # the access token, in X-Forwarded-Access-Token: needed
 --cookie-refresh=4m                   # shorter than Keycloak's access token lifespan (5 minutes unless changed)
 --cookie-secure=true --cookie-samesite=lax
+--cookie-csrf-per-request=true --cookie-csrf-expire=24h --cookie-csrf-per-request-limit=10   # a sign-in page left open, or two at once, still signs in
 --skip-jwt-bearer-tokens=true         # scripts with a token of their own (below)
 --api-route=^/ui/api/ --api-route=^/mcp$ --api-route=^/api/
 --skip-auth-route=^/(healthz|readyz)$
