@@ -16,8 +16,9 @@ again. The steps:
 3. They record a short meeting on the Record page, and the transcript comes (with
    ``--expect``'s word in it). Their phone, with their own pairing code from their page, sends
    a second meeting with a photo, which their page shows.
-4. They sign out with the page's Sign out. Going Back shows nothing of theirs, and AudioCool
-   can't be opened again without the password: it asks for it, and a wrong one gets nowhere.
+4. They sign out with the page's Sign out, in the menu of their account (their initials at the
+   end of the top bar). Going Back shows nothing of theirs, and AudioCool can't be opened again
+   without the password: it asks for it, and a wrong one gets nowhere.
 5. The second person (``--second``, grace) signs in on the same browser and sees none of the
    first one's meetings, ids or pictures: not in their lists, search, jobs or people, not by
    id, not on the pages, and not from the browser's cache.
@@ -787,12 +788,11 @@ def main() -> int:
         theirs_words = [word, title, *([first_name] if first_name else [])]  # and what the pages would show of them
 
         print(f"4. {first} signs out", flush=True)
-        run.go(f"{app}/#/settings")
-        run.until("[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Sign out')", what="Sign out on Settings")
-        tab.js("(() => { const a = [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Sign out'); a.id = a.id || 'cluster-check-sign-out'; })()")
-        signout_href = tab.js("[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Sign out').getAttribute('href')")
-        selector = "#" + tab.js("[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Sign out').id")
-        run.click_away(selector)
+        run.until("!!document.querySelector('#account-btn') && !document.querySelector('#account-box').hidden", what="the menu of their account, in the top bar")
+        tab.click("#account-btn")
+        run.until("!document.querySelector('#account-pop').hidden && !!document.querySelector('#sign-out')", what="Sign out, in the menu of their account")
+        signout_href = run.js("document.querySelector('#sign-out').dataset.href")
+        run.click_away("#sign-out")
         where = run.settled()
         if where == "other" and run.js("!!document.querySelector('#kc-logout')"):  # the provider asks first
             run.click_away("#kc-logout")

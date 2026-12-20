@@ -1851,7 +1851,7 @@ class App:
     def cannot_recap(self, entry) -> str | None:
         """Why a session's recap can't be written; None if it can."""
         if not self.summaries.ready:
-            return f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries for the phone)."
+            return f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries)."
         if recap.too_little(entry.session, recap.unfinished(entry.sidecar)):
             return "This session has too little transcript to summarize."
         return None

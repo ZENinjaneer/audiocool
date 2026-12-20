@@ -41,7 +41,7 @@ library, so the desktop can be used without the phone, on this computer or
   somebody else was in the middle of speaking, counted for each person (and what came of it,
   and whether they were louder than their usual), and marked in the transcript with what both
   said, for the reader to judge.
-- **Summaries for the phone** (optional; Settings › Summaries for the phone): Google's Gemma 4
+- **Summaries for the phone** (optional; Settings › Summaries): Google's Gemma 4
   26B, run by llama.cpp on the GPU, writes the phone's chapter and session summaries and answers
   its questions whenever the phone can reach this computer. The 14.6 GB download (llama.cpp's
   CUDA 12.8 build and Google's 4-bit QAT model, pinned versions, checked by SHA-256) goes into
@@ -103,7 +103,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | Pairing code, library folder, computer name, default model, the model for live text | `~/.config/audiocool-desktop/config.json` (change them on the Settings/Pair pages); `$AUDIOCOOL_HOME` moves this folder |
 | Job queue | `~/.config/audiocool-desktop/jobs.db` (SQLite) |
 | The voice library (remembered voices) | `~/.config/audiocool-desktop/people.json`, readable by you only; never in the library of sessions (see [Who is who](#who-is-who)) |
-| Whether a video's picture is kept, and whether voices are remembered and matched | Settings › Who is who (`"keepScreen"` and `"voiceLibrary"` in `config.json`; both on unless set to `false`) |
+| Whether a video's picture is kept, and whether voices are remembered and matched | Settings › Voices (`"keepScreen"` and `"voiceLibrary"` in `config.json`; both on unless set to `false`) |
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
 | The optional Pandemonium model | `"pandemoniumPython"` in `config.json`, or `$AUDIOCOOL_PANDEMONIUM_PYTHON` for one run (see [Speaker by speaker](#speaker-by-speaker-optional)) |
@@ -689,7 +689,7 @@ through the browser the days count from when their space was made. The time of t
 sign-in is kept in `space.json` (`browserAt`) and written at most every 10 minutes; a refusal
 (`refusedAt`, with `refusedIssued`, when the refused token was issued) is written at once, and
 taken away by the good sign-in that ends it. The owner or an admin can still take them back at any time.
-An admin's list of the people (`/ui/api/admin/accounts`, on Settings) gives for each, besides
+An admin's list of the people (`/ui/api/admin/accounts`, on Settings › People) gives for each, besides
 who they are, when they last signed in through the browser (`browserAt`), when a refused browser
 sign-in stopped their code and token (`refusedAt`, while that stands; null otherwise), and when
 they lapse, or lapsed, unless the person signs in through the browser again (`lapsesAt`; null
@@ -810,8 +810,9 @@ browser people take turns on keeps nothing of anybody's after a sign-out. The pa
 a little in the browser: what is heard of each recording, and the notices put away. Signed in,
 that is kept under a mark of the person's own, made from their space's key (`signedIn.key`),
 and only theirs is read; when somebody else signs in on that browser, what the one before kept
-goes, and a page open at the time is loaded again for the new person. Sign out takes
-everything the page keeps but the theme (local and session storage, the Cache API, service
+goes, and a page open at the time is loaded again for the new person. Sign out (in the menu of
+the person's account: their initials at the very end of the top bar, on every page; and at the
+top of Settings) takes everything the page keeps but the theme (local and session storage, the Cache API, service
 workers and IndexedDB), and then goes to the sign-out address. A page left for another site is
 loaded again when Back brings it back, and a page left open after its person signed out
 elsewhere says so and shows nothing of theirs.
@@ -827,8 +828,8 @@ What is the server's, and only an admin changes: its name, the live text model a
 summary model. Nobody changes the library folder from the web UI, and nobody imports a file by
 its path on the server. Both would reach outside the person's space.
 
-**Admins** (people in the admins group) have a list on their Settings page of the spaces on
-the server: who each belongs to and when they were last here. From there an admin can give a
+**Admins** (people in the admins group) have a list on their Settings page (People) of the
+spaces on the server: who each belongs to and when they were last here. From there an admin can give a
 person a new pairing code (for a lost phone) or take their agent token back. The admin never
 sees a code or a token. An admin may open anybody's meeting, and its owner is shown that they
 did ([Sharing a meeting](#sharing-a-meeting)). The same is in the web UI's API:
@@ -1235,7 +1236,7 @@ sound alone where what is left stands above the room's own noise, and one record
 on both channels ([The microphone](#the-microphone)). Headphones are better all the same: none of the others
 reaches your microphone, and nothing of your voice is lost when you talk over somebody.
 
-**Your name.** Settings › *Your name* is what your voice is called in the meetings you record
+**Your name.** Settings › You › *Your name* is what your voice is called in the meetings you record
 here; without one it is "You". The name goes with your voice wherever the session goes: the
 transcript, the exports and the phone. Setting or changing it renames your voice in the meetings
 recorded before as well, except where you named that voice yourself.
@@ -1437,8 +1438,8 @@ Without CUDA, the CPU Parakeet is the default.
 model, the best one there is: Qwen3-ASR 1.7B where there is a GPU. It is the very model, loaded
 once, that transcribes the recording afterwards, so nothing is loaded twice and the live words
 come from the model the saved transcript will come from. Live lines need no word timing, so
-Qwen3-ASR's aligner is left out of it. `"liveModel"` in `config.json` (Settings › Live text
-while recording) names another model for it; unset, it is the default model. Without a GPU the
+Qwen3-ASR's aligner is left out of it. `"liveModel"` in `config.json` (Settings › Transcription ›
+Live text while recording) names another model for it; unset, it is the default model. Without a GPU the
 best model can't keep up with speech (Qwen3-ASR on a CPU runs at about real time), so live text
 is then the CPU Parakeet whatever is set, which there is the default model anyway.
 
@@ -2555,7 +2556,7 @@ session's, so the names are whatever the voices are called now.
 
 ## The recap
 
-With the summary model set up (Settings › Summaries for the phone), a session gets a recap: a
+With the summary model set up (Settings › Summaries), a session gets a recap: a
 title, a summary of a few sentences, the topics in order with the time each starts, the
 decisions made, the action items, and the questions left open. An action item has who is to do
 it (one or two of the session's voices, somebody named aloud, or nobody), the task, by when
@@ -2651,8 +2652,7 @@ renames them in place. Both tabs say when the summary waits for the session's ot
 being written, when it failed and why, and when the transcript or its speakers have changed
 since it was written, with a button to write it again; its foot says which model wrote it and
 when. A session has no Summary tab while the summary model isn't set up, unless it already has
-a summary. The switch for writing summaries by themselves is in Settings › Summaries for the
-phone.
+a summary. The switch for writing summaries by themselves is in Settings › Summaries.
 
 The model's server holds about 14.8 GB of GPU memory. How often the recap's items and their
 owners are right has not been measured on open data
@@ -2678,7 +2678,7 @@ and the slide that was up at the top of the panel beside the transcript as the r
   the processor, after every other job, the recap included, and changes neither the transcript
   nor the speakers, so the recap isn't written again for it. A recording that starts while it
   runs has the machine, as for the recap: the job stops, keeps nothing of what it did, and is
-  queued again. With the picture not kept (Settings › Who is who) there is nothing to find them
+  queued again. With the picture not kept (Settings › Voices) there is nothing to find them
   in.
 - **Finding them** (`slides.py`) knows no meeting app. It goes through the kept copy twice, in a
   grid of cells about 160 across.
@@ -2754,7 +2754,7 @@ What was measured of finding slides and reading their words, on what and how, is
 
 AI agents, Claude Code among them, can use the library through the
 [Model Context Protocol](https://modelcontextprotocol.io): read the meetings and do what the
-session page does that loses nothing. It is off until Settings › Agents (MCP) › "Let agents in"
+session page does that loses nothing. It is off until Settings › Phone and agents › "Let agents in"
 makes a token for them; the same place shows the address, the token and a command to paste,
 makes a new token (the old one stops working) and lets no agent in any more.
 
@@ -3227,14 +3227,29 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   writing the summary, as steps in the order they ran, each with its progress, model and time; a
   meeting at work, waiting or failed is open on its steps, a finished one is one row that opens
   with a click; cancel a step, or all of a meeting's waiting and running ones: a summary being
-  written stops at once, its model stopped with it), **Settings**
-  (computer name shown to the phone, your name for the meetings you record, default model, the
-  model for live text, library folder, model status and limitations, the summary model and whether
-  it summarizes a session by itself, Who is who: keeping a video's picture, the voice library and
-  the people in it, and whether agents are let in: [Agents (MCP)](#agents-mcp)).
+  written stops at once, its model stopped with it), **Settings**, in sections, one shown at a
+  time and each at an address of its own (`#/settings` for the first, `#/settings/<section>` for
+  the others), with a menu of them at the side that is a row of tabs on a narrow window: **You**
+  (who is signed in, with Sign out; your name for the meetings you record; names and terms),
+  **Transcription** (default model, the model for live text, and a line for each speech model
+  that opens on what it is and its limitations), **Voices** (Who is who: keeping a video's
+  picture and telling voices apart; the voice library, a line for each person that opens on
+  what is kept of them, the ways they are known, their picture, Rename and Delete),
+  **Summaries** (the summary model and whether it summarizes a session by itself), **Phone and
+  agents** (until when the pairing code works, and whether agents are let in:
+  [Agents (MCP)](#agents-mcp)), **People** (an admin's alone: everybody's space on the server)
+  and **This computer** (**This server** where people sign in: the name shown to the phone, the
+  library folder, the version). The Save of any section sends what changed in every section, so
+  a change left in a section not shown isn't lost; each section saved says so. A hint is a line,
+  with the rest of what there is to say under its "More".
+- **Your account**, on a server people sign in to: the person's initials at the very end of the
+  bar open its menu, with their name and username, whether they are an admin, the teams they are
+  in (the way to the Teams page), Settings, and **Sign out**. Escape, a click elsewhere or the
+  keyboard going on past it closes it; the arrow keys, Home and End go through it.
 - **Teams and sharing**, on a server people sign in to ([Each person's space](#each-persons-space));
   the single-user app shows none of it. **Teams** is the people icon at the end of the bar, and
-  Settings' top line says which teams the person is in, with a link to it. Each team says how
+  the menu of the person's account and Settings › You say which teams the person is in, with a
+  link to it. Each team says how
   many are in it and whether the person owns it; opened, it lists its people, its owners first.
   An owner adds a person found by name or username among the logins of the server (Enter adds
   the one person found for what is typed, and nobody where more than one is), makes somebody an
@@ -3424,11 +3439,13 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   which silences a shared tab, so the meeting's sound is a tone made in the page in its place.
 - `tools/signin_check.py`: the web UI of a server people sign in to, in headless Chrome (muted),
   with stand-ins for the provider and its tokens, and people taking turns on one browser profile.
-  It checks what a user and an admin see on Settings and Import, a user saving their own
+  It checks what a user and an admin see on Settings (its sections, People an admin's alone) and
+  Import and in the menu of their account (opened, gone through and closed with the keyboard
+  too), a user saving their own
   settings and letting their agents in, and an admin giving a person a new pairing code and
   taking their agent token back. Then what the browser keeps: each person's things kept under
   their own mark, gone when somebody else signs in on it and, with everything else the page
-  keeps, when they sign out; Sign out going where the server says; the Back button and the
+  keeps, when they sign out with the menu's Sign out; Sign out going where the server says; the Back button and the
   back/forward cache not bringing a signed-out person's page back. And a person's Jobs (their
   own, with how many are ahead of one that waits), until when their pairing code and agent token
   work, and their own glossary. Only oauth2-proxy's sign-out page is a stand-in; the server is
@@ -3445,7 +3462,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   its search too (nobody from what an earlier search found, nor where more than one is found);
   somebody in the team finding the meeting under "Shared with you" and changing its title and a
   line's words, without Delete, Share, Transcribe or saying who said a line; somebody it is shared with to view it, with nothing on its page to change it; an
-  admin opening it from a person's meetings on Settings, and its owner shown that he did; the
+  admin opening it from a person's meetings on Settings (People), and its owner shown that he did; the
   team's page left open when the share is taken away; and addresses under `#/shared/` that name no
   meeting, which are no page and ask for nothing. It records, so it
   is run under `flock /tmp/audiocool-browser-check.lock`. `--shots DIR` saves screenshots. Needs
@@ -3456,7 +3473,8 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   voice named and remembered in a meeting; the same voice in a dial-in, which is only asked about
   ("Is ... on a phone line?"), with Yes keeping it as how that person sounds on a phone line, and
   the voice's tag and sentence after; a voice that sounded different in a meeting's sound, named
-  and remembered in the page's own field; Settings with the person's ways and one forgotten; and
+  and remembered in the page's own field; Settings › Voices with the person's line, which opens
+  on their ways and stays open as the list is drawn again, and one way forgotten; and
   an editor of the dial-in, who sees none of the question, the names suggested, what remembers or
   the ways of sounding, and whom the server refuses them too. It doesn't record, so it can share
   the browser checks' lock (`flock -s /tmp/audiocool-browser-check.lock`). `--shots DIR` saves
@@ -3464,7 +3482,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 - `tools/cluster_check.py`: a person's whole way through a deployment in headless Chrome
   (muted), one profile throughout: sent to the provider, a password typed, a meeting recorded
   from the fake microphone (the public-domain JFK clip) and transcribed, a phone's meeting with a
-  photo, Sign out ending the provider's session and Back showing nothing of theirs, then the
+  photo, Sign out (in the menu of their account) ending the provider's session and Back showing nothing of theirs, then the
   next person on the same browser seeing none of the first one's meetings, ids or pictures, and
   somebody outside the users group refused. By default against the kind cluster
   (`deploy/kind`); `--stand-in` runs it against this checkout behind a stand-in for oauth2-proxy

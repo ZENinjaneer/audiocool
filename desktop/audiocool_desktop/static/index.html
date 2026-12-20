@@ -41,6 +41,12 @@
         <a href="#/settings" data-nav="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16.5 7H20M4 12h2.5M11 12h9M4 17h10M18.5 17H20"/><circle cx="14.2" cy="7" r="2.2"/><circle cx="8.8" cy="12" r="2.2"/><circle cx="16.2" cy="17" r="2.2"/></svg></a>
       </nav>
       <button class="icon-btn theme-btn" id="theme-btn" type="button" aria-label="Theme" title="Theme"></button>
+      <!-- Who is signed in, at the very end, on a server people sign in to: their initials, which
+           open the menu of their account with Sign out in it (app.js draws it). -->
+      <div class="account-box" id="account-box" hidden>
+        <button class="account-btn" id="account-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu"></button>
+        <div class="account-pop" id="account-pop" hidden></div>
+      </div>
     </div>
   </header>
   <main id="view" class="view" tabindex="-1"></main>

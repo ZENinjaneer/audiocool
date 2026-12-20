@@ -511,7 +511,7 @@ def test_a_recap_is_not_written_by_itself_without_the_model_or_when_that_is_swit
         transcribed(env)
         assert [job["kind"] for job in env.app.jobs.for_session(SID)] == ["transcribe"]
         made = recap_of(env)
-        assert (made["available"], made["possible"], made["why"]) == (False, False, "Gemma 4 26B isn't set up on this computer (Settings › Summaries for the phone).")
+        assert (made["available"], made["possible"], made["why"]) == (False, False, "Gemma 4 26B isn't set up on this computer (Settings › Summaries).")
         r = env.ui("POST", f"/sessions/{SID}/recap")
         assert r.status_code == 400 and r.json() == {"error": made["why"]}
         assert env.ui("POST", "/sessions/nope/recap").status_code == 404 and env.remote.post(f"/ui/api/sessions/{SID}/recap", headers={"X-AudioCool": "1"}).status_code == 403

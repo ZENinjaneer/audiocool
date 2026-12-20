@@ -193,6 +193,41 @@ svg { flex: none; }
   color: var(--muted); border: 1px solid var(--border); background: var(--bg-sunken);
 }
 .search input:focus ~ .search-kbd, .search input:not(:placeholder-shown) ~ .search-kbd { display: none; }
+/* Who is signed in (a server people sign in to): their initials at the end of the bar, and the
+   menu of their account under them. */
+.account-box { position: relative; flex: none; display: flex; }
+.account-btn {
+  width: 32px; height: 32px; padding: 0; border-radius: 50%; border: 1px solid transparent; cursor: pointer;
+  display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text);
+  font-size: 12.5px; font-weight: 700; letter-spacing: .02em; line-height: 1; transition: border-color .15s, box-shadow .15s;
+}
+.account-btn:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.account-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.account-btn:focus-visible { border-radius: 50%; }
+.account-btn svg, .account-face svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.account-pop {
+  position: absolute; right: 0; top: calc(100% + 8px); width: min(290px, calc(100vw - 24px)); z-index: 30; padding: 6px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg);
+}
+.account-who { display: flex; align-items: center; gap: 11px; padding: 8px 10px 12px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.account-face {
+  width: 38px; height: 38px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 14px; font-weight: 700; letter-spacing: .02em;
+}
+.account-face.big { width: 48px; height: 48px; font-size: 17px; }
+.account-names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.account-names strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-names .desc { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.account-pop [role="menuitem"] {
+  display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 0;
+  background: none; color: var(--text); text-align: left; cursor: pointer; font-weight: 500;
+}
+.account-pop [role="menuitem"]:hover, .account-pop [role="menuitem"]:focus-visible { background: var(--bg-hover); text-decoration: none; }
+.account-pop [role="menuitem"]:focus-visible { outline-offset: -2px; }
+.account-pop [role="menuitem"] > svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+.account-pop [role="menuitem"] > span { min-width: 0; }
+.account-pop .desc { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.account-pop .hr { height: 1px; background: var(--border); margin: 5px 4px; }
 
 /* ---- layout ----------------------------------------------------------------------------- */
 
@@ -260,8 +295,11 @@ p { margin: 0 0 10px; }
   background-repeat: no-repeat; background-position: right 10px center; }
 .input:focus, .select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .input.wide { width: 100%; }
-label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 560; }
-label.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
+/* A field: its name, a hint, and what is typed or picked. (In a div with a label for the field,
+   where there is a button in its hint.) */
+.field { display: flex; flex-direction: column; gap: 6px; }
+label.field, .field > label { font-weight: 560; }
+.field .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
 .toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--text-2); font-size: 13px; user-select: none; }
 .toggle input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 
@@ -978,21 +1016,68 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
 /* ---- settings --------------------------------------------------------------------------- */
 
 .settings { max-width: 760px; display: flex; flex-direction: column; gap: 18px; }
-.model-row { display: grid; grid-template-columns: 1fr auto; gap: 8px 14px; padding: 12px 0; border-top: 1px solid var(--border); }
-.model-row:first-of-type { border-top: 0; }
+/* Settings in sections: their menu at the side (a row of tabs on a narrow window), and the one
+   shown beside it, its cards one under the other. */
+.settings-page { display: grid; grid-template-columns: 184px minmax(0, 760px); gap: 28px; align-items: start; }
+.settings-nav { position: sticky; top: calc(var(--bar-h) + 22px); display: flex; flex-direction: column; gap: 2px; }
+.settings-nav a { padding: 8px 12px; border-radius: 8px; color: var(--text-2); font-weight: 550; white-space: nowrap; }
+.settings-nav a:hover { background: var(--bg-hover); color: var(--text); text-decoration: none; }
+.settings-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); }
+.settings-section, .settings-cards { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.settings-page .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
+.settings-page .card-title { display: flex; align-items: baseline; gap: 10px; }
+/* What there is to say beyond a hint's line, folded under its "More". */
+.fold .more-text { margin-top: 3px; }
+.link.more { font-size: inherit; margin-left: 2px; }
+/* A switch, with its hint set in under its words. */
+.switch { display: flex; flex-direction: column; gap: 3px; }
+.switch .toggle { align-items: flex-start; font-size: 14px; color: var(--text); font-weight: 560; }
+.switch .toggle input { margin-top: 2px; }
+.switch .hint { margin-left: 22px; }
+/* Who is signed in, at the top of You. */
+.signed-in { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.signed-in > .grow { min-width: 180px; }
+.signed-in-name { font-weight: 650; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* A speech model in a line, opening on what it is and its limitations. */
+.model-list { display: flex; flex-direction: column; }
+.model-row { border-top: 1px solid var(--border); }
+.model-row:first-child { border-top: 0; }
+.model-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 0; }
+summary.model-line { cursor: pointer; list-style: none; }
+summary.model-line::-webkit-details-marker { display: none; }
+.model-name { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; }
+.model-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.model-line > svg, .person-line > svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s ease; }
+details[open] > .model-line > svg, details[open] > .person-line > svg { transform: rotate(180deg); }
+.model-more { padding: 0 0 12px; }
 .model-row .limits { margin: 6px 0 0; padding-left: 18px; }
 .model-row .limits li { margin: 2px 0; }
-.people .model-row:first-of-type { border-top: 1px solid var(--border); }
-/* A person of the voice library: their picture beside their name (an empty place where they have
-   none, so that the names line up), and under it where it is from and the way to forget it. */
-.person-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
-.person-main > div { min-width: 0; }
+/* A person of the voice library in a line: their picture (an empty place where they have none, so
+   that the names line up), their name, and how much is kept of them; it opens on the rest. */
+.people { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.person { border-bottom: 1px solid var(--border); }
+.person:last-child { border-bottom: 0; }
+.person-line { display: grid; grid-template-columns: 36px minmax(0, max-content) minmax(140px, 1fr) 16px; align-items: center; gap: 2px 12px; padding: 9px 4px; cursor: pointer; list-style: none; border-radius: 8px; }
+.person-line::-webkit-details-marker { display: none; }
+.person-line:hover { background: var(--bg-hover); }
+.person-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.person-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-count { color: var(--muted); font-size: 13px; text-align: right; }
+.person-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 4px 14px 52px; }
+.person-kv { gap: 6px 14px; }
+.person-kv ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .person-face { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; object-fit: cover; background: var(--bg-sunken); border: 1px solid var(--border); }
 .person-face.none { background: none; border-style: dashed; }
-.person-picture { margin-top: 3px; }
-.person-picture .link, .person-voice .link { font-size: 12.5px; }
+.person-picture .link, .person-voice .link, .person-profiles .link { font-size: 12.5px; }
 /* Somebody kept by samples that don't come to enough to recognize them yet: said in the warning's colour. */
-.person-standing { margin-top: 2px; color: var(--warn); }
+.person-standing { color: var(--warn); }
+/* An admin's list of the people on the server: who, when last here, and what can be done. */
+.accounts { display: flex; flex-direction: column; }
+.account { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid var(--border); }
+.account:first-child { border-top: 0; padding-top: 4px; }
+.account-top { display: flex; align-items: flex-start; gap: 8px 14px; flex-wrap: wrap; }
+.account-top > .grow { min-width: 200px; }
+.account-acts { gap: 6px; }
 
 /* ---- teams and sharing (only on a server people sign in to) ----------------------------- */
 
@@ -1089,8 +1174,18 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .job { grid-template-columns: 100px minmax(0, 1fr) 80px; }
   .job .c-model, .job .c-time { display: none; }
 }
+@media (min-width: 821px) and (max-width: 960px) {
+  /* Between the narrow bar and a wide one, all that is in the bar (the menu of a person's account
+     at its end too) has room only without the brand's "Desktop" and with a smaller search box,
+     without its "/": else the bar ran past the window's edge, the account with it, at 821 to 907 px. */
+  .brand-sub { display: none; }
+  .search { min-width: 110px; }
+  .search input { padding-right: 10px; }
+  .search-kbd { display: none; }
+}
 @media (max-width: 820px) {
-  .topbar { position: static; }
+  /* Not kept at the top here, but still above the page, so that the account's menu opens over it. */
+  .topbar { position: relative; }
   /* Two rows: the brand and the tools, then the pages across the width. */
   .topbar-inner { padding: 6px 14px 0; gap: 2px 4px; position: relative; flex-wrap: wrap; }
   .brand { margin-right: auto; }
@@ -1120,6 +1215,17 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .lib-filter { flex: 1 1 100%; order: 3; }
   .pair { grid-template-columns: 1fr; justify-items: center; text-align: center; }
   .code { font-size: 32px; }
+  /* Settings: the sections as a row of tabs over the one shown, kept at the top. */
+  .settings-page { display: block; }
+  .settings-nav {
+    top: 0; z-index: 9; flex-direction: row; gap: 0; overflow-x: auto; scrollbar-width: none; margin: -6px -14px 14px; padding: 0 8px;
+    border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-nav a { flex: none; padding: 10px 10px 9px; border-radius: 0; border-bottom: 2px solid transparent; }
+  .settings-nav a:hover { background: none; }
+  .settings-nav a[aria-current="page"] { background: none; border-bottom-color: var(--accent); }
+  .settings-nav.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
 }
 @media (max-width: 560px) {
   :root { --dock-h: 92px; }
@@ -1173,4 +1279,20 @@ pre.cmd { background: var(--bg-sunken); border: 1px solid var(--border); border-
   .line-pop { right: -10px; }
   .split-btn { flex: 1 1 100%; min-width: 0; }
   .split-btn .select { flex: 1; min-width: 0; width: 0; }
+  /* A person of the voice library: how much is kept of them under their name, and what opens
+     under that across the width. */
+  .person-line { grid-template-columns: 36px minmax(0, 1fr) 16px; }
+  .person-name { flex-wrap: wrap; row-gap: 2px; }
+  .person-name strong { white-space: normal; overflow-wrap: anywhere; }
+  .person-count { grid-column: 2; grid-row: 2; text-align: left; font-size: 12.5px; }
+  .person-line > svg { grid-column: 3; grid-row: 1 / span 2; }
+  .person-body { padding-left: 4px; }
+  .person-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .person-kv dd + dt { margin-top: 8px; }
+}
+@media (max-width: 389px) {
+  /* Signed in, the bar's first row also has Teams and the person's initials, which leave no room
+     for the brand's name below a 390-pixel phone: the brand is its mark alone, so that the row
+     keeps to one line. */
+  .topbar-inner:has(> .account-box:not([hidden])) .brand-name { display: none; }
 }

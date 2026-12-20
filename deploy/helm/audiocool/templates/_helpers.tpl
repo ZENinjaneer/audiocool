@@ -73,7 +73,7 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | replace 
 {{- if .Values.auth.oidc.issuerUrl -}}true{{- end -}}
 {{- end -}}
 
-{{/* Where the page's Sign out link goes: app.signOutUrl, or the proxy's sign-out, which ends the
+{{/* Where the page's Sign out goes: app.signOutUrl, or the proxy's sign-out, which ends the
      provider's session too (oauth2Proxy.endProviderSession) and then goes back to the page. */}}
 {{- define "audiocool.signOutUrl" -}}
 {{- if .Values.app.signOutUrl -}}

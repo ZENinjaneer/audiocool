@@ -49,7 +49,7 @@ def main() -> int:
         ("search", f"#/search?q={args.query}", ".hit"),
         ("pair", "#/pair", ".qr-box svg"),
         ("import", "#/import", ".drop"),
-        ("settings", "#/settings", ".model-row"),
+        ("settings", "#/settings/transcription", ".model-row"),
     ]
     busy = [("library", "#/library", ".session-card"), ("jobs", "#/jobs", ".job")]
     errors: list[str] = []

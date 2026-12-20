@@ -44,7 +44,7 @@ app:
   # through the browser for this many days (AUDIOCOOL_TOKENS_LAPSE_DAYS), and at once when a
   # browser sign-in shows they have left auth.oidc.usersGroup.
   tokensLapseDays: 30
-  # Where the page's Sign out link goes (AUDIOCOOL_SIGNOUT_URL). Empty: the proxy's sign-out,
+  # Where the page's Sign out goes (AUDIOCOOL_SIGNOUT_URL). Empty: the proxy's sign-out,
   # <public address>/oauth2/sign_out, which ends the provider's session too
   # (oauth2Proxy.endProviderSession) and goes back to the page, which then asks for a password.
   signOutUrl: ""

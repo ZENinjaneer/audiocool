@@ -23,7 +23,8 @@ check goes through:
    phone line, confirmed;
 4. a third meeting, where her voice sounded different in a meeting's sound, named and
    remembered in the page's own field: what the page says, and the tag;
-5. Ada's Settings: Hedy's three ways, with the meeting each came from, and one forgotten;
+5. Ada's Settings, Voices: Hedy's line in the voice library, which opens on her three ways, with
+   the meeting each came from, and stays open as the list is drawn again; one way forgotten;
 6. Grace's page again: the name Ada gave the voice, and still nothing of the voice library.
 
 The people, their meetings and their sound are invented or generated here.
@@ -312,16 +313,33 @@ def main() -> int:
         shot(ada, "owner-sounded-different-in-a-meeting.png")
 
         print("5. Ada's Settings", flush=True)
-        go(ada, "#/settings", "document.querySelector('#who .person-profiles') !== null")
-        line = ada.text("#who .person-profiles")
-        check(line.startswith("Known 3 ways:") and "in a meeting (Standup" in line and "on a phone line (Dial-in" in line
-              and "in a meeting, sounding different (Retro" in line and line.count("forget") == 3, f"her three ways, with their meetings ({line!r})")
-        ada.js("document.querySelector('#who .person-profiles').scrollIntoView({block: 'center'})")
+        go(ada, "#/settings/voices", "document.querySelector('#who .person-profiles') !== null && !document.querySelector('.settings-section[data-section=\"voices\"]').hidden")
+        row = f"#who details.person[data-person='{hedy()['id']}']"
+        count = ada.text(f"{row} .person-count")
+        check(count.startswith("3 voiceprints, ") and count.endswith(" of speech, known 3 ways") and ada.js(f"document.querySelector({row!r}).open") is False,
+              f"her line in the voice library, closed: what is kept of her, and that she is known 3 ways ({count!r})")
+        ada.click(f"{row} summary")
+        wait(ada, f"document.querySelector({row!r}).open", what="her line open")
+        line = ada.text(f"{row} .person-profiles")
+        check("in a meeting: Standup (" in line and "on a phone line: Dial-in (" in line and "in a meeting, sounding different: Retro (" in line
+              and line.count("forget") == 3, f"opened, her three ways, with their meetings ({line!r})")
+        # Drawn again (a switch of the page's changed), her line stays open.
+        kept_screen = ask(ADA, "GET", "/ui/api/settings")["keepScreen"]
+        for flipped in (not kept_screen, kept_screen):  # (and the switch back as it was)
+            ada.click("#keep-screen")
+            deadline = time.monotonic() + 10
+            while ask(ADA, "GET", "/ui/api/settings")["keepScreen"] != flipped and time.monotonic() < deadline:
+                time.sleep(0.1)
+            time.sleep(0.6)  # (the list drawn again after the switch is saved)
+            check(ada.js(f"document.querySelector({row!r}).open") is True and ada.js("document.querySelector('#keep-screen').checked") is flipped,
+                  f"the switch saved ({'on' if flipped else 'off'}), the list drawn again, and her line stays open")
+        ada.js(f"document.querySelector({row + ' .person-profiles'!r}).scrollIntoView({{block: 'center'}})")
         shot(ada, "settings-ways.png")
-        ada.click("#who [data-forget-profile][data-band='on a phone line']")
-        wait(ada, "(document.querySelector('#who .person-profiles') || {textContent: ''}).textContent.trim().startsWith('Known 2 ways')", what="the way forgotten")
-        line = ada.text("#who .person-profiles")
-        check("on a phone line" not in line and "Standup" in line and "Retro" in line, f"forgotten, and the others kept ({line!r})")
+        ada.click(f"{row} [data-forget-profile][data-band='on a phone line']")
+        wait(ada, f"(document.querySelector({row + ' .person-count'!r}) || {{textContent: ''}}).textContent.trim().endsWith('known 2 ways')", what="the way forgotten")
+        line = ada.text(f"{row} .person-profiles")
+        check("on a phone line" not in line and "Standup" in line and "Retro" in line and ada.js(f"document.querySelector({row!r}).open") is True,
+              f"forgotten, the others kept, and her line still open ({line!r})")
         ways = hedy()["profiles"]
         check([w["band"] for w in ways] == ["wide", "wide"] and hedy()["recognized"], f"in the voice library too, and she is still recognized ({ways})")
         shot(ada, "settings-way-forgotten.png")

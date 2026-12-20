@@ -61,6 +61,8 @@
     team: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.6a3.2 3.2 0 0 1 0 5.8M17.5 14a6 6 0 0 1 3.5 5.5"/></svg>',
     share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.3 10.8 7.4-4.1M8.3 13.2l7.4 4.1"/></svg>',
     lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24"><path d="M4 7h8M16.5 7H20M4 12h2.5M11 12h9M4 17h10M18.5 17H20"/><circle cx="14.2" cy="7" r="2.2"/><circle cx="8.8" cy="12" r="2.2"/><circle cx="16.2" cy="17" r="2.2"/></svg>',
+    signout: '<svg viewBox="0 0 24 24"><path d="M10 4.5H7A2.5 2.5 0 0 0 4.5 7v10A2.5 2.5 0 0 0 7 19.5h3"/><path d="M14.5 8 18.5 12l-4 4M18.5 12H9.5"/></svg>',
   };
   const icon = (name) => raw(ICONS[name] || '');
 
@@ -324,12 +326,13 @@
   }
 
   /** What a person had on the page goes from it as it is left (signed in only): what is on
-   * the screen, the search, and the recording in the player. Nothing of theirs is then left in
-   * the page a browser keeps for its Back button. */
+   * the screen, the search, the menu of their account, and the recording in the player.
+   * Nothing of theirs is then left in the page a browser keeps for its Back button. */
   function leavePage() {
     $('#view').innerHTML = '';
     $('#search-input').value = '';
     $('#toasts').innerHTML = '';
+    drawAccount(null);
     const player = $('#audio');
     try { player.pause(); player.removeAttribute('src'); delete player.dataset.src; player.load(); } catch (e) { /* not playing */ }
   }
@@ -369,8 +372,9 @@
     const badge = $('#jobs-badge');
     badge.hidden = !INFO.activeJobs;
     badge.textContent = INFO.activeJobs || '';
-    // (Teams are only on a server people sign in to.)
+    // (Teams are only on a server people sign in to, and so is the menu of a person's account.)
     $('#teams-nav').hidden = !INFO.signedIn;
+    drawAccount(INFO.signedIn);
     return INFO;
   }
   // (Once at the start as well: signed in, what anybody else kept in this browser goes as soon
@@ -382,7 +386,7 @@
   // Router
 
   const view = $('#view');
-  let page = null; // { name, key, cleanup, update }
+  let page = null; // { name, key, cleanup, update, sections }
   const routes = {};
 
   function parseHash() {
@@ -397,7 +401,10 @@
     const r = parseHash();
     const key = `${r.name}/${r.args.join('/')}`;
     $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name || ((r.name === 'session' || r.name === 'shared') && a.dataset.nav === 'library')));
-    if (page && page.key === key && page.update) { page.update(r); return; }
+    openAccount(false);
+    // A page with addresses of its own under its name (``sections``: Settings, a section at each)
+    // shows another of them itself, without being drawn again.
+    if (page && page.update && (page.key === key || (page.sections && page.name === r.name))) { page.key = key; page.update(r); return; }
     if (page && page.cleanup) page.cleanup();
     closeMenus();
     if (r.name !== 'search' && document.activeElement !== searchInput) searchInput.value = '';
@@ -721,6 +728,129 @@
    * was chosen for who can see it then (the value of shareChoices). Its page asks again (once). */
   let justRecorded = null;
   function recorded(sessionId, choice) { justRecorded = sessionId ? { sessionId, choice: choice || '' } : null; }
+
+  // ---------------------------------------------------------------------------------------
+  // The account menu: on a server people sign in to
+  //
+  // At the end of the top bar, on every page: the initials of who is signed in, on a button that
+  // opens the menu of their account. It says who they are (their name and username, and whether
+  // they are an admin) and which teams they are in, and has the way to the Teams page, Settings
+  // and Sign out. It is drawn from what the server says of them (``signedIn`` of /info, asked
+  // every few seconds), and goes with whatever else of theirs is on the page as it is left or as
+  // they are found to be signed out (leavePage). The single-user app has none.
+
+  /** A person's initials, for the button of their account: the first letters of the first and
+   * the last word of their name ("Ada Lovelace": "AL", "Ada": "A"), or where it has none, of the
+   * first and the last part of their username ("ada.lovelace": "AL"; an address by the part
+   * before its @). A word that doesn't begin with a letter or a figure, "(she/her)" say, is
+   * passed over. '' where there is neither. */
+  function initials(name, username) {
+    const firsts = (text, apart) => String(text || '').normalize('NFC').split(apart).map((w) => (w.match(/^[\p{L}\p{N}]/u) || [''])[0]).filter(Boolean);
+    let got = firsts(name, /\s+/);
+    if (!got.length) got = firsts(String(username || '').split('@')[0], /[\s._-]+/);
+    // (A letter whose capital is two, as ß's is, stays as it is.)
+    const capital = (c) => (c.toUpperCase().length === c.length ? c.toUpperCase() : c);
+    return got.filter((c, i) => i === 0 || i === got.length - 1).map(capital).join('');
+  }
+
+  /** The menu of a person's account (``me``: ``signedIn`` of /info; ``about``: the rest of the
+   * answer): who they are, the teams they are in, in a few words, as the way to the Teams page,
+   * Settings, and Sign out, which goes where the server says (signOutUrl). */
+  function accountMenu(me, about) {
+    return html`<div class="account-who" id="account-who">
+        <span class="account-face" aria-hidden="true">${initials(me.name, me.username) || icon('user')}</span>
+        <span class="account-names"><strong>${me.name || me.username || 'You'}</strong>${me.name && me.username || me.admin ? html` <span class="desc">${me.name ? me.username || '' : ''}${me.admin ? html` <span class="badge accent">Admin</span>` : ''}</span>` : ''}</span></div>
+      <div role="menu" id="account-menu" aria-labelledby="account-who">
+        <a role="menuitem" href="#/teams" id="account-teams">${icon('team')}<span>Teams <span class="desc">You are ${groupsWords(myGroups({ signedIn: me }).filter((g) => g.team))}</span></span></a>
+        <a role="menuitem" href="#/settings" id="account-settings">${icon('sliders')}<span>Settings</span></a>
+        <div class="hr" role="separator"></div>
+        <button role="menuitem" type="button" id="sign-out" data-href="${signOutUrl(me, about)}">${icon('signout')}<span>Sign out</span></button>
+      </div>`;
+  }
+
+  const accountBox = $('#account-box'), accountBtn = $('#account-btn'), accountPop = $('#account-pop');
+  /** What the account's menu was last drawn from. It is drawn again only when that changes: the
+   * server is asked every few seconds, and the keyboard's place in the menu would go each time. */
+  let accountDrawn = '';
+  /** Draws the button and the menu of the account of ``me`` (``signedIn`` of /info), or takes
+   * them away (null: nobody is signed in, or the person has been signed out). */
+  function drawAccount(me) {
+    const from = me ? JSON.stringify([me.name, me.username, me.admin, signOutUrl(me, INFO), myGroups({ signedIn: me }).filter((g) => g.team)]) : '';
+    if (from === accountDrawn) return;
+    accountDrawn = from;
+    const open = !!me && !accountPop.hidden;
+    // (The item the keyboard is on, if it is in the menu: it is there again once drawn, or the
+    // button is, should the menu go.)
+    const had = accountPop.contains(document.activeElement) ? document.activeElement.id || 'account-btn' : '';
+    openAccount(false);
+    accountBox.hidden = !me;
+    if (!me) {
+      accountBtn.textContent = '';
+      accountBtn.removeAttribute('aria-label');
+      accountBtn.removeAttribute('title');
+      accountPop.innerHTML = '';
+      return;
+    }
+    const who = `${me.name || me.username || 'You'}${me.name && me.username ? ` (${me.username})` : ''}`;
+    accountBtn.innerHTML = out(initials(me.name, me.username) || icon('user'));
+    accountBtn.setAttribute('aria-label', `Your account: ${who}`);
+    accountBtn.title = `Your account: ${who}`;
+    accountPop.innerHTML = out(accountMenu(me, INFO));
+    if (open) openAccount(true);
+    if (had) (document.getElementById(had) || accountBtn).focus();
+  }
+  /** The items of the account's menu, in order. */
+  const accountItems = () => $$('[role="menuitem"]', accountPop);
+  /** Opens the account's menu, or closes it. Opened from the keyboard, its first item has the
+   * keyboard (``focus`` 'first'), or its last ('last'). */
+  function openAccount(open, focus = null) {
+    if (open && accountBox.hidden) return;
+    accountPop.hidden = !open;
+    accountBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const items = open && focus ? accountItems() : [];
+    if (items.length) items[focus === 'last' ? items.length - 1 : 0].focus();
+  }
+  // (A click with no detail is one the keyboard made, with Enter or Space.)
+  accountBtn.addEventListener('click', (e) => { const open = accountPop.hidden; openAccount(open, open && e.detail === 0 ? 'first' : null); });
+  accountBtn.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    e.stopPropagation();
+    openAccount(true, e.key === 'ArrowUp' ? 'last' : 'first');
+  });
+  // In the menu the arrows, Home and End go from item to item, and Space opens a link as Enter
+  // does; none of them is left for the page under it (which would scroll a transcript, say).
+  accountPop.addEventListener('keydown', (e) => {
+    const items = accountItems(), at = items.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (to !== undefined && items.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      items[(to + items.length) % items.length].focus();
+    } else if (e.key === ' ' && at >= 0 && items[at].tagName === 'A') {
+      e.preventDefault();
+      e.stopPropagation();
+      items[at].click();
+    }
+  });
+  accountPop.addEventListener('click', (e) => {
+    const item = e.target.closest('[role="menuitem"]');
+    if (!item) return;
+    openAccount(false);
+    if (item.id === 'sign-out') signOut(item.dataset.href);
+  });
+  // Escape closes it (the keyboard goes back to its button), and so does a click anywhere else,
+  // or the keyboard going on past it.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || accountPop.hidden) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const inside = accountBox.contains(document.activeElement);
+    openAccount(false);
+    if (inside) accountBtn.focus();
+  }, true);
+  document.addEventListener('click', (e) => { if (!accountPop.hidden && !accountBox.contains(e.target)) openAccount(false); });
+  accountBox.addEventListener('focusout', (e) => { if (!accountPop.hidden && e.relatedTarget && !accountBox.contains(e.relatedTarget)) openAccount(false); });
 
   // ---------------------------------------------------------------------------------------
   // Library
@@ -4191,7 +4321,7 @@
       <div style="margin-top:14px"><label class="toggle"><input type="checkbox" id="auto" checked>Transcribe audio and video files as they are imported (with the default model)</label></div>
       <section class="card card-pad" style="margin-top:18px" ${signedIn ? 'hidden' : ''}>
         <h2>Or use the backup folder as the library</h2>
-        <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings">Settings</a>. Current library: <span class="mono">${s.library}</span></p>
+        <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings/about">Settings</a>. Current library: <span class="mono">${s.library}</span></p>
       </section>`);
     const drop = $('#drop', el), file = $('#file', el), auto = $('#auto', el);
     /** Shows the session a file became, unless this page was left in the meantime. */
@@ -4265,28 +4395,38 @@
 
   /** When a person's pairing code or agent token stops working, in words (``codesLapseAt`` in
    * ``signedIn``, the moment in ms the server gives where they lapse: once the person hasn't
-   * signed in through the browser for a while), with what puts it off. '' where it doesn't lapse. */
-  function lapseWords(at, what) {
+   * signed in through the browser for a while), as a line and the rest, with what puts it off:
+   * [line, rest]. null where it doesn't lapse. */
+  function lapseParts(at, what) {
     const ms = typeof at === 'number' ? at : NaN;
-    if (!Number.isFinite(ms)) return '';
-    if (ms <= Date.now()) return `${what} has stopped working (since ${fmtDate(ms)}).`;
+    if (!Number.isFinite(ms)) return null;
+    if (ms <= Date.now()) return [`${what} has stopped working (since ${fmtDate(ms)}).`, ''];
     const days = Math.ceil((ms - Date.now()) / 86400000);
-    return `${what} works until ${fmtDate(ms)} (${days === 1 ? 'a day' : `${days} days`} from now). Each time you sign in here through the browser, that is put off again; without that, it stops working then. It stops at once if a sign-in shows that your account may no longer use this server.`;
+    return [`${what} works until ${fmtDate(ms)} (${days === 1 ? 'a day' : `${days} days`} from now).`,
+      'Each time you sign in here through the browser, that is put off again; without that, it stops working then. It stops at once if a sign-in shows that your account may no longer use this server.'];
+  }
+  /** The same in a few sentences; '' where it doesn't lapse. */
+  function lapseWords(at, what) {
+    const parts = lapseParts(at, what);
+    return parts ? parts.filter(Boolean).join(' ') : '';
   }
 
   /** For an admin's list of people: whether a person's pairing code and agent token work, in
    * words, from what the server says of each (``refusedAt``: when a browser sign-in of theirs
    * was refused, which stopped them at once; ``lapsesAt``: when they stop, or stopped, without a
    * browser sign-in; ``lapsed``: whether they have stopped now, by the server's clock;
-   * ``browserAt``: the last one). '' where nothing is known or they don't lapse. */
+   * ``browserAt``: the last one): a line and the rest, [line, rest]. null where nothing is known
+   * or they don't lapse. */
   function accountCodesWords(a) {
     if (typeof a.refusedAt === 'number') {
-      return `Their pairing code and agent token stopped working on ${fmtDateTime(a.refusedAt)}: their sign-in through the browser was refused, as their account isn't in the users group any more. They work again once a sign-in of theirs is let in.`;
+      return [`Their pairing code and agent token stopped working on ${fmtDateTime(a.refusedAt)}: their sign-in through the browser was refused.`,
+        'Their account isn\'t in the users group any more. They work again once a sign-in of theirs is let in.'];
     }
-    if (typeof a.lapsesAt !== 'number') return '';
+    if (typeof a.lapsesAt !== 'number') return null;
     const since = typeof a.browserAt === 'number' ? `since ${fmtDate(a.browserAt)}` : 'since their space was made';
-    if (a.lapsed === true) return `Their pairing code and agent token stopped working on ${fmtDate(a.lapsesAt)}: they haven't signed in through the browser ${since}. They work again once they do.`;
-    return `Their pairing code and agent token work until ${fmtDate(a.lapsesAt)} (last signed in through the browser ${typeof a.browserAt === 'number' ? fmtDate(a.browserAt) : 'never; counted from when their space was made'}). Each sign-in through the browser puts that off.`;
+    if (a.lapsed === true) return [`Their pairing code and agent token stopped working on ${fmtDate(a.lapsesAt)}: they haven't signed in through the browser ${since}.`, 'They work again once they do.'];
+    return [`Their pairing code and agent token work until ${fmtDate(a.lapsesAt)}.`,
+      `Last signed in through the browser: ${typeof a.browserAt === 'number' ? fmtDate(a.browserAt) : 'never; counted from when their space was made'}. Each sign-in through the browser puts that off.`];
   }
 
   /** When the signed-in person's codes lapse (ms), from what the server said of them; null otherwise. */
@@ -4599,48 +4739,206 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
 
   // ---------------------------------------------------------------------------------------
   // Settings
+  //
+  // In sections, one shown at a time, each at an address of its own (#/settings for the first,
+  // #/settings/<key> for any other), with a menu of them at the side that is a row of tabs on a
+  // narrow window. Every section is drawn as the page opens, and going to another only shows it:
+  // nothing typed in one goes by looking at another. A section's form saves its own fields, and
+  // of those only what changed. A hint is a line, with the rest of what there is to say folded
+  // under its "More"; the voice library is a line for each person, which opens on the rest.
 
-  routes.settings = async (el) => {
+  /** The sections of Settings a person gets, in the order of the menu, as [key, name]: People
+   * (the spaces on the server) is an admin's alone, and what is the computer's is called This
+   * server where people sign in to it. ``signedIn``: of /info or /settings (null on the
+   * single-user app). */
+  function settingsSections(signedIn) {
+    return [['you', 'You'], ['transcription', 'Transcription'], ['voices', 'Voices'], ['summaries', 'Summaries'], ['phone', 'Phone and agents'],
+      ...(signedIn && signedIn.admin ? [['people', 'People']] : []), ['about', signedIn ? 'This server' : 'This computer']];
+  }
+  /** Where a section of Settings is (``key``, of the person's ``sections``): the first at
+   * #/settings, any other at #/settings/<key>. */
+  function settingsHash(key, sections) {
+    return key === sections[0][0] ? '#/settings' : `#/settings/${encodeURIComponent(key)}`;
+  }
+  /** The section an address of Settings shows (``args``, parseHash's after "settings"): the one it
+   * names, of the person's ``sections``; the first for #/settings and for any address that names
+   * none of theirs (People, say, for somebody who isn't an admin). */
+  function settingsShown(args, sections) {
+    const named = Array.isArray(args) && args.length === 1 ? args[0] : null;
+    return (sections.find(([key]) => key === named) || sections[0])[0];
+  }
+  /** The fields each section's form saves, by the names /ui/api/settings has for them. */
+  const SECTION_FIELDS = { you: ['yourName', 'glossary'], transcription: ['defaultModel', 'liveModel'], about: ['name', 'library'] };
+  /** What saving a section sends: of its fields (``keys``), those whose value in the form
+   * (``now``) isn't the one saved (``saved``). Nothing of another section's, changed or not. */
+  function sectionChanges(now, saved, keys) {
+    return Object.fromEntries(keys.filter((k) => Object.prototype.hasOwnProperty.call(now, k) && now[k] !== saved[k]).map((k) => [k, now[k]]));
+  }
+  /** What a Save in any section of Settings sends: what changed in every section (sectionChanges
+   * of all their fields), as the page's one Save did before it had sections, so that a change
+   * left in a section not shown isn't lost; and the sections it is in (``sections``, in the
+   * menu's order), each of which then says it is saved. */
+  function settingsChanges(now, saved) {
+    const changes = sectionChanges(now, saved, Object.values(SECTION_FIELDS).flat());
+    const has = (k) => Object.prototype.hasOwnProperty.call(changes, k);
+    return { changes, sections: Object.keys(SECTION_FIELDS).filter((key) => SECTION_FIELDS[key].some(has)) };
+  }
+
+  /** A hint of a line, with the rest of what there is to say (``rest``, if any) folded under it
+   * and opened by its "More" (``id`` names it; ``open``: whether it is open). Its line is at
+   * #hint-<id>, for a field to be described by. ``cls``: the class of its words. */
+  function foldHint(id, line, rest, open = false, cls = 'hint') {
+    if (!rest) return html`<div class="${cls}" id="hint-${id}">${line}</div>`;
+    return html`<div class="fold"><div class="${cls}" id="hint-${id}">${line} <button class="link more" type="button" data-more="${id}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="more-${id}">${open ? 'Less' : 'More'}</button></div>
+      <div class="${cls} more-text" id="more-${id}" ${open ? '' : 'hidden'}>${rest}</div></div>`;
+  }
+
+  /** How much of a voice's speech there is (seconds), rounded down to the second as everything
+   * of a voice's is (wholeSeconds): "45 s", "4 min 10 s", "1 h 5 min". */
+  function speechLength(seconds) {
+    const t = wholeSeconds(seconds), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+    if (t < 60) return `${t} s`;
+    if (!h) return sec ? `${m} min ${sec} s` : `${m} min`;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  /** A person of the voice library in a line (``p``, of /ui/api/people), as their row in Settings
+   * says it while it is closed: what is kept of their voice and how much speech that is, and the
+   * ways it is known where there is more than one, or the one isn't a meeting's sound: "3
+   * voiceprints, 2 samples, 4 min 10 s of speech, known 2 ways". */
+  function voiceLine(p) {
+    const prints = (p.prints || []).length, samples = (p.samples || []).length, ways = Array.isArray(p.profiles) ? p.profiles : [];
+    const known = ways.length > 1 ? `known ${ways.length} ways` : ways.length === 1 && ways[0].band !== 'wide' ? `known ${BAND_ON[ways[0].band] || 'one way'}` : '';
+    return [prints ? plural(prints, 'voiceprint') : '', samples ? plural(samples, 'sample') : '', `${speechLength(p.seconds)} of speech`, known].filter(Boolean).join(', ');
+  }
+
+  routes.settings = async (el, r) => {
+    // (Left while the server was being asked, the page draws nothing: what is shown, and its
+    // address, are the page gone to.)
+    const here = page;
     const [s, info] = await Promise.all([api('/settings'), loadInfo()]);
+    if (page !== here) return null;
     // Signed in to a server that several people use, what is the server's (its name, the model
     // for live text, the summary model) is an admin's to change, and the library folder nobody's.
     const me = s.signedIn, admin = !me || me.admin;
     const servers = admin ? '' : 'disabled';
     // Signed in, the glossary is the person's own, among their settings (when the server has it there).
     const hasGlossary = Object.prototype.hasOwnProperty.call(s, 'glossary');
+    const sections = settingsSections(me);
+    const opened = new Set(); // the folds that are open (foldHint's ids): they stay open as their part of the page is drawn again
+    const fold = (id, line, rest, cls) => foldHint(id, line, rest, opened.has(id), cls);
+    // A speech model in a line: its name and what it runs on; what it is and what to know of it folded under that.
+    const modelRow = (m) => {
+      const limits = Array.isArray(m.limitations) ? m.limitations : [];
+      const head = html`<span class="model-name"><strong>${m.name}</strong>${m.default ? html` <span class="badge accent">default</span>` : ''}</span>
+        <span class="model-badges">${limits.length ? html`<span class="muted small">${plural(limits.length, 'limitation')}</span>` : ''}${m.loaded ? html`<span class="badge ok">loaded</span>` : ''}<span class="badge">${icon('chip')}${m.device === 'cuda' ? 'GPU' : 'CPU'}</span>${m.status ? html`<span class="badge ${m.status === 'ready' ? '' : 'warn'}">${m.status === 'ready' ? 'downloaded' : m.status}</span>` : ''}</span>`;
+      if (!m.description && !limits.length) return html`<div class="model-row" data-model="${m.id}"><div class="model-line">${head}</div></div>`;
+      return html`<details class="model-row" data-model="${m.id}"><summary class="model-line">${head}${icon('down')}</summary>
+        <div class="model-more">${m.description ? html`<div class="muted small">${m.description}</div>` : ''}${limits.length ? html`<ul class="limits muted small">${limits.map((x) => html`<li>${x}</li>`)}</ul>` : ''}</div></details>`;
+    };
     el.innerHTML = out(html`
-      <div class="page-head"><div><h1>Settings</h1><div class="sub">AudioCool Desktop ${info.version} · API ${info.apiVersion}${me ? html` · signed in as ${me.name || me.username}${me.admin ? ' (admin)' : ''}, <a href="#/teams" id="my-teams">${groupsWords(myGroups(s).filter((g) => g.team))}</a> · <a href="${signOutUrl(me, s)}" id="sign-out">Sign out</a>` : ''}</div></div></div>
-      <form class="settings" id="form">
-        <section class="card card-pad stack">
-          <label class="field">Computer name<span class="hint">Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}</span>
-            <input class="input" id="name" value="${s.name}" maxlength="60" ${servers}></label>
-          <label class="field">Your name<span class="hint">What your own voice is called in the meetings you record on the Record page, where it is the voice on your microphone. Left empty, it is “${s.recorderLabel || 'You'}”. A change renames that voice in the meetings recorded before as well, except where you named it yourself.</span>
-            <input class="input" id="your-name" value="${s.yourName || ''}" placeholder="${s.recorderLabel || 'You'}" maxlength="120" autocomplete="name" spellcheck="false"></label>
-          ${hasGlossary ? html`<label class="field">Names and terms<span class="hint">Names and words that come up in ${me ? 'your' : 'the'} meetings, separated by commas, such as “Ada Lovelace, Kestrel, R&amp;D”. The speech model is given them so that it spells them ${me ? 'your' : 'this'} way; a model that takes none leaves them aside.${me ? ' They are yours: used for your recordings only, and nobody else on this server sees them.' : ''}</span>
-            <input class="input wide" id="glossary" value="${s.glossary || ''}" maxlength="4000" autocomplete="off" spellcheck="false"></label>` : ''}
-          <label class="field">Default model<span class="hint">Used when the phone or the Transcribe button doesn't pick one.</span>
-            <select class="select" id="model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
-          <label class="field">Live text while recording<span class="hint">The words that show as a recording is made. The default model writes them unless another is picked here${info.cuda ? '' : '; without a GPU, it is the model made for the CPU whatever is picked'}. Whichever it is, the recording is transcribed again with the default model when it stops.</span>
-            <select class="select" id="live-model" ${servers}><option value="">The default model</option>${info.models.filter((m) => (s.liveModels || []).includes(m.id)).map((m) => html`<option value="${m.id}" ${m.id === s.liveModel ? 'selected' : ''}>${m.name}</option>`)}</select></label>
-          <label class="field" ${me ? 'hidden' : ''}>Library folder<span class="hint">Sessions are stored here in the phone's backup layout. You can point this at the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}</span>
-            <input class="input wide mono" id="library" value="${s.library}" spellcheck="false"></label>
-          <div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="saved"></span></div>
-        </section>
-        <section class="card card-pad">
-          <h2>Speech models</h2>
-          <p class="muted small">${info.cuda ? html`GPU: <strong>${info.gpu}</strong> (CUDA)` : 'No CUDA GPU found: models run on the CPU.'}</p>
-          ${info.models.map((m) => html`<div class="model-row">
-            <div><strong>${m.name}</strong>${m.default ? html` <span class="badge accent">default</span>` : ''}<div class="muted small">${m.description}</div>${m.limitations && m.limitations.length ? html`<ul class="limits muted small">${m.limitations.map((x) => html`<li>${x}</li>`)}</ul>` : ''}</div>
-            <div class="row small">${m.loaded ? html`<span class="badge ok">loaded</span>` : ''}<span class="badge">${icon('chip')}${m.device === 'cuda' ? 'GPU' : 'CPU'}</span>${m.status ? html`<span class="badge ${m.status === 'ready' ? '' : 'warn'}">${m.status === 'ready' ? 'downloaded' : m.status}</span>` : ''}</div>
-          </div>`)}
-        </section>
-        <section class="card card-pad" id="summaries"></section>
-        <section class="card card-pad stack" id="who"></section>
-        ${me ? html`<section class="card card-pad stack" id="phone" hidden></section>` : ''}
-        <section class="card card-pad stack" id="agents"></section>
-        ${me && me.admin ? html`<section class="card card-pad stack" id="accounts"></section>` : ''}
-      </form>`);
-    // Who is who: its switches, and the voice library with its people.
+      <div class="page-head"><div><h1>Settings</h1></div></div>
+      <div class="settings-page" id="settings-page">
+        <nav class="settings-nav" id="settings-nav" aria-label="Sections of Settings">${sections.map(([key, name]) => html`<a href="${settingsHash(key, sections)}" data-section="${key}">${name}</a>`)}</nav>
+        <div class="settings">
+          <section class="settings-section" data-section="you" hidden>
+            ${me ? html`<div class="card card-pad signed-in" id="signed-in">
+              <span class="account-face big" aria-hidden="true">${initials(me.name, me.username) || icon('user')}</span>
+              <div class="grow"><div class="signed-in-name">${me.name || me.username}${me.admin ? html` <span class="badge accent">Admin</span>` : ''}</div>
+                <div class="muted small">${me.name && me.username ? `${me.username} · ` : ''}You are <a href="#/teams" id="my-teams">${groupsWords(myGroups(s).filter((g) => g.team))}</a></div></div>
+              <button class="btn" type="button" id="settings-sign-out" data-href="${signOutUrl(me, s)}">${icon('signout')}Sign out</button></div>` : ''}
+            <form class="card card-pad stack" id="you-form" data-save="you">
+              <div class="field"><label for="your-name">Your name</label>
+                ${fold('your-name', 'What your own voice is called in the meetings you record on the Record page.', `It is the voice on your microphone there. Left empty, it is “${s.recorderLabel || 'You'}”. A change renames that voice in the meetings recorded before as well, except where you named it yourself.`)}
+                <input class="input" id="your-name" value="${s.yourName || ''}" placeholder="${s.recorderLabel || 'You'}" maxlength="120" autocomplete="name" spellcheck="false" aria-describedby="hint-your-name"></div>
+              ${hasGlossary ? html`<div class="field"><label for="glossary">Names and terms</label>
+                ${fold('glossary', `Names and words that come up in ${me ? 'your' : 'the'} meetings, separated by commas, for the speech model to spell them ${me ? 'your' : 'this'} way.`,
+                  `Such as “Ada Lovelace, Kestrel, R&D”. A model that takes none leaves them aside.${me ? ' They are yours: used for your recordings only, and nobody else on this server sees them.' : ''}`)}
+                <input class="input wide" id="glossary" value="${s.glossary || ''}" maxlength="4000" autocomplete="off" spellcheck="false" aria-describedby="hint-glossary"></div>` : ''}
+              <div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="you-saved"></span></div>
+            </form>
+          </section>
+          <section class="settings-section" data-section="transcription" hidden>
+            <form class="card card-pad stack" id="transcription-form" data-save="transcription">
+              <div class="field"><label for="model">Default model</label>
+                ${fold('model', 'Used when the phone or the Transcribe button doesn\'t pick one.')}
+                <select class="select" id="model" aria-describedby="hint-model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></div>
+              <div class="field"><label for="live-model">Live text while recording</label>
+                ${fold('live-model', `The words that show as a recording is made: the default model writes them unless another is picked here.${admin ? '' : ' Set by an admin of this server.'}`,
+                  `${info.cuda ? '' : 'Without a GPU, it is the model made for the CPU whatever is picked. '}Whichever it is, the recording is transcribed again with the default model when it stops.`)}
+                <select class="select" id="live-model" ${servers} aria-describedby="hint-live-model"><option value="">The default model</option>${info.models.filter((m) => (s.liveModels || []).includes(m.id)).map((m) => html`<option value="${m.id}" ${m.id === s.liveModel ? 'selected' : ''}>${m.name}</option>`)}</select></div>
+              <div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="transcription-saved"></span></div>
+            </form>
+            <div class="card card-pad" id="models">
+              <h2>Speech models</h2>
+              <div class="model-list">${info.models.map(modelRow)}</div>
+            </div>
+          </section>
+          <section class="settings-section" data-section="voices" hidden><div class="settings-cards" id="who"></div></section>
+          <section class="settings-section" data-section="summaries" hidden><div class="card card-pad stack" id="summaries"></div></section>
+          <section class="settings-section" data-section="phone" hidden>
+            <div class="card card-pad stack" id="phone"></div>
+            <div class="card card-pad stack" id="agents"></div>
+          </section>
+          ${me && me.admin ? html`<section class="settings-section" data-section="people" hidden><div class="card card-pad stack" id="accounts"></div></section>` : ''}
+          <section class="settings-section" data-section="about" hidden>
+            <form class="card card-pad stack" id="about-form" data-save="about">
+              <div class="field"><label for="name">Computer name</label>
+                ${fold('name', `Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}`)}
+                <input class="input" id="name" value="${s.name}" maxlength="60" ${servers} aria-describedby="hint-name"></div>
+              <div class="field" ${me ? 'hidden' : ''}><label for="library">Library folder</label>
+                ${fold('library', `Sessions are stored here in the phone's backup layout: this can be the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}`)}
+                <input class="input wide mono" id="library" value="${s.library}" spellcheck="false" aria-describedby="hint-library"></div>
+              ${admin ? html`<div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="about-saved"></span></div>` : ''}
+            </form>
+            <div class="card card-pad" id="about">
+              <h2>AudioCool Desktop</h2>
+              <dl class="kv"><dt>Version</dt><dd>${info.version}</dd><dt>API</dt><dd>${info.apiVersion}</dd>
+                <dt>GPU</dt><dd>${info.cuda ? html`<strong>${info.gpu}</strong> (CUDA)` : 'None found: models run on the CPU'}</dd></dl>
+            </div>
+          </section>
+        </div>
+      </div>`);
+    const root = $('#settings-page', el), nav = $('#settings-nav', el);
+    // (On a narrow window, where the menu is a row of tabs that may run past its end: it fades there.)
+    const fade = () => nav.classList.toggle('more', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1);
+    /** Shows a section, marked in the menu; on a narrow window its tab is brought into view. */
+    const show = (key) => {
+      $$('.settings-section', root).forEach((x) => { x.hidden = x.dataset.section !== key; });
+      $$('a', nav).forEach((a) => { if (a.dataset.section === key) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+      const on = $(`a[data-section="${key}"]`, nav);
+      if (on && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, Math.min(nav.scrollLeft, on.offsetLeft - 8), on.offsetLeft + on.offsetWidth - nav.clientWidth + 8);
+      fade();
+    };
+    /** Shows the section an address names (settingsShown). One that names none of the person's
+     * gives way to #/settings, which is what is shown (while the address is still Settings'). */
+    const showFor = (args) => {
+      const key = settingsShown(args, sections);
+      if (!(args.length === 1 && args[0] === key) && location.hash !== settingsHash(key, sections) && parseHash().name === 'settings') history.replaceState(null, '', settingsHash(key, sections));
+      show(key);
+    };
+    nav.addEventListener('scroll', fade);
+    window.addEventListener('resize', fade);
+    showFor(r.args);
+    // A fold's "More" opens it, and "Less" closes it.
+    root.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-more]');
+      if (!b) return;
+      const rest = $(`#more-${CSS.escape(b.dataset.more)}`, root);
+      if (!rest) return;
+      const open = rest.hidden;
+      rest.hidden = !open;
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      b.textContent = open ? 'Less' : 'More';
+      if (open) opened.add(b.dataset.more); else opened.delete(b.dataset.more);
+    });
+    // Who is who (keeping a video's picture, telling voices apart), and the voice library: its
+    // switch, and a line for each of its people, which opens on what is kept of them.
+    const openPeople = new Set(); // the people whose lines are open: they stay open as the list is drawn again
+    $('#who', el).addEventListener('toggle', (e) => {
+      const row = e.target;
+      if (!row.matches || !row.matches('details.person')) return;
+      if (row.open) openPeople.add(row.dataset.person); else openPeople.delete(row.dataset.person);
+    }, true);
     const renderWho = async () => {
       const box = $('#who', el);
       if (!box || !document.body.contains(box)) return;
@@ -4655,8 +4953,6 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       // What is kept of a person's voice: their prints (each of 30 s or more of one recording) and
       // the samples of less, which add up; a print or sample that is wrong can be deleted by itself.
       const samplesOf = (p) => p.samples || [];
-      const kept = (p) => [p.prints.length ? plural(p.prints.length, 'print') : '', samplesOf(p).length ? plural(samplesOf(p).length, 'sample') : '']
-        .filter(Boolean).join(' and ') + `, ${fmtDuration(wholeSeconds(p.seconds) * 1000)} of speech`;
       const pictureLine = (p) => {
         if (p.picture) {
           const from = [...p.prints, ...samplesOf(p)].find((x) => x.session === p.picture.session);
@@ -4670,34 +4966,46 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       // The ways a person's voice is known (profiles: by the band it was heard in, then by how it
       // sounded), each matched by itself; listed where there is more than one, or the one isn't
       // of a meeting's sound. Each can be forgotten with everything kept of it.
-      const profilesLine = (p) => {
+      const waysOf = (p) => {
         const ways = p.profiles || [];
         if (!ways.length || (ways.length === 1 && ways[0].band === 'wide')) return '';
-        return html`<div class="muted small person-profiles">${ways.length === 1 ? 'Known one way' : `Known ${ways.length} ways`}:
-          ${ways.map((f, i) => html`${i ? '; ' : ' '}${BAND_ON[f.band] || f.band}${f.started && f.started.why === 'sound' ? ', sounding different' : ''}${f.recognized ? '' : ', not recognized yet'}
-            (${f.sessions.length ? f.sessions.map((s, k) => html`${k ? ', ' : ''}${where(s)}`) : 'no meeting here'})
-            <button class="link small" type="button" data-forget-profile="${f.id}" data-person="${p.id}" data-name="${p.name}" data-band="${BAND_ON[f.band] || f.band}" data-count="${f.entries.length}">forget</button>`)}</div>`;
+        return html`<dt>Known</dt><dd class="person-profiles"><ul class="plain">${ways.map((f) => html`<li>${BAND_ON[f.band] || f.band}${f.started && f.started.why === 'sound' ? ', sounding different' : ''}${f.recognized ? '' : ', not recognized yet'}:
+          ${f.sessions.length ? f.sessions.map((x, k) => html`${k ? ', ' : ''}${where(x)}`) : 'no meeting here'}
+          <button class="link small" type="button" data-forget-profile="${f.id}" data-person="${p.id}" data-name="${p.name}" data-band="${BAND_ON[f.band] || f.band}" data-count="${f.entries.length}">forget</button></li>`)}</ul></dd>`;
       };
+      // A person as a line (their picture, their name, whether they are recognized, and how much
+      // is kept of them), which opens on the rest: why they aren't recognized yet, each print and
+      // sample with where it is from, the ways they are known, their picture, Rename and Delete.
+      const personRow = (p) => html`<details class="person" data-person="${p.id}" ${openPeople.has(p.id) ? 'open' : ''}>
+        <summary class="person-line">${personFace(p)}<span class="person-name"><strong>${p.name}</strong>${p.recognized ? '' : html` <span class="badge warn">not recognized yet</span>`}</span>
+          <span class="person-count">${voiceLine(p)}</span>${icon('down')}</summary>
+        <div class="person-body">
+          ${p.recognized ? '' : html`<div class="small person-standing">Not recognized in other recordings yet: ${wholeSeconds(p.voiceSeconds)} s of their speech counts, of the ${lib.minSeconds} s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up.</div>`}
+          <dl class="kv small person-kv">
+            <dt>Kept from</dt><dd class="person-voice"><ul class="plain">${[...p.prints, ...samplesOf(p)].map((x) => html`<li>${where(x)}, ${speechLength(x.seconds)}${p.prints.includes(x) ? '' : ', a sample'}
+              <button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${p.prints.includes(x) ? 'voiceprint' : 'sample'}">delete</button></li>`)}</ul></dd>
+            ${waysOf(p)}
+            <dt>Picture</dt><dd class="person-picture">${pictureLine(p)}</dd>
+          </dl>
+          <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
+        </div></details>`;
       // What the model that tells voices apart is called, if one is set up.
       const teller = info.speakerModel ? (info.models.find((m) => m.id === info.speakerModel) || {}).name || info.speakerModel : null;
       box.innerHTML = out(html`
-        <div><h2>Who is who</h2>
-          <p class="muted small">Voices get names from you, from the names on a recorded meeting's screen, and from voices you asked to have remembered. A name a machine gave is marked as such on the session's page, and can be changed there.</p></div>
-        <label class="toggle"><input type="checkbox" id="keep-screen" ${now.keepScreen ? 'checked' : ''}>Keep a reduced copy of an imported video's picture, to read who is speaking from a meeting's screen</label>
-        <span class="muted small">Two frames a second at the size recorded, far smaller than a video. It shows the participants; it can be deleted from a session's page once read.</span>
-        <label class="toggle"><input type="checkbox" id="voice-library" ${now.voiceLibrary ? 'checked' : ''}>Voice library: remember voices when asked, and recognize them in other recordings</label>
-        <span class="muted small">A voice is remembered only when you tick "Remember this voice" on a name you gave. A voice with less than ${lib.minSeconds} s of its own speech (but ${lib.sampleSeconds} s or more) is kept as a sample, and a person is recognized once what is kept of them comes to ${lib.minSeconds} s. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.</span>
-        ${teller && typeof now.autoTellVoices === 'boolean' ? html`<label class="toggle"><input type="checkbox" id="auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>
-        <span class="muted small">A recording transcribed by a model that doesn't say who speaks is then listened to by ${teller} for its speaker turns, with a picture or without. Switched off, the Speakers tab of a session's page has a button for it.</span>` : ''}
-        <div class="people">${lib.people.length ? lib.people.map((p) => html`<div class="model-row person" data-person="${p.id}">
-          <div class="person-main">${personFace(p)}<div><strong>${p.name}</strong>${p.recognized ? '' : html` <span class="badge warn">not recognized yet</span>`}
-            ${p.recognized ? '' : html`<div class="small person-standing">Not recognized in other recordings yet: ${wholeSeconds(p.voiceSeconds)} s of their speech counts, of the ${lib.minSeconds} s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up.</div>`}
-            <div class="muted small person-voice">${kept(p)}:
-            ${[...p.prints, ...samplesOf(p)].map((x, i) => html`${i ? '; ' : ' '}${where(x)}, ${wholeSeconds(x.seconds)} s${p.prints.includes(x) ? '' : ', a sample'} <button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${p.prints.includes(x) ? 'voiceprint' : 'sample'}">delete</button>`)}</div>
-            ${profilesLine(p)}
-            <div class="muted small person-picture">${pictureLine(p)}</div></div></div>
-          <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
-        </div>`) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>`);
+        <div class="card card-pad stack">
+          <div><h2>Who is who</h2>
+            ${fold('who', 'Voices get names from you, from the names on a recorded meeting\'s screen, and from voices you asked to have remembered.', 'A name a machine gave is marked as such on the session\'s page, and can be changed there.')}</div>
+          <div class="switch"><label class="toggle"><input type="checkbox" id="keep-screen" aria-describedby="hint-keep-screen" ${now.keepScreen ? 'checked' : ''}>Keep a reduced copy of an imported video's picture</label>
+            ${fold('keep-screen', 'To read who is speaking from a meeting\'s screen: two frames a second at the size recorded, far smaller than a video.', 'It shows the participants; it can be deleted from a session\'s page once read.')}</div>
+          ${teller && typeof now.autoTellVoices === 'boolean' ? html`<div class="switch"><label class="toggle"><input type="checkbox" id="auto-tell" aria-describedby="hint-auto-tell" ${now.autoTellVoices ? 'checked' : ''}>Tell the voices apart after a transcription, with ${teller}</label>
+            ${fold('auto-tell', `A recording transcribed by a model that doesn't say who speaks is then listened to by ${teller} for its speaker turns.`, 'With a picture or without. Switched off, the Speakers tab of a session\'s page has a button for it.')}</div>` : ''}
+        </div>
+        <div class="card card-pad stack">
+          <div class="card-title"><h2>Voice library</h2>${lib.people.length ? html`<span class="muted small">${lib.people.length === 1 ? '1 person' : `${lib.people.length} people`}</span>` : ''}</div>
+          <div class="switch"><label class="toggle"><input type="checkbox" id="voice-library" aria-describedby="hint-voice-library" ${now.voiceLibrary ? 'checked' : ''}>Remember voices when asked, and recognize them in other recordings</label>
+            ${fold('voice-library', 'A voice is remembered only when you tick "Remember this voice" on a name you gave.', `A voice with less than ${lib.minSeconds} s of its own speech (but ${lib.sampleSeconds} s or more) is kept as a sample, and a person is recognized once what is kept of them comes to ${lib.minSeconds} s. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.`)}</div>
+          <div class="people">${lib.people.length ? lib.people.map(personRow) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>
+        </div>`);
       const flip = (id, key) => $(id, box) && $(id, box).addEventListener('change', async (e) => {
         try { await api('/settings', { method: 'PUT', json: { [key]: e.target.checked } }); toast('Saved'); } catch (err) { toast(err.message, 'err'); }
         renderWho();
@@ -4749,14 +5057,15 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       const gb = (st.downloadBytes / 1e9).toFixed(1);
       const pct = Math.round(st.progress * 100);
       box.innerHTML = out(html`
-        <h2>Summaries for the phone</h2>
-        <p class="muted small">When the phone can reach this computer, it has ${st.model} write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. The same model writes each session's summary here, with its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.</p>
+        <div><h2>Summaries</h2>
+          ${fold('summaries', `${st.model} writes each session's summary here, and the phone's while the phone can reach this computer.`,
+            `The phone then has it write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. A session's summary has its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.`)}</div>
         ${st.state === 'ready' ? html`<div class="row small"><span class="badge ok">ready</span>${admin && st.running ? html`<span class="badge accent">running</span>` : ''}${admin && st.lastSeconds != null ? html`<span class="muted">last reply took ${st.lastSeconds} s</span>` : ''}<span style="flex:1"></span>${admin ? html`<button class="btn sm danger" type="button" id="sum-delete">Delete (frees ${gb} GB)</button>` : ''}</div>` : ''}
         ${st.state === 'downloading' ? html`<div class="stack"><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div><div class="row small"><span class="muted">Downloading ${st.model}: ${pct}% of ${gb} GB</span><span style="flex:1"></span>${admin ? html`<button class="btn sm" type="button" id="sum-cancel">Stop</button>` : ''}</div></div>` : ''}
         ${st.state === 'missing' || st.state === 'error' ? html`<div class="row">${st.error ? html`<span class="badge warn">${st.error}</span>` : ''}${admin ? html`<button class="btn primary" type="button" id="sum-download">Download ${st.model} (${gb} GB)</button>` : html`<span class="muted small">Not downloaded yet: an admin of this server downloads it.</span>`}</div>` : ''}
         ${st.state === 'unsupported' ? html`<p class="muted small">Not available on this computer: it needs Linux on x86-64 (WSL counts).</p>`
-          : html`<div class="stack" style="margin-top:12px;gap:4px"><label class="toggle"><input type="checkbox" id="auto-recap" ${autoRecap ? 'checked' : ''}>Summarize a session by itself once its recordings are transcribed</label>
-            <span class="muted small">After the transcription and the telling apart of voices, and again when either leaves another transcript. Switched off, a session's Summary tab has a button for it.</span></div>`}`);
+          : html`<div class="switch"><label class="toggle"><input type="checkbox" id="auto-recap" aria-describedby="hint-auto-recap" ${autoRecap ? 'checked' : ''}>Summarize a session by itself once its recordings are transcribed</label>
+            ${fold('auto-recap', 'After the transcription and the telling apart of voices, and again when either leaves another transcript.', 'Switched off, a session\'s Summary tab has a button for it.')}</div>`}`);
       $('#auto-recap', box)?.addEventListener('change', async (e) => {
         try {
           const res = await api('/settings', { method: 'PUT', json: { autoRecap: e.target.checked } });
@@ -4781,16 +5090,14 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (st.state === 'downloading' || (admin && st.running)) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
-    // Signed in: until when the phone's pairing code works (lapseWords), and how to stop it.
+    // The phone: where it is paired, and signed in, until when its pairing code works (lapseParts) and how to stop it.
     const renderPhone = () => {
       const box = $('#phone', el);
       if (!box || !document.body.contains(box)) return;
-      const words = lapseWords(codesLapseAt(s, info), 'Your pairing code');
-      box.hidden = !words;
-      if (!words) return;
+      const lapse = lapseParts(codesLapseAt(s, info), 'Your pairing code');
       box.innerHTML = out(html`<div><h2>Your phone</h2>
-        <p class="small" id="phone-lapse">${words}</p>
-        <p class="muted small">A phone paired with this server gets in with your pairing code. To stop it at any time, make a new code on the <a href="#/pair">Pair page</a>; an admin can do that too.</p></div>`);
+        ${lapse ? html`<div id="phone-lapse">${fold('phone-lapse', lapse[0], html`${lapse[1] ? `${lapse[1]} ` : ''}A phone paired with this server gets in with your pairing code. To stop it at any time, make a new code on the <a href="#/pair">Pair page</a>; an admin can do that too.`, 'small')}</div>`
+          : html`<div class="hint">Pair ${me ? 'your phone with this server' : 'a phone with this computer'} on the <a href="#/pair">Pair page</a>.</div>`}</div>`);
     };
     renderPhone();
     // Agents (MCP, agents.py on the server): whether AI agents are let in, where they connect, with what.
@@ -4803,13 +5110,15 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       const url = `${location.origin}${st.path}`;
       const command = (token) => `claude mcp add --transport http audiocool ${url} --header "Authorization: Bearer ${token}"`;
       const hidden = '•'.repeat(16);
+      const lapse = lapseParts(codesLapseAt(s, info), 'The token');
       box.innerHTML = out(html`
         <div><h2>Agents (MCP)</h2>
-          <p class="muted small">AI agents, such as Claude Code, can use this library through the Model Context Protocol: list and search the meetings, read their transcripts, summaries and action items, name speakers, rename meetings, and have summaries and transcriptions made. Nothing they can do deletes. An agent reads what it asks for, and one that runs a cloud model sends that to its provider.</p></div>
+          ${fold('agents', 'AI agents, such as Claude Code, can use this library through the Model Context Protocol. Nothing they can do deletes.',
+            'They list and search the meetings, read their transcripts, summaries and action items, name speakers, rename meetings, and have summaries and transcriptions made. An agent reads what it asks for, and one that runs a cloud model sends that to its provider.')}</div>
         ${st.token ? html`
           <dl class="kv"><dt>Address</dt><dd class="mono">${url}</dd>
             <dt>Token</dt><dd><span class="mono" id="agent-token">${showToken ? st.token : hidden}</span> <button class="link small" type="button" id="agent-show">${showToken ? 'Hide' : 'Show'}</button></dd></dl>
-          ${lapseWords(codesLapseAt(s, info), 'The token') ? html`<p class="small" id="agent-lapse">${lapseWords(codesLapseAt(s, info), 'The token')} To stop it sooner, let no agent in, below; an admin can take it back too.</p>` : ''}
+          ${lapse ? html`<div id="agent-lapse">${fold('agent-lapse', lapse[0], `${lapse[1] ? `${lapse[1]} ` : ''}To stop it sooner, let no agent in, below; an admin can take it back too.`, 'small')}</div>` : ''}
           <div><span class="muted small">For Claude Code, in a terminal:</span><pre class="cmd" id="agent-command">${command(showToken ? st.token : hidden)}</pre></div>
           ${st.certificate ? html`<p class="muted small">This server's certificate is its own (self-signed), so the agent's computer has to trust it: <a href="/ui/api/agents/certificate" download>download it</a> and start Claude Code with <span class="mono">NODE_EXTRA_CA_CERTS=</span> set to where you saved it.</p>` : ''}
           <div class="row wrap"><button class="btn sm" type="button" id="agent-copy">${icon('copy')}Copy the command</button>
@@ -4838,15 +5147,19 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (!list) { try { list = (await api('/admin/accounts')).accounts; } catch (err) { return; } }
       box.innerHTML = out(html`
         <div><h2>People on this server</h2>
-          <p class="muted small">Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents, which nobody else sees unless they share a meeting. An admin can open anybody's meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.</p></div>
-        ${list.map((a) => html`<div class="row wrap account">
-          <div class="grow"><div>${a.name || a.username || a.key}${a.name && a.username ? html` <span class="muted small">${a.username}</span>` : ''}</div>
-            <div class="muted small">Last here: ${a.seenAt ? `${groupLabel(a.seenAt)}, ${whenLabel(a.seenAt)}` : 'not yet'}${a.agents ? ' · lets agents in' : ''}</div>
-            ${accountCodesWords(a) ? html`<div class="small ${typeof a.refusedAt === 'number' || a.lapsed === true ? 'err-text' : 'muted'}" data-codes="${a.key}">${accountCodesWords(a)}</div>` : ''}
-            ${meetingsOpen.has(a.key) ? html`<div class="account-meetings" data-meetings-of="${a.key}">${accountMeetings(a.key)}</div>` : ''}</div>
-          <button class="btn sm" type="button" data-meetings="${a.key}" aria-expanded="${meetingsOpen.has(a.key) ? 'true' : 'false'}">Meetings</button>
-          <button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>
-          ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div>`)}`);
+          ${fold('accounts', 'Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents.',
+            'Nobody else sees it unless they share a meeting. An admin can open anybody\'s meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.')}</div>
+        <div class="accounts">${list.map((a) => {
+          const codes = accountCodesWords(a), stopped = typeof a.refusedAt === 'number' || a.lapsed === true;
+          return html`<div class="account" data-account="${a.key}">
+            <div class="account-top"><div class="grow"><div><strong>${a.name || a.username || a.key}</strong>${a.name && a.username ? html` <span class="muted small">${a.username}</span>` : ''}</div>
+                <div class="muted small">Last here: ${a.seenAt ? `${groupLabel(a.seenAt)}, ${whenLabel(a.seenAt)}` : 'not yet'}${a.agents ? ' · lets agents in' : ''}</div></div>
+              <div class="row wrap account-acts"><button class="btn sm" type="button" data-meetings="${a.key}" aria-expanded="${meetingsOpen.has(a.key) ? 'true' : 'false'}">Meetings</button>
+                <button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>
+                ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div></div>
+            ${codes ? html`<div class="small ${stopped ? 'err-text' : 'muted'}" data-codes="${a.key}">${fold(`codes-${a.key}`, codes[0], codes[1], '')}</div>` : ''}
+            ${meetingsOpen.has(a.key) ? html`<div class="account-meetings" data-meetings-of="${a.key}">${accountMeetings(a.key)}</div>` : ''}</div>`;
+        })}</div>`);
       const act = (attr, path, method, ask, said) => $$(`[data-${attr}]`, box).forEach((b) => b.addEventListener('click', async () => {
         if (!confirm(ask)) return;
         try { const res = await api(`/admin/accounts/${encodeURIComponent(b.dataset[attr])}/${path}`, { method }); toast(said); renderAccounts(res.accounts); } catch (err) { toast(err.message, 'err'); }
@@ -4879,31 +5192,40 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         ${key === (me && me.key) ? '' : html`<p class="muted small">Opening one is shown to its owner, with your name and when.</p>`}`;
     };
     renderAccounts();
-    // What the form has, as it was last saved. The glossary only where the server has one to give.
+    // What the forms have, as it was last saved. The glossary only where the server has one to give.
     const savedOf = (x) => ({ name: x.name, yourName: x.yourName || '', defaultModel: x.defaultModel, library: x.library, liveModel: x.liveModel || '',
       ...(hasGlossary ? { glossary: x.glossary || '' } : {}) });
     let saved = savedOf(s);
     // The default model the form has. With none to pick (no model on the server) it is the saved
     // one, so that saving the rest doesn't send an empty one, which the server refuses.
     const pickedModel = (select, before) => (select.options.length ? select.value : before);
-    $('#sign-out', el)?.addEventListener('click', (e) => { e.preventDefault(); signOut(e.currentTarget.getAttribute('href')); });
-    $('#form', el).addEventListener('submit', async (e) => {
+    // What every field has now, by the names /ui/api/settings has for them.
+    const fields = () => ({ name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: pickedModel($('#model', el), saved.defaultModel),
+      library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value, ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) });
+    $('#settings-sign-out', el)?.addEventListener('click', (e) => signOut(e.currentTarget.dataset.href));
+    // A section's Save sends what changed, in it and in the sections not shown (settingsChanges):
+    // saving the library folder also rescans it (and makes a --library folder given for this run
+    // the saved one). Each section saved says so; the toast names them, unless it is the form's own alone.
+    root.addEventListener('submit', async (e) => {
+      const form = e.target.closest('form[data-save]');
+      if (!form) return;
       e.preventDefault();
-      // Send only what changed: saving the library folder also rescans it (and makes a
-      // --library folder given for this run the saved one).
-      const now = { name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: pickedModel($('#model', el), saved.defaultModel), library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value,
-        ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) };
-      const changes = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k]));
+      const { changes, sections: changed } = settingsChanges(fields(), saved);
       if (!Object.keys(changes).length) { toast('Nothing changed'); return; }
       if (changes.glossary === '') changes.glossary = null; // (none)
       try {
         const res = await api('/settings', { method: 'PUT', json: changes });
         saved = savedOf(res);
         await loadInfo();
-        $('#saved', el).textContent = 'Saved';
-        toast('Settings saved');
+        for (const key of changed) {
+          const said = $(`#${key}-saved`, el);
+          if (said) said.textContent = 'Saved';
+        }
+        const names = changed.map((key) => (sections.find(([k]) => k === key) || [])[1]).filter(Boolean);
+        toast(changed.length === 1 && changed[0] === form.dataset.save ? 'Settings saved' : `Settings saved: ${names.join(', ')}`);
       } catch (err) { toast(err.message, 'err'); }
     });
+    return { sections: true, update: (r2) => { showFor(r2.args); window.scrollTo(0, 0); }, cleanup: () => window.removeEventListener('resize', fade) };
   };
 
   routes.notfound = async (el) => {

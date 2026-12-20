@@ -14,15 +14,15 @@ the page is told, and the sharing. Everything is in a temporary folder, and Chro
 and muted. Each person's provider token is sent as oauth2-proxy would send it, made as they
 "sign in" with the groups the stand-in Keycloak has them in then. The check goes through:
 
-0. the single-user app: no Teams in the bar, no second list in the Library, no "Who can see it"
-   on the Record page, on a session's page no Share, nothing of whose it is, and every control
-   to change it, and no Teams page or shared session's page at all;
+0. the single-user app: no Teams in the bar, nor anybody's account at its end, no second list in
+   the Library, no "Who can see it" on the Record page, on a session's page no Share, nothing of
+   whose it is, and every control to change it, and no Teams page or shared session's page at all;
 1. Ada's Teams page: her team and its people; a person found by the login search and added; the
    server's refusal to let the last owner go, in its own words; somebody made an owner;
    somebody taken off; Enter in the search, which adds nobody from what an earlier search
    found and the one person found for what is typed, even before they have been found; a team
    made, and one whose name is taken refused;
-2. her Settings: the teams she is in, a link to the Teams page;
+2. her Settings and the menu of her account: the teams she is in, a link to the Teams page;
 3. a recording on the Record page, with "Who can see it" (her team first, everybody with a login
    last) set to her team as viewers: what the stream is started with, the meeting in nobody's
    "Shared with you" while it records, the question again on the page it ends on, changed to
@@ -34,7 +34,7 @@ and muted. Each person's provider token is sent as oauth2-proxy would send it, m
    nor transcribe it again, nor say who said a line (what goes by Ada's voice library is Ada's);
 6. Alan, shared with as a viewer: its page, with nothing on it to change it;
 7. Boss, an admin: the teams of the server; no admins group among whom he records for; Ada's
-   meetings in his Settings, by date and length alone; one opened, with Share and Delete and
+   meetings in his Settings (People), by date and length alone; one opened, with Share and Delete and
    nothing to change in it;
 8. Ada's page of it again: who opened it as an admin, and when; her line's menu, which says who
    said a line;
@@ -326,6 +326,7 @@ def main() -> int:
         solo_app.jobs.wait_idle(60)
         tab = open_tab("#/library", "document.querySelector('#sessions .session-card') !== null", where=solo)
         check(not tab.js(f"{shown_js}('#teams-nav')") and tab.js("document.querySelector('#teams-nav').hidden") is True, "no Teams in the bar")
+        check(not tab.js(f"{shown_js}('#account-btn')") and tab.js("document.querySelector('#account-box').hidden") is True, "nor anybody's account at its end")
         check(tab.js("document.querySelector('.lib-tabs')") is None, "the Library is one list, without Shared with you")
         shot(tab, "solo-library.png")
         go(tab, f"#/session/{stream['sessionId']}", "document.querySelector('#transcript .line') !== null")
@@ -341,7 +342,7 @@ def main() -> int:
         go(tab, "#/", "document.querySelector('#rec-main') !== null")
         check(tab.js("document.querySelector('#rec-who')") is None, "the Record page doesn't ask who can see it")
         go(tab, "#/settings", "document.querySelector('#your-name') !== null")
-        check(tab.js("document.querySelector('#my-teams')") is None, "Settings says nothing of teams")
+        check(tab.js("document.querySelector('#my-teams')") is None and tab.js("document.querySelector('#signed-in')") is None, "Settings says nothing of teams, nor of anybody signed in")
         # (Each from a page that isn't "Page not found", so that it is the new page that says it.)
         not_found = "document.querySelector('#view').textContent.includes('Page not found')"
         for hash_, said in (("#/teams", "#/teams is no page here, as before"), (f"#/shared/somebody/{stream['sessionId']}", "nor is a shared session's")):
@@ -426,6 +427,9 @@ def main() -> int:
         go(ada, "#/settings", "document.querySelector('#my-teams') !== null")
         link = ada.js("document.querySelector('#my-teams').getAttribute('href')")
         check(ada.text("#my-teams") == "in research" and link == "#/teams", f"the teams she is in, a link to them ({ada.text('#my-teams')!r} {link!r})")
+        menu = ada.text("#account-teams")
+        link = ada.js("document.querySelector('#account-teams').getAttribute('href')")
+        check(menu == "Teams You are in research" and link == "#/teams", f"and in the menu of her account, the way to the Teams page ({menu!r} {link!r})")
 
         print("3. Recording, with who can see it", flush=True)
         go(ada, "#/", "document.querySelector('#rec-who') !== null && !document.querySelector('#rec-main').disabled")
@@ -585,7 +589,7 @@ def main() -> int:
         options = boss.js("[...document.querySelectorAll('#rec-who option')].map((o) => o.value + '=' + o.textContent)")
         check(options == ["=Only me", f"viewer {USERS}={EVERYONE} can view it", f"editor {USERS}={EVERYONE} can edit it"],
               f"not the admins group among whom he records for ({options})")
-        go(boss, "#/settings", f"document.querySelector(\"[data-meetings='{ada_key}']\") !== null")
+        go(boss, "#/settings/people", f"document.querySelector(\"[data-meetings='{ada_key}']\") !== null")
         boss.click(f"[data-meetings='{ada_key}']")
         wait(boss, f"document.querySelector(\"[data-meetings-of='{ada_key}'] a\") !== null", what="her meetings")
         listed = boss.text(f"[data-meetings-of='{ada_key}']")

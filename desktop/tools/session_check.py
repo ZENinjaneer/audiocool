@@ -424,6 +424,12 @@ def main() -> int:
     def detail() -> dict:
         return ui("GET", f"/sessions/{sid}")
 
+    def open_person(row: str) -> None:
+        """A person's line in Settings' voice library, opened (by a click on it) on the rest of what is kept of them."""
+        if not tab.js(f"document.querySelector({row!r}).open"):
+            tab.click(f"{row} summary")
+            tab.wait(f"document.querySelector({row!r}).open", what=f"{row} open")
+
     now = "document.getElementById('audio').currentTime"
     try:
         print("1. The page as it opens")
@@ -810,7 +816,7 @@ def main() -> int:
         check(tab.js("!!document.querySelector('#transcript').offsetParent && !document.querySelector('#tab-summary').offsetParent"),
               "and a topic clicked there shows the transcript at it")
         tab.js("document.getElementById('audio').pause()")
-        open_page("#/settings", "#auto-recap")
+        open_page("#/settings/summaries", "#auto-recap")
         check(tab.js("document.querySelector('#auto-recap').checked") is False, "Settings has the switch for summaries written by themselves, as it is set")
         tab.click("#auto-recap")
         deadline = time.monotonic() + 5
@@ -958,7 +964,7 @@ def main() -> int:
         shot("14-fits-the-window")
 
         print("15. Settings: letting agents in (MCP)")
-        open_page("#/settings", "#agents h2")
+        open_page("#/settings/phone", "#agents h2")
         tab.wait("!!document.querySelector('#agent-on')", what="the button that lets agents in")
         check(ui("GET", "/agents")["token"] is None and client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404,
               "agents aren't let in until somebody says so")
@@ -1642,21 +1648,24 @@ def main() -> int:
         shot("pictures-narrow")
         # Settings: the person's picture beside their name, and the way to forget it.
         row = f".person[data-person=\"{person['id']}\"]"
-        open_page("#/settings", f"#who {row}")
+        open_page("#/settings/voices", f"#who {row}")
         check(eventually(f"(() => {{ const i = document.querySelector('{row} img.person-face'); return !!i && i.complete && i.naturalWidth > 0; }})()")
               and tab.js(f"document.querySelector('{row} img.person-face').getAttribute('src')") == person["picture"]["url"]
               and "Picture from Weekly sync" in tab.text(f"{row} .person-picture") and tab.text(f"{row} [data-forget-picture]") == "Forget the picture" and "none is kept again until you allow it" in tab.text(f"{row} .person-picture"),
               f"Settings shows her picture beside her name, where it is from, and a way to forget it ({tab.text(row + ' .person-picture')[:70]!r})")
+        open_person(row)
         tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
         shot("pictures-settings")
         tab.js("localStorage.setItem('ac-theme', 'dark')")
-        open_page("#/settings", f"#who {row}")
+        open_page("#/settings/voices", f"#who {row}")
         eventually(f"document.querySelector('{row} img.person-face').complete")
+        open_person(row)
         tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
         shot("pictures-settings-dark")
         tab.js("localStorage.setItem('ac-theme', 'light')")
-        open_page("#/settings", f"#who {row}")
+        open_page("#/settings/voices", f"#who {row}")
         tab.js("window.confirm = () => true")
+        open_person(row)
         tab.click(f"{row} [data-forget-picture]")
         check(eventually(f"!!document.querySelector('{row} .person-face.none') && !!document.querySelector('{row} [data-allow-picture]')"),
               f"forgetting it leaves her row without one, and a way to allow one again ({tab.text(row + ' .person-picture')!r})")
@@ -1667,7 +1676,8 @@ def main() -> int:
               "opened again, the meeting without a video shows it no more")
         ui("PUT", f"/sessions/{sid}/voices/{grace}", json={"name": GRACE, "remember": False})
         check(kept(GRACE, timeout=3)["picture"] is None, "and naming her again in a meeting with her tile keeps none")
-        open_page("#/settings", f"#who {row}")
+        open_page("#/settings/voices", f"#who {row}")
+        open_person(row)
         tab.click(f"{row} [data-allow-picture]")
         # (A server may look for one again by itself as it is allowed: the row says none is kept yet, or shows it.)
         check(eventually(f"!document.querySelector('{row} [data-allow-picture]') && /No picture yet|Picture from/.test(document.querySelector('{row} .person-picture').textContent)"),
@@ -2036,12 +2046,14 @@ def main() -> int:
         key(tab, "Escape", "Escape", 27)
         # Settings: she is there, not recognized yet, with how much there is of how much is needed.
         row = f"#who .person[data-person=\"{her['id']}\"]"
-        open_page("#/settings", row)
+        open_page("#/settings/voices", row)
         tab.js(f"document.querySelector('{row}').scrollIntoView({{block: 'center'}})")
-        check(tab.text(f"{row} .badge") == "not recognized yet"
-              and tab.text(f"{row} .person-standing") == "Not recognized in other recordings yet: 18 s of their speech counts, of the 30 s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up."
-              and tab.text(f"{row} .person-voice").startswith("1 sample, 18 s of speech: Sample one") and "a sample delete" in tab.text(f"{row} .person-voice"),
-              f"Settings says she isn't recognized yet, how much there is of how much is needed, and lists the sample with a way to delete it ({tab.text(row)[:160]!r})")
+        check(tab.text(f"{row} .badge") == "not recognized yet" and tab.text(f"{row} .person-count").startswith("1 sample, 18 s of speech"),
+              f"Settings' line for her says she isn't recognized yet, and how much is kept of her ({tab.text(row + ' summary')!r})")
+        open_person(row)
+        check(tab.text(f"{row} .person-standing") == "Not recognized in other recordings yet: 18 s of their speech counts, of the 30 s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up."
+              and tab.text(f"{row} .person-voice").startswith("Sample one") and "a sample delete" in tab.text(f"{row} .person-voice"),
+              f"opened, how much there is of how much is needed, and the sample with a way to delete it ({tab.text(row)[:200]!r})")
         shot("19-settings-sample")
         # A second sample, from another meeting, typed otherwise: the field adds it to hers and says she will be recognized.
         second = tones_meeting("e2b2c3d4e5f6", "Sample two", [(14, 1500), (2, 0), (40, 1900)])
@@ -2058,10 +2070,10 @@ def main() -> int:
         assert app.jobs.wait_idle(60)
         her = next(p for p in ui("GET", "/people")["people"] if p["id"] == her["id"])
         check(her["recognized"] is True and her["voiceSeconds"] == 32.0 and len(her["samples"]) == 2, f"the library has her recognized, by two samples of 32 s together ({her['voiceSeconds']})")
-        open_page("#/settings", row)
+        open_page("#/settings/voices", row)
         check(tab.js(f"!document.querySelector('{row} .person-standing') && !document.querySelector('{row} .badge')")
-              and tab.text(f"{row} .person-voice").startswith("2 samples, 32 s of speech: Sample one"),
-              f"in Settings she is recognized now: no word of what is needed ({tab.text(row + ' .person-voice')[:90]!r})")
+              and tab.text(f"{row} .person-count").startswith("2 samples, 32 s of speech") and tab.text(f"{row} .person-voice").startswith("Sample one"),
+              f"in Settings she is recognized now: no word of what is needed ({tab.text(row)[:120]!r})")
         # The meeting her first sample came from was matched again by itself: her other voice there is named by her voice.
         open_page("#/session/e1b2c3d4e5f6", "#transcript .line")
         found = ui("GET", "/sessions/e1b2c3d4e5f6")["who"]["voices"][first[1550]]
@@ -2078,11 +2090,13 @@ def main() -> int:
               f"a later meeting names her by her voice, and nobody else ({found['name']}, {found['source']})")
         shot("19-recognized")
         # A sample deleted in Settings: she isn't recognized any more, and Settings says so.
-        open_page("#/settings", row)
+        open_page("#/settings/voices", row)
         tab.js("window.confirm = () => true")
+        open_person(row)
         tab.click(f"{row} [data-delete-print]")
-        check(eventually(f"!!document.querySelector('{row} .person-standing') && document.querySelector('{row} .person-voice').textContent.trim().startsWith('1 sample, 14 s')"),
-              f"a sample deleted in Settings, she is not recognized again, with one sample left ({tab.text(row + ' .person-voice')[:60]!r})")
+        check(eventually(f"!!document.querySelector('{row} .person-standing') && document.querySelector('{row} .person-count').textContent.trim().startsWith('1 sample, 14 s of speech')")
+              and tab.js(f"document.querySelector('{row}').open") is True,
+              f"a sample deleted in Settings, she is not recognized again, with one sample left, and her line stays open ({tab.text(row)[:120]!r})")
         her = next(p for p in ui("GET", "/people")["people"] if p["id"] == her["id"])
         check(her["recognized"] is False and [round(x["seconds"]) for x in her["samples"]] == [14], "and so the library has it")
         names = {m: ui("GET", f"/sessions/{m}")["voiceNames"] for m in ("e1b2c3d4e5f6", "e3b2c3d4e5f6")}
@@ -2099,8 +2113,9 @@ def main() -> int:
                                 title=f"Gauss {n}", date=1790000000000)
         gid = next(p["id"] for p in ui("GET", "/people")["people"] if p["name"] == gauss)
         grow = f"#who .person[data-person=\"{gid}\"]"
-        open_page("#/settings", grow)
-        check(tab.text(f"{grow} .person-voice").startswith("2 samples, 29 s of speech: Gauss 1") and tab.text(f"{grow} .person-voice").count(", 14 s, a sample") == 2
+        open_page("#/settings/voices", grow)
+        check(tab.text(f"{grow} .person-count") == "2 samples, 29 s of speech" and tab.text(f"{grow} .person-voice").startswith("Gauss 1")
+              and tab.text(f"{grow} .person-voice").count(", 14 s, a sample") == 2
               and tab.text(f"{grow} .person-standing").startswith("Not recognized in other recordings yet: 29 s of their speech counts, of the 30 s needed"),
               f"Settings rounds down: 14 s each, 29 s together, of the 30 needed ({tab.text(grow)[:150]!r})")
         # Names are compared as the server compares them: "GAUß" is Gauss, whom the field then names as the library spells him.

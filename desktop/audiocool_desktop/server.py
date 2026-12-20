@@ -708,7 +708,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if origin and not own_origin(origin):
                 return error(403, "no web page may use /mcp")
             if app.config.agent_token is None:
-                return error(404, "agents aren't let in here: Settings › Agents makes a token for them")
+                return error(404, "agents aren't let in here: Settings › Phone and agents makes a token for them")
             auth = request.headers.get("authorization", "")
             scheme, _, token = auth.partition(" ")
             if scheme.lower() != "bearer" or not token or not app.config.check_agent_token(token):
@@ -1174,7 +1174,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if len(body["prompt"]) > MAX_PROMPT_CHARS:
             raise BadInput(f"the prompt is longer than {MAX_PROMPT_CHARS} characters")
         if not app.summaries.ready:
-            return error(503, f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries for the phone)")
+            return error(503, f"{MODEL_NAME} isn't set up on this computer (Settings › Summaries)")
         # On a server people sign in to, while anybody records, the model keeps off the GPU of
         # their live text, as a recap beside a recording does; and on any server, off the GPU of a
         # recording the hybrid engine is transcribing, whose models let go of it between them

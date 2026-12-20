@@ -55,7 +55,7 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
     out.append(f"  GPU:                      {gpu + ' (CUDA)' if gpu else 'none found; transcribing on the CPU'}")
     out.append(f"  Default model:            {model}")
     out.append(f"  Live text (recording):    {live or 'off'}")
-    out.append(f"  Summaries for the phone:  {summaries + ' (ready)' if summaries else 'off (Settings › Summaries for the phone)'}")
+    out.append(f"  Summaries for the phone:  {summaries + ' (ready)' if summaries else 'off (Settings › Summaries)'}")
     out.append(line)
     if remote_ui and not signin:
         out += [

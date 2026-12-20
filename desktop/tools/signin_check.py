@@ -9,28 +9,35 @@ person's provider token is sent as oauth2-proxy would send it, and taking the to
 for the proxy's cookie having gone. All the people take turns on one browser profile, as on a
 computer people share. The check goes through:
 
-1. a user's Settings: who is signed in and Sign out; the server's name and live model not
+1. a user's Settings: who is signed in, in the menu of their account (their initials at the end
+   of the top bar, opened and closed with the keyboard too) and at the top of Settings, with
+   Sign out; Settings' sections, People not among them; the server's name and live model not
    theirs to change; no library folder, no summary model to download, no list of people, and
-   nothing of whether the summary model is at work or how long it took; saving their own name,
-   which goes to their own settings and not the server's; letting their agents in;
+   nothing of whether the summary model is at work or how long it took; saving their own name
+   with another section's Save, which goes to their own settings and not the server's; letting
+   their agents in; the top bar at 821 to 907 px wide, on one row with their initials in it;
+   Settings left before it has loaded, the page gone to keeping its address; the menu of their
+   account drawn again while the keyboard is in it, which keeps the keyboard's place;
 2. a user's Import page, without import by a path on the server or the backup folder;
-3. an admin's Settings: the people on the server, without anybody's pairing code, and until when
+3. an admin's Settings: People among its sections, the people on the server, without anybody's
+   pairing code, and until when
    each one's pairing code and agent token work, in words; the server's name theirs to change;
    the summary model's figures; a new pairing code for a person, and the person's agent token
    taken back;
 4. what the browser keeps of a person: what is heard of a recording and the notices put away
    are kept under her own mark, and what an earlier page left under the plain names goes;
 5. somebody else signing in on that browser while her page is open: the page is loaded again
-   for him, shows nothing of hers, and what she kept goes;
+   for him, shows nothing of hers (the menu of the account is his), and what she kept goes;
 6. his Jobs: his own, and how many are ahead of one that waits (hers among them, unnamed);
 7. his Settings: until when his pairing code and his agent token work, in words, and that
    signing in through the browser puts that off; the glossary among his own settings;
-8. signing out: the page goes to the sign-out address the server gives, having taken what it
-   kept (storage, the Cache API, IndexedDB), the theme apart; the Back button doesn't bring
-   his page back;
+8. signing out, with Sign out in the menu of his account on his meeting's page: the page goes to
+   the sign-out address the server gives, having taken what it kept (storage, the Cache API,
+   IndexedDB), the theme apart; the Back button doesn't bring his page back;
 9. a page left for another and brought back by Back, from the browser's back/forward cache or
    not, is loaded again;
-10. a page left open when its person has been signed out elsewhere: it shows nothing of theirs;
+10. a page left open when its person has been signed out elsewhere: it shows nothing of theirs,
+    the menu of their account gone from the top bar too;
 11. somebody who has left the users group: the browser is shown a page that says they aren't
     allowed in, with nothing of the app's on it and a way to sign out at the address the page's
     own Sign out goes to, which goes there; the admin's list says their pairing code and agent
@@ -75,8 +82,9 @@ LAPSE_DAYS = 30
 #: Where the page's Sign out goes, as the chart sets it: the proxy's sign-out, which ends the
 #: provider's session too (--backend-logout-url) and then sends the browser back to the page.
 SIGNOUT_URL = "/oauth2/sign_out?rd=%2F"
-#: The Sign out link, at the top of Settings.
-SIGN_OUT = ".page-head .sub a"
+#: The menu of a person's account (their initials at the end of the top bar, on every page), and
+#: Sign out in it.
+ACCOUNT, SIGN_OUT = "#account-btn", "#sign-out"
 
 
 def person_mark(text: str) -> str:
@@ -271,11 +279,36 @@ def main() -> int:
         print("1. A user's Settings", flush=True)
         ada = signed_in_as(ADA)
         wait(ada, "document.querySelector('#agents h2') !== null", what="the agents' section")
-        sub = ada.text(".page-head .sub")
-        check("signed in as Ada Example" in sub and "Sign out" in sub and "(admin)" not in sub, f"who is signed in, and Sign out ({sub!r})")
+        who = ada.text("#signed-in")
+        check(who.startswith("AE Ada Example ada · You are in no team yet") and who.endswith("Sign out") and "Admin" not in who,
+              f"who is signed in, at the top of Settings, and Sign out ({who!r})")
+        label = ada.js(f"document.querySelector({ACCOUNT!r}).getAttribute('aria-label')")
+        check(label == "Your account: Ada Example (ada)" and ada.text(ACCOUNT) == "AE" and not ada.js("document.querySelector('#account-box').hidden"),
+              f"and at the end of the top bar, her initials ({label!r})")
+        ada.click(ACCOUNT)
+        wait(ada, "!document.querySelector('#account-pop').hidden", what="the menu of her account")
+        menu = ada.text("#account-pop")
+        check(menu == "AE Ada Example ada Teams You are in no team yet Settings Sign out" and ada.js(f"document.querySelector({ACCOUNT!r}).getAttribute('aria-expanded')") == "true",
+              f"which opens on who she is, her teams, Settings and Sign out ({menu!r})")
+        shot(ada, "user-account-menu.png")
+        key_event = "(k) => document.dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true}))"
+        ada.js(f"({key_event})('Escape')")
+        check(ada.js("document.querySelector('#account-pop').hidden") is True, "Escape closes it")
+        ada.js(f"document.querySelector({ACCOUNT!r}).focus()")
+        ada.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown", windowsVirtualKeyCode=40)
+        ada.call("Input.dispatchKeyEvent", type="keyUp", key="ArrowDown", code="ArrowDown", windowsVirtualKeyCode=40)
+        first = ada.js("!document.querySelector('#account-pop').hidden && document.activeElement.id")
+        ada.call("Input.dispatchKeyEvent", type="keyDown", key="End", code="End", windowsVirtualKeyCode=35)
+        last = ada.js("document.activeElement.id")
+        ada.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        back = ada.js("document.querySelector('#account-pop').hidden && document.activeElement.id")
+        check((first, last, back) == ("account-teams", "sign-out", "account-btn"), f"and the keyboard goes into it, through it and back out of it ({first!r}, {last!r}, {back!r})")
+        sections = ada.js("[...document.querySelectorAll('#settings-nav a')].map((a) => a.textContent + ' ' + a.getAttribute('href'))")
+        check(sections == ["You #/settings", "Transcription #/settings/transcription", "Voices #/settings/voices", "Summaries #/settings/summaries",
+                           "Phone and agents #/settings/phone", "This server #/settings/about"], f"Settings' sections, each at an address of its own, People not hers ({sections})")
         check(ada.js("document.querySelector('#name').disabled") is True, "the server's name is not hers to change")
         check(ada.js("document.querySelector('#live-model').disabled") is True, "nor the live text's model")
-        check(ada.js("document.querySelector('#library').closest('label').hidden") is True, "no library folder")
+        check(ada.js("document.querySelector('#library').closest('.field').hidden") is True, "no library folder")
         check(ada.js("document.querySelector('#accounts')") is None, "no list of the people on the server")
         wait(ada, "document.querySelector('#summaries .badge.ok') !== null", what="the summaries' section")
         check(ada.js("document.querySelector('#sum-download')") is None, "no summary model to download")
@@ -283,14 +316,62 @@ def main() -> int:
         check("ready" in summary_row and "12.5" not in summary_row and "last reply" not in summary_row and "running" not in summary_row,
               f"that the summary model is ready, and nothing of how long its last reply took or whether it is at work ({summary_row!r})")
         shot(ada, "user-settings.png")
+        # Her name typed under You and saved with the Save of another section: a Save sends what
+        # changed in every section, so that nothing left in one not shown is lost.
         ada.js("document.querySelector('#your-name').value = 'Ada'")
-        ada.js("document.querySelector('#form').requestSubmit()")
-        wait(ada, "document.querySelector('#saved').textContent === 'Saved'", what="saved")
+        ada.js("location.hash = '#/settings/transcription'")
+        wait(ada, "!document.querySelector('.settings-section[data-section=\"transcription\"]').hidden", what="Transcription")
+        ada.js("document.querySelector('#transcription-form').requestSubmit()")
+        wait(ada, "document.querySelector('#you-saved').textContent === 'Saved'", what="saved")
+        toasts = ada.js("[...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join(' | ')")
         key = space_key(ISSUER, ADA["sub"])
-        check(spaces.get(key).config.your_name == "Ada" and not config.your_name, "her name went to her own settings, not the server's")
+        check(spaces.get(key).config.your_name == "Ada" and not config.your_name and "Settings saved: You" in toasts,
+              f"her name, typed under You and saved with Transcription's Save, went to her own settings, not the server's ({toasts!r})")
+        ada.js("location.hash = '#/settings/phone'")
+        wait(ada, "!document.querySelector('.settings-section[data-section=\"phone\"]').hidden", what="Phone and agents")
         ada.click("#agent-on")
         wait(ada, "document.querySelector('#agent-new') !== null", what="agents let in")
         check(spaces.get(key).config.agent_token is not None, "her agents are let in")
+        # The top bar between the narrow one and a wide one: all of it on one row, her initials in
+        # the window, and nothing to scroll sideways.
+        fitting = []
+        for width in (821, 860, 907):
+            ada.size(width, 900)
+            time.sleep(0.3)
+            fitting.append(ada.js("(() => { const tops = [...document.querySelector('.topbar-inner').children].filter((c) => !c.hidden && c.getBoundingClientRect().width)"
+                                  ".map((c) => c.getBoundingClientRect().top); return document.documentElement.scrollWidth <= innerWidth"
+                                  " && document.querySelector('#account-box').getBoundingClientRect().right <= innerWidth && Math.max(...tops) - Math.min(...tops) < 10; })()"))
+        ada.call("Emulation.clearDeviceMetricsOverride")
+        check(fitting == [True, True, True], f"the top bar fits the window at 821, 860 and 907 px, her initials in it ({fitting})")
+        # Settings left before it has loaded: the page gone to keeps its address, and is what is shown.
+        ada.js("window.__fetch = window.fetch; window.fetch = async (u, o) => { if (String(u).endsWith('/ui/api/settings') && !(o && o.method && o.method !== 'GET'))"
+               " await new Promise((ok) => setTimeout(ok, 1500)); return window.__fetch(u, o); }")
+        ada.js("location.hash = '#/library'")
+        wait(ada, "(document.querySelector('#view h1') || {}).textContent === 'Library'", what="the library")
+        ada.js("location.hash = '#/settings'")
+        time.sleep(0.3)
+        ada.js("location.hash = '#/library'")
+        time.sleep(2.5)
+        state = ada.js("`${location.hash} ${!!document.querySelector('#settings-page')} ${(document.querySelector('#view h1') || {}).textContent}`")
+        check(state == "#/library false Library", f"Settings left before it has loaded: the library keeps its address ({state!r})")
+        # The menu of her account drawn again while the keyboard is in it (/info says she is in a
+        # team now, as when an owner puts her on one): the keyboard stays where it was.
+        ada.js("window.fetch = async (u, o) => { const r = await window.__fetch(u, o); if (!String(u).endsWith('/ui/api/info') || !window.__team) return r;"
+               " const j = await r.clone().json(); if (j.signedIn) j.signedIn.groups = [...(j.signedIn.groups || []), {path: '/audiocool-teams/research', name: 'research', team: true, owner: false}];"
+               " return new Response(JSON.stringify(j), {status: r.status, headers: r.headers}); }")
+        ada.js(f"document.querySelector({ACCOUNT!r}).focus()")
+        for _ in range(2):
+            ada.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown", windowsVirtualKeyCode=40)
+            ada.call("Input.dispatchKeyEvent", type="keyUp", key="ArrowDown", code="ArrowDown", windowsVirtualKeyCode=40)
+        before = ada.js("document.activeElement.id")
+        ada.js("window.__team = true")
+        redrawn = became(ada, "(document.querySelector('#account-teams') || {textContent: ''}).textContent.includes('in research')", 12)
+        after = ada.js("!document.querySelector('#account-pop').hidden && document.activeElement.id")
+        ada.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        back = ada.js("document.querySelector('#account-pop').hidden && document.activeElement.id")
+        ada.js("window.fetch = window.__fetch; window.__team = false")
+        check(redrawn and (before, after, back) == ("account-settings", "account-settings", "account-btn"),
+              f"the menu of her account, drawn again with a new team while the keyboard is in it, keeps its place ({before!r}, {after!r}, {back!r})")
 
         print("2. A user's Import page", flush=True)
         ada.call("Page.navigate", url=f"{base}/#/import")
@@ -300,8 +381,11 @@ def main() -> int:
         shot(ada, "user-import.png")
 
         print("3. An admin's Settings", flush=True)
-        boss = signed_in_as(BOSS)
+        boss = signed_in_as(BOSS, "#/settings/people", "document.querySelector('#accounts') !== null")
         wait(boss, "document.querySelector('#accounts [data-pairing]') !== null", what="the people on the server")
+        on = boss.js("[...document.querySelectorAll('#settings-nav a')].map((a) => a.dataset.section + (a.getAttribute('aria-current') ? ' (shown)' : ''))")
+        check(on == ["you", "transcription", "voices", "summaries", "phone", "people (shown)", "about"], f"People is among the admin's sections, and shown at its address ({on})")
+        check("Admin" in boss.text("#signed-in") and "Admin" in boss.text("#account-pop"), "and both of where it says who is signed in say he is an admin")
         listed = boss.text("#accounts")
         check("Ada Example" in listed and "Boss Example" in listed, "the people on the server")
         check(spaces.get(key).config.token not in listed, "without anybody's pairing code")
@@ -358,6 +442,10 @@ def main() -> int:
         check(became(ada, "!window.leftOpen && document.querySelector('.card.empty h2') !== null", 20), "the page is loaded again, for him")
         shown = ada.text("#view")
         check("Session not found" in shown and "planning call" not in shown, f"it shows nothing of hers: her meeting isn't his ({shown[:80]!r})")
+        his = f"Your account: {BOB['name']} ({BOB['preferred_username']})"
+        check(became(ada, f"document.querySelector({ACCOUNT!r}).getAttribute('aria-label') === {his!r}", 10)
+              and ada.text(ACCOUNT) == "BE" and ADA["name"] not in ada.text("#account-pop") and BOB["name"] in ada.text("#account-pop"),
+              f"the menu of the account at the end of the bar is his ({ada.text(ACCOUNT)!r}, {ada.text('#account-pop')[:40]!r})")
         gone = became(ada, f"!Object.keys(localStorage).some((k) => k.endsWith('@{ada_mark}'))", 10)
         now = kept(ada)
         check(gone and "ac-theme" in now, f"what she kept is gone from the browser, the theme apart ({sorted(now)})")
@@ -390,8 +478,9 @@ def main() -> int:
         wait(bob, "document.querySelector('.job-group .badge.ok') !== null", what="his job done")
 
         print("7. His Settings: when his codes lapse, and his glossary", flush=True)
-        bob.call("Page.navigate", url=f"{base}/#/settings")
+        bob.call("Page.navigate", url=f"{base}/#/settings/phone")
         wait(bob, "document.querySelector('#agents h2') !== null && document.querySelector('#your-name') !== null", what="his Settings")
+        wait(bob, "!document.querySelector('.settings-section[data-section=\"phone\"]').hidden", what="Phone and agents")
         bob.click("#agent-on")
         became(bob, "document.querySelector('#agent-lapse') !== null && document.querySelector('#phone-lapse') !== null", 10)
         phone, agents = bob.text("#phone-lapse"), bob.text("#agent-lapse")
@@ -403,11 +492,15 @@ def main() -> int:
         check("Pair page" in bob.text("#phone") and "Let no agent in" in bob.text("#agents"), "and how to stop either sooner")
         check(became(bob, "document.querySelector('#glossary') !== null", 5) and bob.js("document.querySelector('#glossary').closest('section') === document.querySelector('#your-name').closest('section')"),
               "the glossary is with his own settings")
-        check("nobody else on this server sees them" in (bob.js("document.querySelector('#glossary')?.closest('label').textContent") or ""), "and says it is his alone")
+        check("nobody else on this server sees them" in (bob.js("document.querySelector('#glossary')?.closest('.field').textContent") or ""), "and says it is his alone")
+        bob.js("location.hash = '#/settings'")
+        wait(bob, "!document.querySelector('.settings-section[data-section=\"you\"]').hidden", what="You")
+        given = (ask(BOB, "GET", "/ui/api/info")["signedIn"] or {}).get("signOutUrl")
+        check(bob.js("document.querySelector('#settings-sign-out').dataset.href") == given, "Sign out at the top of Settings goes where the server says")
         if bob.js("document.querySelector('#glossary') !== null"):
             bob.js("document.querySelector('#glossary').value = 'Kestrel, Zephyr'")
-            bob.js("document.querySelector('#form').requestSubmit()")
-            wait(bob, "document.querySelector('#saved').textContent === 'Saved'", what="saved")
+            bob.js("document.querySelector('#you-form').requestSubmit()")
+            wait(bob, "document.querySelector('#you-saved').textContent === 'Saved'", what="saved")
         check(ask(BOB, "GET", "/ui/api/settings").get("glossary") == "Kestrel, Zephyr", "his glossary is saved among his settings")
         check(ask(ADA, "GET", "/ui/api/settings").get("glossary") in (None, ""), "and isn't hers")
         bob.call("Page.navigate", url=f"{base}/#/pair")
@@ -425,9 +518,9 @@ def main() -> int:
         bob.js("sessionStorage.setItem('ac-check', '1')")
         bob.js("caches.open('ac-check').then((c) => c.put('/ac-check', new Response('x'))).then(() => true)")
         bob.js("new Promise((ok) => { const r = indexedDB.open('ac-check', 1); r.onsuccess = () => { r.result.close(); ok(true); }; r.onerror = () => ok(false); })")
-        bob.call("Page.navigate", url=f"{base}/#/settings")
-        wait(bob, f"document.querySelector({SIGN_OUT!r}) !== null", what="Sign out")
-        expected = bob.js(f"document.querySelector({SIGN_OUT!r}).getAttribute('href')")
+        bob.click(ACCOUNT)
+        wait(bob, f"!document.querySelector('#account-pop').hidden && document.querySelector({SIGN_OUT!r}) !== null", what="Sign out, in the menu of his account")
+        expected = bob.js(f"document.querySelector({SIGN_OUT!r}).dataset.href")
         given = (ask(BOB, "GET", "/ui/api/info")["signedIn"] or {}).get("signOutUrl")
         check(expected == given, f"Sign out goes where the server says ({expected!r})")
         bob.js("addEventListener('pageshow', (e) => { if (e.persisted) window.name = 'brought back from the cache'; })")
@@ -446,7 +539,7 @@ def main() -> int:
         time.sleep(1.5)
         shown = bob.js("document.body ? document.body.innerText : ''") or ""
         cached = bob.js("window.name") == "brought back from the cache"
-        check("Bob" not in shown and "Settings" not in shown and bob.js("document.querySelector('#your-name')") is None,
+        check("Bob" not in shown and "design review" not in shown and bob.js("document.querySelector('#hear, #transcript')") is None,
               f"the Back button doesn't bring his page back ({'brought back from the back/forward cache' if cached else 'loaded afresh: this time the browser had not kept it in its back/forward cache'}: {shown[:60]!r})")
         shot(bob, "after-back.png")
         close(bob)
@@ -471,6 +564,9 @@ def main() -> int:
         check(became(ada, "document.querySelector('#signed-out') !== null", 20), "the page says she is signed out")
         shown = ada.text("#view")
         check("planning call" not in shown and ada.js("document.querySelector('#audio').getAttribute('src')") is None, f"it shows nothing of hers ({shown[:60]!r})")
+        check(ada.js("document.querySelector('#account-box').hidden") is True and ada.text("#account-box") == ""
+              and ada.js(f"document.querySelector({ACCOUNT!r}).getAttribute('aria-label')") is None,
+              f"nor does the top bar: the menu of her account has gone with her ({ada.text('#account-box')[:40]!r})")
         shot(ada, "signed-out-elsewhere.png")
         close(ada)
 
@@ -493,7 +589,7 @@ def main() -> int:
         check(became(ada, "document.querySelector('#standin-signed-out') !== null", 10) and stand.signed_out[-1] == SIGNOUT_URL,
               f"the way out goes to the sign-out address ({stand.signed_out[-1:]})")
         close(ada)
-        boss = signed_in_as(BOSS)
+        boss = signed_in_as(BOSS, "#/settings/people", "document.querySelector('#accounts') !== null")
         wait(boss, f"document.querySelector(\"#accounts [data-codes='{key}']\") !== null", what="the people on the server")
         codes = boss.text(f"#accounts [data-codes='{key}']")
         check(codes.startswith("Their pairing code and agent token stopped working on") and "refused" in codes and "users group" in codes,
