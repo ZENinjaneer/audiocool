@@ -1288,6 +1288,36 @@ rule and of the rule as shipped the same, at -40 dB judgement by judgement and a
 the band too. The guard, the join threshold and the tests' clip were not checked with the band
 measured so. Not person-checked. The scripts are not in the repository.
 
+### The speech kept with a voiceprint
+
+**Question.** Whether the speech the desktop keeps with each voiceprint and sample, to be
+listened to in Settings (AAC in MP4, 16 kHz mono), keeps what the voice's band is told by, at a
+bit rate that keeps the files small, and so which bit rate.
+
+**Data.** Sound made by a script, two minutes of each at 16 kHz: white noise (energy across the
+band), a tone of 300 Hz alone (a telephone's band: nothing above 4 kHz) and the tone with one of
+5 kHz a tenth as loud (a meeting's).
+
+**Method.** Each encoded as the clips are (`audio.m4a_bytes`: FFmpeg's AAC encoder through PyAV
+19.0.2) at 24, 32, 48 and 64 kbit/s, decoded again as the desktop decodes (`audio.decode`), and
+the band measured on it as on a voice's speech (`people.band_db`, the energy from 4 to 7.5 kHz
+against that from 0.3 to 3.4 kHz).
+
+**Result.** As made, the noise measured 0.6 dB, the tone alone -119.5 dB and the tone with 5 kHz
+-17.6 dB. At 48 kbit/s they measured 0.6, -96.1 and -17.6 dB: the noise and the meeting's band as
+they went in, and the telephone's still more than 50 dB below the line between the bands (-40
+dB). At 24 kbit/s, -0.1, -94.3 and -18.2 dB; at 32, 0.1, -95.9 and -17.5 dB; at 64, as at 48. Every
+one decoded to its two minutes. At 48 kbit/s a clip takes 6.1 kB a second, 730 kB for the two
+minutes a print is made of at most: the clips are kept at 48 kbit/s (`audio.CLIP_BITRATE`).
+
+**Caveats.** Generated sound, not speech, and one encoder: the band measure is what the desktop
+decides a voice's band by, but how a clip sounds to a person listening at this rate was not
+judged. FFmpeg's encoder at other versions may differ.
+
+**Marks.** Agent-run, 20 December 2026. Automated at 48 kbit/s on twenty seconds of each sound
+(`desktop/tests/test_voice_clips.py`, within 0.3 dB). Not agent-checked, not person-checked. The
+script of the other bit rates is not in the repository.
+
 ## Summaries, and names read from a screen
 
 Neither has been measured on open data.

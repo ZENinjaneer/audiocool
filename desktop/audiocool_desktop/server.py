@@ -1507,6 +1507,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         heard = {r["id"]: {k: entry.audio_turns(r["id"]).get(k) for k in ("model", "modelName", "voices", "at")} for r in recs if entry.audio_turns(r["id"])}
         speaker = app.registry.speaker_model
         return {"voices": voices, "rooms": naming.rooms(resolved), "screens": screens, "turns": heard,
+                # How many voiceprints and samples of the voice library were made from this
+                # meeting: they and their speech stay when it is deleted (0 for somebody it is
+                # shared with, whose library it isn't).
+                "keptFrom": sum(1 for p in library for kind in ("prints", "samples") for x in p.get(kind) or [] if x.get("session") == entry.id),
                 "speakerModel": {"id": speaker, "name": app.registry.name_of(speaker)} if speaker else None,
                 # Whether that model can be run on this session for its speaker turns, picture or
                 # not, and whether it has been: {"possible", "done", "automatic", "recordings"}.
@@ -2234,10 +2238,15 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         whether one may be kept (``keepPicture``), and whether they are recognized in other
         recordings, with the seconds of their speech that counts for it (``recognized``,
         ``voiceSeconds``: People.standing; ``minSeconds`` are needed), and the ways their voice is
-        known (``profiles``: People.profiles)."""
+        known (``profiles``: People.profiles). Each print and sample has the speech it is made of
+        to play (``clips``: ``{"url", "seconds", "made", "at"}`` and ``"transcriptChanged"`` where
+        it says so, one for each of its voices' parts; none where nothing is kept), whether its
+        meeting is still in the library (``meeting``) and, where there is no clip of a meeting
+        that is, why none could be cut from it (``clipTrouble``, App.cut_clips_of)."""
         found = []
         standing = app.people.standing(app.embedder)
         profiles = app.people.profiles(app.embedder)
+        here = {entry.id for entry in lib.entries()}
         for p in app.people.all():
             kept, url = p.pop("picture", None), person_picture(p)
             p["picture"] = {"url": url, **{k: kept.get(k) for k in ("session", "date", "at")}} if url and isinstance(kept, dict) else None
@@ -2246,6 +2255,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             now = standing.get(p["id"], {"seconds": 0, "recognized": False})
             p["recognized"], p["voiceSeconds"] = now["recognized"], now["seconds"]
             p["profiles"] = profiles.get(p["id"], [])
+            for x in p["prints"] + p["samples"]:
+                x["clips"] = [{"url": f"/ui/api/people/{quote(p['id'])}/prints/{quote(str(x.get('id')))}/clip?v={quote(Path(c['file']).stem)}"
+                                      + (f"&part={c['part']}" if c["part"] else ""),
+                               **{k: c[k] for k in ("seconds", "made", "at", "transcriptChanged") if k in c}} for c in x["clips"]]
+                x["meeting"] = x.get("session") in here
+                if not x["clips"] and x["meeting"] and app.clip_trouble.get(x.get("id")):
+                    x["clipTrouble"] = app.clip_trouble[x["id"]]
             found.append(p)
         return {"people": found, "enabled": app.config.voice_library, "model": people.MODEL_ID, "minSeconds": people.MIN_SECONDS,
                 "sampleSeconds": people.SAMPLE_MIN_SECONDS}
@@ -2326,6 +2342,60 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         app.people.forget_profile(pid, profile_id)
         app.voice_taken_from(pid, way)
         return ui_people()
+
+    # What the voice library keeps of how a person sounds can be listened to, and swapped for a
+    # voice of another meeting of theirs: the voice library's alone, like everything under
+    # /ui/api/people (never a shared meeting's route, nor the phone's or the agents'). A browser
+    # keeps none of it (``CLIP_HEADERS``), as it keeps no picture of a signed-in person's.
+    CLIP_HEADERS = {"Cache-Control": "private, no-store"}
+
+    @api.get("/ui/api/people/{pid}/prints/{print_id}/clip")
+    def ui_print_clip(pid: str, print_id: str, part: int = 0):
+        """The speech a print or sample of a person's is made of, as AAC in MP4 (people.CLIPS);
+        ``?part=N`` for the N-th voice's of one that several voices of a recording gave. 404 where
+        there is none (its meeting was deleted before it could be cut, say)."""
+        path = app.people.clip_file(pid, print_id, part)
+        if path is None:
+            raise NotFound("no speech of it is kept to play")
+        return FileResponse(path, media_type="audio/mp4", headers=CLIP_HEADERS)
+
+    def voice_number(voice: str) -> int:
+        if not (voice.isascii() and voice.isdigit() and len(voice) <= 10):
+            raise NotFound("no such voice in this session")
+        return int(voice)
+
+    @api.get("/ui/api/people/{pid}/meetings")
+    async def ui_person_meetings(pid: str):
+        """The meetings a person's voice is named in, by a person or by the voice library, that
+        none of their prints or samples come from (App.voices_elsewhere): ``{"meetings":
+        [{"session", "title", "date", "voice", "recording", "seconds", "by", "band", "sound"}]}``,
+        ``sound`` the address of what keeping it would keep, to listen to first."""
+        found = await run_in_threadpool(app.voices_elsewhere, pid)
+        for m in found:
+            m["sound"] = f"/ui/api/people/{quote(pid)}/meetings/{quote(m['session'])}/voices/{m['voice']}/sound"
+        return {"meetings": found}
+
+    @api.get("/ui/api/people/{pid}/meetings/{sid}/voices/{voice}/sound")
+    async def ui_person_meeting_sound(pid: str, sid: str, voice: str):
+        """The speech keeping a voice named as the person in a meeting would keep, cut from it
+        now and kept nowhere (App.voice_clip_in), as AAC in MP4."""
+        check_session_id(sid)
+        data = await run_in_threadpool(app.voice_clip_in, pid, sid, voice_number(voice))
+        return Response(data, media_type="audio/mp4", headers=CLIP_HEADERS)
+
+    @api.post("/ui/api/people/{pid}/meetings/{sid}/voices/{voice}")
+    async def ui_person_keep(pid: str, sid: str, voice: str, request: Request):
+        """Keeps a voice named as the person in a meeting as theirs (Settings' Keep this too),
+        and with ``{"replace": "<print or sample id>"}`` deletes that one of theirs afterwards,
+        with its speech (Keep this instead): App.keep_voice. Returns the voice library."""
+        check_session_id(sid)
+        number = voice_number(voice)
+        body = await read_json(request, required=False)
+        replace = body.get("replace") if isinstance(body, dict) else None
+        if (body is not None and not isinstance(body, dict)) or (replace is not None and not isinstance(replace, str)):
+            raise BadInput('expected {"replace": "<the id of a print or sample>"}, or nothing')
+        await run_in_threadpool(app.keep_voice, pid, sid, number, replace)
+        return await run_in_threadpool(ui_people)
 
     def live_models() -> list[str]:
         """The models that can write live text: those on offer that recognize a piece of audio by themselves."""

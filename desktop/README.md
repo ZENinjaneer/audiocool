@@ -102,7 +102,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 |---|---|
 | Pairing code, library folder, computer name, default model, the model for live text | `~/.config/audiocool-desktop/config.json` (change them on the Settings/Pair pages); `$AUDIOCOOL_HOME` moves this folder |
 | Job queue | `~/.config/audiocool-desktop/jobs.db` (SQLite) |
-| The voice library (remembered voices) | `~/.config/audiocool-desktop/people.json`, readable by you only; never in the library of sessions (see [Who is who](#who-is-who)) |
+| The voice library (remembered voices) | `~/.config/audiocool-desktop/people.json`, and the speech each voiceprint was made of in `people-clips/` beside it, readable by you only; never in the library of sessions (see [Who is who](#who-is-who)) |
 | Whether a video's picture is kept, and whether voices are remembered and matched | Settings › Voices (`"keepScreen"` and `"voiceLibrary"` in `config.json`; both on unless set to `false`) |
 | Library | `~/AudioCool Library` by default; `--library` / `$AUDIOCOOL_LIBRARY` override it for one run |
 | Models | `desktop/.cache/huggingface`, or your own `$HF_HOME` |
@@ -644,7 +644,7 @@ aren't needed, leave the client out, and `AUDIOCOOL_OIDC_CLIENTS` unset.
 ### Each person's space
 
 When sign-in is on, everybody who signs in has a space of their own, made the first time they
-sign in. It holds their meetings, their voice library (voice prints and pictures), their phone's
+sign in. It holds their meetings, their voice library (voice prints, the speech they were made of, and pictures), their phone's
 pairing code, their agent token and their own settings. Nobody else sees any of it, with two
 exceptions ([Sharing a meeting](#sharing-a-meeting)): a meeting its owner has shared with them,
 and any meeting an admin opens in the web UI, which its owner is then shown. Otherwise somebody
@@ -657,7 +657,7 @@ lasting id (`sub`), so that the same id at another provider is somebody else:
 
 ```
 <settings folder>/spaces/u<32 hex>/   space.json (whose it is, when last here), config.json,
-                                      people.json, people-pictures/
+                                      people.json, people-pictures/, people-clips/
 <library>/spaces/u<32 hex>/           the person's session folders, laid out as any library is
 ```
 
@@ -2331,6 +2331,49 @@ down to 5 s, it is kept as a sample, and samples add up.
   with their prints and samples (names you gave stay as plain names; names only matching gave go) in
   Settings, where a switch turns the whole voice library off: nothing is remembered or matched
   then, and what is in it stays until deleted.
+- **Listening to what is kept.** Each print and sample keeps the speech it was made of, so that
+  it can be listened to for its quality, and swapped for a better one: exactly what the model
+  heard (the voice's longest stretches alone, up to two minutes, run together, 16 kHz mono), as
+  AAC in MP4 at 48 kbit/s (6 kB a second), in `people-clips/` beside `people.json`, readable by
+  its owner only. Its record names it (`clip`: `{"file", "seconds", "at", "made"}`; each part has
+  its own where several voices of a recording gave one). In Settings › Voices, each print and
+  sample of a person's line has its Play, its length, and how its sound was: a phone line or the
+  full sound, its signal-to-noise ratio, how alike its pieces are to each other, and the seconds
+  it was made of; each of their ways of sounding has a Play that plays its prints and samples one
+  after another (`GET /ui/api/people/{id}/prints/{print id}/clip`, with `?part=N` for a part's;
+  never kept by the browser).
+- **Kept before there were clips.** A print or sample an earlier version kept has none. Its
+  speech is cut from its meeting as the transcript is now, once, by itself (on the worker between
+  jobs, a recording at a time while no job is waiting that could start, as the app starts, a
+  person's space opens or the library folder changes), and kept as `"made": "later"`. So is that
+  of a voice remembered whose speech couldn't be made or written as it was (the voice is
+  remembered all the same). Where the voice's own seconds there now aren't what the
+  print says it was made of (its transcript was corrected since), the clip says so
+  (`"transcriptChanged": true`), and so does Settings. One whose meeting has been deleted has
+  nothing to play, which Settings says; one whose recording or audio can't be had says why.
+- **Keeping another instead.** A person's line says how many meetings their voice is named in (by
+  you, or by the voice library) that none of their prints and samples come from, and shows them
+  when asked (the count is a line of its own, so that nothing under it moves as it comes), each
+  with the voice's own seconds there and a Play of what keeping it would keep, cut then (one at a
+  time) and kept nowhere
+  (`GET /ui/api/people/{id}/meetings`, `GET /ui/api/people/{id}/meetings/{session}/voices/{voice}/sound`).
+  Keep this too remembers it for them as "Remember this voice" would; Keep this instead, of a
+  print or sample chosen, remembers it and then deletes that one with its speech, in that order,
+  so that a failure leaves what was kept; once it is remembered, the one it replaces is deleted
+  even where matching again after it fails (`POST /ui/api/people/{id}/meetings/{session}/voices/{voice}`,
+  with `{"replace": "<print id>"}` for instead, or nothing). Matching goes on from there as
+  remembering and deleting make it go (above).
+- **The speech, deleted.** A clip outlives its meeting, as a print does, and the dialog that
+  deletes a meeting says so where voiceprints or samples were made from it (`who.keptFrom` of
+  the session, their number). Deleting a print or
+  sample deletes its clip; forgetting a way, those of its prints and samples; deleting a person,
+  all of theirs. A clip that no record names (a write cut short, say) is deleted when the library
+  is read, but not while a `people.json` that couldn't be read is set aside beside it: put back,
+  it names its clips still (the speech of a meeting deleted since couldn't be cut again). Like a voiceprint it is kept apart from the
+  sessions: nothing of it goes into a session's files, an export, the phone or an agent's tools.
+  A version from before clips reads `people.json` as it did (they are only new fields); where it
+  makes a print again, the clip of the one it replaced is deleted when this version next reads
+  the file, and the new print's speech is cut from its meeting.
 - **A person's picture.** In a meeting with its screen video, a voice whose name agrees with the
   tile its speech was marked at, and which shares that tile with nobody, has a picture of its
   own, cut from the video (the same rule decides it for the page and here, `naming.own_tiles`).
@@ -3239,7 +3282,9 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   **Transcription** (default model, the model for live text, and a line for each speech model
   that opens on what it is and its limitations), **Voices** (Who is who: keeping a video's
   picture and telling voices apart; the voice library, a line for each person that opens on
-  what is kept of them, the ways they are known, their picture, Rename and Delete),
+  what is kept of them (each print and sample with its speech to play and how its sound was),
+  the ways they are known (each to play), the other meetings their voice is named in (to listen
+  to, and keep too or instead), their picture, Rename and Delete),
   **Summaries** (the summary model and whether it summarizes a session by itself), **Phone and
   agents** (until when the pairing code works, and whether agents are let in:
   [Agents (MCP)](#agents-mcp)), **People** (an admin's alone: everybody's space on the server)
@@ -3479,7 +3524,9 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   ("Is ... on a phone line?"), with Yes keeping it as how that person sounds on a phone line, and
   the voice's tag and sentence after; a voice that sounded different in a meeting's sound, named
   and remembered in the page's own field; Settings › Voices with the person's line, which opens
-  on their ways and stays open as the list is drawn again, and one way forgotten; and
+  on their ways and stays open as the list is drawn again, and one way forgotten; each print's
+  Play loading and playing its speech, a way's playing its prints one after another, and the
+  person's voice in other meetings listened to and kept too, and instead of a print; and
   an editor of the dial-in, who sees none of the question, the names suggested, what remembers or
   the ways of sounding, and whom the server refuses them too. It doesn't record, so it can share
   the browser checks' lock (`flock -s /tmp/audiocool-browser-check.lock`). `--shots DIR` saves

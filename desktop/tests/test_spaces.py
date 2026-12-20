@@ -743,7 +743,8 @@ def test_a_single_user_library_is_copied_into_a_persons_space(tmp_path):
         old.sync_with_audio(title="Mitochondria standup")
         old.ui("POST", f"/sessions/{SID}/transcribe")
         old.wait_jobs()
-        old.app.people.remember("Grace Hopper", np.array([1, 0, 0], np.float32), 60.0, old.embedder, session=SID, recording="r1", voice=1000)
+        old.app.people.remember("Grace Hopper", np.array([1, 0, 0], np.float32), 60.0, old.embedder, session=SID, recording="r1", voice=1000,
+                                clip=(b"the speech of her print", 60.0))
         old.config.update(yourName="Ada Example", defaultModel="fake-fast")
         old.ui("POST", "/agents/token")
     finally:
@@ -759,7 +760,11 @@ def test_a_single_user_library_is_copied_into_a_persons_space(tmp_path):
         try:
             (mine,) = server.ui(ADA, "GET", "/sessions").json()["sessions"]
             assert mine["title"] == "Mitochondria standup" and mine["recordings"][0]["transcriptSource"] == "desktop"
-            assert [p["name"] for p in server.ui(ADA, "GET", "/people").json()["people"]] == ["Grace Hopper"]
+            (grace,) = server.ui(ADA, "GET", "/people").json()["people"]
+            assert grace["name"] == "Grace Hopper"
+            # The speech of her print came with it, and plays from her space.
+            (clip,) = grace["prints"][0]["clips"]
+            assert server.client.get(clip["url"], headers={"X-Forwarded-Access-Token": token(**ADA)}).content == b"the speech of her print"
             mine = server.ui(ADA, "GET", "/settings").json()
             assert (mine["yourName"], mine["defaultModel"]) == ("Ada Example", "fake-fast")
             assert server.ui(ADA, "GET", "/agents").json()["token"] is None  # a new one is made: the old one isn't copied

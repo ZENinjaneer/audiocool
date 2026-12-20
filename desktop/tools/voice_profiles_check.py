@@ -25,7 +25,14 @@ check goes through:
    remembered in the page's own field: what the page says, and the tag;
 5. Ada's Settings, Voices: Hedy's line in the voice library, which opens on her three ways, with
    the meeting each came from, and stays open as the list is drawn again; one way forgotten;
-6. Grace's page again: the name Ada gave the voice, and still nothing of the voice library.
+6. Grace's page again: the name Ada gave the voice, and still nothing of the voice library;
+7. Ada's Settings again, after two more meetings in which the voice library recognized Hedy:
+   each of Hedy's voiceprints with its Play, which loads and plays the speech it was made of (as
+   long as it says), pauses when pressed as a hand presses it, and how its sound was; the other
+   meetings her voice is named in, counted on a line of their own as they come (nothing under it
+   moves) and shown when asked, each to listen to, one kept too (it joins the way she sounds in
+   Standup, whose Play then plays the two one after another) and one kept instead of Standup's
+   (which goes, with its speech).
 
 The people, their meetings and their sound are invented or generated here.
 """
@@ -54,6 +61,17 @@ ADA = {"sub": "6d1f2a4b-8c3e-4f5a-9b7d-0e1c2d3f4a51", "preferred_username": "ada
 GRACE = {"sub": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c62", "preferred_username": "grace", "name": "Grace Example"}
 HEDY = "Hedy Lamarr"
 LOW, HIGH, OTHER = 300.0, 600.0, 1100.0  # Hedy's voice, somebody else's, and Hedy sounding different
+
+
+def slow_click(tab, selector: str, hold: float) -> None:
+    """A click in the middle of the element, as a hand makes it: the button held down for
+    ``hold`` seconds before it is let go (Tab.click lets go at once)."""
+    box = tab.wait(f"(() => {{ const e = document.querySelector({selector!r}); if (!e) return null; e.scrollIntoView({{block: 'center'}});"
+                   " const r = e.getBoundingClientRect(); return r.width ? {x: r.x + r.width / 2, y: r.y + r.height / 2} : null; })()",
+                   what=f"{selector} to be there")
+    tab.call("Input.dispatchMouseEvent", type="mousePressed", x=box["x"], y=box["y"], button="left", clickCount=1)
+    time.sleep(hold)
+    tab.call("Input.dispatchMouseEvent", type="mouseReleased", x=box["x"], y=box["y"], button="left", clickCount=1)
 
 
 def main() -> int:
@@ -355,6 +373,112 @@ def main() -> int:
         check(head.startswith(HEDY), f"the name Ada gave ({head!r})")
         shot(grace, "editor-after.png")
         check(not grace.problems, f"Grace's pages' script raised nothing ({grace.problems})")
+
+        print("7. Ada's Settings: listening to what is kept of Hedy, and keeping another meeting's too or instead", flush=True)
+        meeting(code, space, "d4d4d4d4d4d4", "Planning", [(40, LOW), (5, HIGH)], wide=True, at=T0 + 3 * 86_400_000)
+        meeting(code, space, "e5e5e5e5e5e5", "Review", [(35, LOW), (5, HIGH)], wide=True, at=T0 + 4 * 86_400_000)
+        for sid in ("d4d4d4d4d4d4", "e5e5e5e5e5e5"):
+            named = ask(ADA, "GET", f"/ui/api/sessions/{sid}")["who"]["voices"]["1000"]
+            check((named["name"], named["source"]) == (HEDY, "voiceprint"), f"in {sid}, the voice library recognized her ({named['name']!r}, {named['source']!r})")
+        her = hedy()
+        standup = next(x for x in her["prints"] if x["session"] == "a1a1a1a1a1a1")
+        ada.js("window.beforeReload = true; location.reload()")
+        wait(ada, "!window.beforeReload && document.querySelector('#who details.person') !== null", what="Settings again")
+        ada.js("window.confirm = () => true")
+        row = f"#who details.person[data-person='{her['id']}']"
+        # The other meetings come a moment after her line opens (here, 0.8 s later): nothing
+        # under them moves as they come, where a pointer may be about to click.
+        ada.js("window.__fetch = window.fetch; window.fetch = (u, o) => String(u).includes('/meetings')"
+               " ? new Promise((r) => setTimeout(r, 800)).then(() => window.__fetch(u, o)) : window.__fetch(u, o)")
+        ada.click(f"{row} summary")
+        rename = f"document.querySelector({row + ' [data-rename]'!r}).getBoundingClientRect().top"
+        before = ada.js(rename)
+        wait(ada, f"!!document.querySelector({row + ' [data-show-others]'!r})", what="the other meetings her voice is named in, counted")
+        after, line = ada.js(rename), ada.text(f"{row} .person-others")
+        ada.js("window.fetch = window.__fetch")
+        count = len(ask(ADA, "GET", f"/ui/api/people/{her['id']}/meetings")["meetings"])
+        check(count >= 2 and abs(after - before) < 1 and line == f"{count} other meetings · Show them",
+              f"the other meetings come as a line of their own, and nothing under it moves ({line!r}; Rename at {before} and {after})")
+        ada.click(f"{row} [data-show-others]")
+        wait(ada, f"document.querySelectorAll({row + ' [data-others] li'!r}).length >= 2", what="the other meetings her voice is named in")
+        kept = ada.text(f"{row} .person-voice")
+        plays = ada.js(f"document.querySelectorAll({row + ' .person-voice [data-play]'!r}).length")
+        check(plays == len(her["prints"]) == 2 and kept.count("full sound, ") == 2 and kept.count(" dB signal to noise, pieces ") == 2,
+              f"each of her voiceprints with its Play and how its sound was ({plays}, {kept!r})")
+        others = ada.text(f"{row} .person-others")
+        check("Planning (" in others and "Review (" in others and "40 s" in others and "35 s" in others and others.count("recognized") >= 2
+              and others.count("keep this too") >= 2, f"the other meetings her voice is named in, recognized there ({others!r})")
+        player = "document.querySelector('#voice-player')"
+        playing = f"(() => {{ const p = {player}; return !p.paused && p.readyState >= 2 && p.currentTime > 0.3; }})()"
+        heard = f"(() => {{ const p = {player}; return {{ src: p.currentSrc, duration: p.duration }}; }})()"
+        button = f"{row} .person-voice [data-play*='/prints/{standup['id']}/clip']"
+        ada.click(button)
+        wait(ada, playing, what="Standup's speech playing")
+        now = ada.js(heard)
+        check(f"/prints/{standup['id']}/clip" in now["src"] and abs(now["duration"] - standup["clips"][0]["seconds"]) < 0.5,
+              f"Standup's Play loads its speech and plays it, as long as it says ({now}, {standup['clips'][0]['seconds']} s)")
+        time.sleep(1.2)
+        on = ada.js(f"(() => {{ const b = document.querySelector({button!r}); return {{ on: b.classList.contains('on'), pressed: b.getAttribute('aria-pressed'), time: b.textContent }}; }})()")
+        check(on["on"] and on["pressed"] == "true" and on["time"] not in ("0:00", "0:45"), f"its button shows it playing, and how far in ({on})")
+        ada.js(f"document.querySelector({row + ' .person-voice'!r}).scrollIntoView({{block: 'start'}})")
+        shot(ada, "settings-playing.png")
+        # Pressed as a hand presses it, for longer than the player takes from one of its times
+        # to the next (a quarter of a second), it is a click all the same: it pauses.
+        slow_click(ada, button, 0.6)
+        try:
+            wait(ada, f"{player}.paused", timeout=5, what="paused")
+            check(True, "pressed for 0.6 s as it plays, its button pauses it")
+        except TimeoutError:
+            check(False, "pressed for 0.6 s as it plays, its button pauses it")
+            ada.click(button)
+            wait(ada, f"{player}.paused", what="paused")
+        planning = f"{row} .person-others [data-play*='/meetings/d4d4d4d4d4d4/']"
+        ada.click(planning)
+        wait(ada, playing, what="Planning's speech playing")
+        now = ada.js(heard)
+        check("/meetings/d4d4d4d4d4d4/voices/1000/sound" in now["src"] and abs(now["duration"] - 40.0) < 0.5, f"Planning's Play plays what keeping it would keep ({now})")
+        ada.click(planning)
+        ada.click(f"{row} [data-keep-too='d4d4d4d4d4d4']")
+        wait(ada, f"document.querySelector({row + ' .person-voice'!r}).textContent.includes('Planning')", what="Planning kept")
+        her = hedy()
+        planned = next((x for x in her["prints"] if x["session"] == "d4d4d4d4d4d4"), None)
+        check(planned is not None and planned["clips"] and planned["profile"] == standup["profile"] and len(her["prints"]) == 3,
+              f"Planning kept too, with its speech, in the way she sounds in Standup ({[(x['session'], x['profile'], len(x['clips'])) for x in her['prints']]})")
+        wait(ada, f"document.querySelector({row + ' [data-others] li'!r}) !== null && document.querySelector({row + ' [data-keep-too=d4d4d4d4d4d4]'!r}) === null",
+             what="Planning out of the other meetings")
+        # The way's Play: its voiceprints' speech one after another (the first run to its end).
+        ada.js(f"window.played = []; {player}.addEventListener('playing', () => {{ const s = {player}.currentSrc; if (window.played[window.played.length - 1] !== s) window.played.push(s); }})")
+        way = f"{row} .person-profiles li:first-child [data-play]"
+        check(ada.js(f"document.querySelector({way!r}).dataset.play.split(' ').length") == 2, "the way she sounds in Standup has two to play")
+        ada.click(way)
+        wait(ada, playing, what="the way's speech playing")
+        ada.js(f"{player}.currentTime = {player}.duration - 0.3")
+        wait(ada, "window.played.length >= 2", timeout=15, what="the way's second voiceprint playing")
+        played = ada.js("window.played")
+        check(f"/prints/{standup['id']}/clip" in played[0] and f"/prints/{planned['id']}/clip" in played[1], f"Standup's, then Planning's ({played})")
+        ada.click(way)
+        wait(ada, f"{player}.paused", what="paused")
+        # Review kept instead of Standup: Standup's goes, with its speech.
+        ada.js(f"(() => {{ const s = document.querySelector({row + ' [data-keep-instead=e5e5e5e5e5e5]'!r}); s.value = {standup['id']!r};"
+               " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+        wait(ada, f"document.querySelector({row + ' .person-voice'!r}).textContent.includes('Review')", what="Review kept")
+        her = hedy()
+        check(sorted(x["session"] for x in her["prints"]) == ["c3c3c3c3c3c3", "d4d4d4d4d4d4", "e5e5e5e5e5e5"] and all(x["clips"] for x in her["prints"]),
+              f"Review kept instead of Standup, each with its speech ({sorted(x['session'] for x in her['prints'])})")
+        try:
+            gone = urllib.request.urlopen(urllib.request.Request(base + standup["clips"][0]["url"], headers={"X-Forwarded-Access-Token": tokens[ADA["sub"]]}), timeout=30).status
+        except urllib.error.HTTPError as e:
+            gone = e.code
+        check(gone == 404, f"Standup's speech is gone with it ({gone})")
+        wait(ada, f"document.querySelector({row + ' [data-keep-too=a1a1a1a1a1a1]'!r}) !== null", what="Standup among the other meetings")
+        ada.js(f"document.querySelector({row + ' .person-voice'!r}).scrollIntoView({{block: 'start'}})")
+        shot(ada, "settings-kept-instead.png")
+        if shots:
+            ada.size(390, 844)
+            ada.js(f"document.querySelector({row + ' .person-voice'!r}).scrollIntoView({{block: 'start'}})")
+            shot(ada, "settings-kept-instead-narrow.png")
+            ada.size(1280, 900)
+        check(not ada.problems, f"Ada's pages' script raised nothing ({ada.problems})")
     except urllib.error.HTTPError as e:
         check(False, f"{e.code} from {e.url}: {e.read().decode(errors='replace')[:300]}")
     finally:

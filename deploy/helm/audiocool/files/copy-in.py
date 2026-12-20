@@ -8,7 +8,7 @@ copy-in Job (templates/copy-in-job.yaml), in the server's image:
         --issuer ISSUER --subject SUB --username NAME --home /settings --library /library
 
 ``pack`` writes a tar of what the space takes (each session folder of the library; config.json,
-people.json and people-pictures/ of the settings folder) and its .sha256 beside it. The pairing
+people.json, people-pictures/ and people-clips/ of the settings folder) and its .sha256 beside it. The pairing
 code and the agent token are left out of config.json: the phone is paired again with the
 person's own, and nothing of the single-user app's lets anybody in. Links are left out. Both
 files are readable by their owner alone, as the folders they come from are meant to be.
@@ -46,7 +46,7 @@ GO = "go"
 POLL = 2.0
 #: Of the single-user app's settings folder, what a space takes.
 HOME_FILES = ("config.json", "people.json")
-HOME_FOLDERS = ("people-pictures",)
+HOME_FOLDERS = ("people-pictures", "people-clips")
 #: Settings that are nobody's to carry: the codes that let a phone and an agent in, and where the
 #: single-user app keeps its library (a path on that computer).
 LEFT_OUT = ("token", "agentToken", "library")

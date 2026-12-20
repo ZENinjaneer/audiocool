@@ -24,7 +24,7 @@ from .engines import Registry, is_gpu_failure, share_threads
 from .engines.base import Cancelled
 from .engines.live import LiveEngine, SharedLive, default_live
 from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES, JobQueue, PutOff
-from .library import SLIDE_TEXT_CHARS, SLIDES_DIR, Library, turns_key
+from .library import SLIDE_TEXT_CHARS, SLIDES_DIR, Library, NotFound, turns_key
 from .sessionfmt import BadInput
 from .streams import OwnStreams, StreamManager
 from .summaries import MODEL_ID, MODEL_NAME, NEEDS_MIB, NoRoom, Summaries
@@ -163,6 +163,16 @@ class App:
         # their jobs are over (queue_talkover), as their pictures are.
         self._talkover_due: dict[str, int] = {}  # session -> how many times asked
         self._talkover_turn = 0  # whose turn it is among this App and the spaces (_between_jobs)
+        # The speech of the voice library's prints and samples kept before clips were, to be cut
+        # from their meetings between jobs (queue_clips): whether that is still to be done, the
+        # recordings tried meanwhile, and why the speech of a print or sample couldn't be cut;
+        # how many times it was asked for, and at which of those the pass going on began.
+        self._clips_due, self._clips_tried, self.clip_trouble = bool(self.people.uncut()), set(), {}
+        self._clips_asked = self._clips_pass = 0
+        self._clips_lock = threading.Lock()
+        # A voice's speech cut to be listened to before it is kept (voice_clip_in), one at a time
+        # in all the spaces: a long meeting's sound is hundreds of MB as it is cut.
+        self._cutting = threading.Lock()
         # On a server people sign in to, each person's space has an App of its own that shares
         # this one's models, queue and streams (``for_person``): by the space's key. This one's
         # own key is "", the single-user app's, whose jobs are nobody's in particular.
@@ -196,7 +206,7 @@ class App:
             held=self._held_owners,
             parked=lambda: {""} if self.signed_in else (),
             between=self._between_jobs,
-            waiting=lambda: any(bool(each._pictures_due) or bool(each._talkover_due) for each in (self, *self._spaces.values())),
+            waiting=lambda: any(bool(each._pictures_due) or bool(each._talkover_due) or each._clips_due for each in (self, *self._spaces.values())),
         )
         # Recordings that arrive as streams, heard by the live engine for text meanwhile. A
         # stream that ends queues its recording for the default model, like an import, and the
@@ -252,8 +262,9 @@ class App:
             library=Library(config.library, probe_duration=audio.probe_duration_ms, keep_screen=lambda: config.keep_screen, owner=who,
                             watch=watch),
             _pictures_due={}, _talkover_due={}, _due_lock=threading.Lock(), _pictures_lock=threading.RLock(), _going_through=threading.Lock(),
-            jobs=self.jobs.scoped(owner),
+            _clips_tried=set(), clip_trouble={}, _clips_asked=0, _clips_pass=0, _clips_lock=threading.Lock(), jobs=self.jobs.scoped(owner),
         )
+        view._clips_due = bool(view.people.uncut())
         view.streams = OwnStreams(self.streams, owner, view.library, view._queue_stream, lambda: config.keep_screen)
         self._spaces[owner] = view
         view.streams.recover()
@@ -297,7 +308,9 @@ class App:
         streaming in (their jobs wait too). Finding those takes the sound of every recording of
         the session, and many may be due at once (a page or an agent reading many meetings), so
         the next job doesn't wait for them all: the others are seen to between the jobs after,
-        and at once while there are none, the worker being told to look again."""
+        and at once while there are none, the worker being told to look again. So is the speech
+        of the voice library's prints and samples kept before clips were, one recording at a
+        time (``queue_clips``), but only while no job is waiting that could start."""
         streaming = self.streams.owners()
         apps = [each for each in (self, *list(self._spaces.values())) if each.owner not in streaming]
         for each in apps:
@@ -309,6 +322,11 @@ class App:
                 if any(other._talkover_due for other in apps):
                     self.jobs.nudge()
                 break
+        if not self.jobs.ready():  # (the speech can wait: a job that can start now goes first)
+            for each in apps:
+                if each._cut_due_clips():
+                    self.jobs.nudge()
+                    break
 
     # -- jobs beside somebody else's recording ------------------------------------------------
 
@@ -570,6 +588,8 @@ class App:
         self.config.update(library=str(path))
         self.library.set_root(self.config.library)
         self.streams.recover()
+        if self.people.uncut():
+            self.queue_clips()  # (meetings of the voice library's that weren't in the other may be here)
 
     def run_job(self, job: dict, progress, cancelled) -> dict:
         """Does one job (``_do_job``), on the worker thread. As it starts, it is settled whether
@@ -1553,10 +1573,11 @@ class App:
         """Adds a voice of a session to the voice library under ``name`` (or as the person
         ``person``, by id): its print from the recording it speaks most in (``remembered_from``),
         kept as a print or, with less than ``people.MIN_SECONDS`` of its own speech there, as a
-        sample, with the band it was heard in and how (``heard_via``) and the measures of its
-        sound, in one of the person's profiles or a new one (people.People.remember;
-        ``confirmed``: a person confirmed a name suggested for it across the band). An explicit
-        act, on a name a person gave. Returns the person."""
+        sample, with the band it was heard in and how (``heard_via``), the measures of its sound
+        and the speech it is made of, to be listened to (``clip_of``), in one of the person's
+        profiles or a new one (people.People.remember; ``confirmed``: a person confirmed a name
+        suggested for it across the band). An explicit act, on a name a person gave. Returns the
+        person."""
         if not self.config.voice_library:
             raise BadInput("the voice library is switched off (Settings)")
         entry = self.library.require(session_id)
@@ -1569,9 +1590,216 @@ class App:
         if sound.vector is None:
             raise BadInput(f"this voice has {people.whole(sound.seconds)} s of speech to itself; keeping even a sample of a voice takes {people.SAMPLE_MIN_SECONDS:.0f} s")
         heard = {**sound.heard, "via": self.heard_via(entry, rec, voice)} if sound.heard else None
-        return self.people.remember(name, sound.vector, min(sound.seconds, people.MAX_SECONDS), self.embedder, session=entry.id, recording=rec["id"],
-                                    voice=voice, title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0), person=person,
-                                    heard=heard, quality=sound.quality, confirmed=confirmed)
+        speech, clip = people.voice_speech(samples, turns, voice)[0], None
+        try:
+            clip = (self.clip_of(speech), len(speech) / people.RATE)
+        except Exception:  # noqa: BLE001 - the voice is remembered all the same, and its speech cut later (queue_clips)
+            log.exception("The speech of voice %s of session %s couldn't be kept to be listened to", voice, entry.id)
+        found = self.people.remember(name, sound.vector, min(sound.seconds, people.MAX_SECONDS), self.embedder, session=entry.id, recording=rec["id"],
+                                     voice=voice, title=entry.session.get("title", ""), date=entry.session.get("createdAt", 0), person=person,
+                                     heard=heard, quality=sound.quality, confirmed=confirmed, clip=clip)
+        if any(item["session"] == entry.id and item["recording"] == rec["id"] for item in self.people.uncut()):
+            self.queue_clips()  # (its speech couldn't be made or written now: cut from its meeting later)
+        return found
+
+    # -- the speech of the voice library's prints and samples (people.CLIPS) --------------------
+
+    @staticmethod
+    def clip_of(speech: np.ndarray) -> bytes:
+        """Speech (16 kHz mono) as a clip of the voice library, AAC in MP4 (audio.m4a_bytes):
+        scaled down only where it goes past full scale (two voices of a mix at once), which as
+        AAC would be cut off."""
+        speech = np.asarray(speech, np.float32)
+        peak = float(np.abs(speech).max()) if len(speech) else 0.0
+        return audio.m4a_bytes(speech / peak if peak > 1.0 else speech)
+
+    def queue_clips(self) -> None:
+        """Has the speech of the voice library's prints and samples that keep none (a version
+        from before clips kept them, or theirs couldn't be made) cut from their meetings, on the
+        worker between jobs (``_cut_due_clips``): once, one recording at a time, without a job
+        of its own. Done as the App starts (and a person's space opens) where any keeps none, and
+        when the library folder changes, and where remembering a voice couldn't keep its speech.
+        Asked for while a pass goes on, it tries every recording again."""
+        with self._clips_lock:
+            self._clips_due, self._clips_asked = True, self._clips_asked + 1
+        self.jobs.nudge()
+
+    def _cut_due_clips(self) -> bool:
+        """On the worker, between jobs (``queue_clips``): the speech of the prints and samples of
+        one recording that keep none, cut from it (``cut_clips_of``), each recording once; those
+        whose meeting is gone are passed over. Returns whether a recording was decoded; once none
+        is left to try, it is done. The voice library of the App of a server people sign in to is
+        nobody's (each space has its own), and is left as it is."""
+        if not self._clips_due:
+            return False
+        if self._root is None and self.signed_in:
+            self._clips_due = False
+            return False
+        with self._clips_lock:
+            if self._clips_pass != self._clips_asked:  # (asked again: from the start)
+                self._clips_pass, self._clips_tried = self._clips_asked, set()
+        groups: dict[tuple, list[dict]] = {}
+        for item in self.people.uncut():
+            groups.setdefault((item["session"], item["recording"]), []).append(item)
+        for key, items in groups.items():
+            if key in self._clips_tried:
+                continue
+            self._clips_tried.add(key)
+            try:
+                if self.cut_clips_of(*key, items):
+                    return True
+            except Exception:  # noqa: BLE001 - the others are cut all the same
+                log.exception("The speech of the voice library's prints of session %s couldn't be cut", key[0])
+                for item in items:
+                    self.clip_trouble[item["entry"]] = "its speech couldn't be cut"
+                return True
+        with self._clips_lock:
+            if self._clips_pass == self._clips_asked:  # (else asked again meanwhile: the next call starts over)
+                self._clips_due, self._clips_tried = False, set()
+        return False
+
+    def cut_clips_of(self, session_id, rec_id, items: list[dict]) -> bool:
+        """Cuts the speech the prints and samples (or parts of them) ``items`` (People.uncut) of
+        a recording are made of from it, as its transcript is now, and keeps it as theirs
+        (People.keep_clip, "later"): of each, its voices' longest stretches alone, as remembering
+        cut them (people.voice_speech), from the recording's sound as its transcript was made of
+        it (``samples_of``). Where that gives the voices other seconds of their own than it says
+        it was made of (its transcript was corrected since), the clip says so
+        (``transcriptChanged``). Nothing is cut where the meeting is gone, its recording or its
+        audio isn't here, or the voices have no speech of their own there now (``clip_trouble``
+        says which of those, for the page). Returns whether the recording was decoded."""
+        entry = self.library.get(session_id) if isinstance(session_id, str) else None
+        if entry is None:
+            return False  # (the page says its meeting has been deleted)
+        rec = entry.recording(rec_id) if isinstance(rec_id, str) else None
+        why = "its recording is no longer in its meeting" if rec is None else "its recording's audio isn't here" if entry.audio_file(rec) is None else None
+        decoded, samples = why is None, None
+        if decoded:
+            try:
+                samples = self.samples_of(entry, rec)
+            except Exception as e:  # noqa: BLE001 - said for the page; the others are cut all the same
+                log.warning("The speech of the voice library's prints of %s/%s can't be cut: its audio can't be read (%s)", entry.folder.name, rec["file"], e)
+                why = "its recording's audio can't be read"
+        if why is not None:
+            for item in items:
+                self.clip_trouble[item["entry"]] = why
+            return decoded
+        turns = fmt.speaker_turns(rec)
+        for item in items:
+            cut = [people.voice_speech(samples, turns, voice) for voice in item["voices"]]
+            speech = np.concatenate([speech for speech, _ in cut]) if cut else np.zeros(0, np.float32)
+            if not len(speech):
+                self.clip_trouble[item["entry"]] = "its voice has no speech of its own in its meeting now"
+                continue
+            own = sum(people.kept_seconds(min(seconds, people.MAX_SECONDS)) for _, seconds in cut)
+            changed = abs(own - item["seconds"]) > 0.05 * len(cut)
+            try:
+                self.people.keep_clip(item["person"], item["entry"], item["voices"], self.clip_of(speech), len(speech) / people.RATE,
+                                      transcript_changed=changed)
+                self.clip_trouble.pop(item["entry"], None)
+            except Exception:  # noqa: BLE001 - the others are cut all the same
+                log.exception("The speech of a print of session %s couldn't be kept", entry.id)
+                self.clip_trouble[item["entry"]] = "its speech couldn't be kept"
+        return True
+
+    # -- other meetings a person of the voice library is named in, to keep instead -------------
+
+    @staticmethod
+    def named_as(found: dict, person: dict) -> str | None:
+        """How a resolved voice (Entry.who) is named as a person of the voice library, under the
+        name they have now: "you", a name a person gave, linked to them (not an agent's), or
+        "voiceprint", where matching against the library named it; None for anything else (a
+        name of the screen's or the phone's alone, an agent's, another person's)."""
+        if found.get("person") != person["id"] or not naming.same_name(found.get("name"), person["name"]):
+            return None
+        if found.get("source") == naming.YOU:
+            return None if found.get("by") == naming.AGENT else naming.YOU
+        return naming.VOICEPRINT if naming.VOICEPRINT in str(found.get("source") or "").split("+") else None
+
+    def voices_elsewhere(self, person_id: str) -> list[dict]:
+        """The voices a person of the voice library is named as (``named_as``) in the meetings of
+        this library that none of their prints or samples come from, the latest meeting first,
+        each with what remembering it would keep (``remembered_from``): ``{"session", "title",
+        "date", "voice", "recording", "seconds", "by", "band"}``, ``seconds`` its own speech there
+        as a print or sample would keep it and ``band`` the band matching measured it in there
+        (None where it didn't). A voice with less than ``people.SAMPLE_MIN_SECONDS`` of its own,
+        which couldn't be kept, isn't listed. NotKnown if there is no such person."""
+        person = self.people.get(person_id)
+        kept = {x.get("session") for kind in ("prints", "samples") for x in person.get(kind) or []}
+        out = []
+        for entry in self.library.entries():
+            if entry.id in kept:
+                continue
+            for voice, found in entry.who(own=True).items():
+                by = self.named_as(found, person)
+                source = self.remembered_from(entry, voice) if by is not None else None
+                if source is None:
+                    continue
+                seconds = people.kept_seconds(min(people.own_seconds(source[1], voice), people.MAX_SECONDS))
+                if seconds < people.SAMPLE_MIN_SECONDS:
+                    continue
+                matched = (naming.section(entry.sidecar)["evidence"].get(source[0]["id"]) or {}).get(naming.VOICEPRINT)
+                heard = (matched.get("voices") or {}).get(str(voice)) if isinstance(matched, dict) and isinstance(matched.get("voices"), dict) else None
+                band = heard.get("band") if isinstance(heard, dict) and heard.get("band") in naming.BANDS else None
+                out.append({"session": entry.id, "title": entry.session.get("title", ""), "date": entry.session.get("createdAt", 0), "voice": voice,
+                            "recording": source[0]["id"], "seconds": seconds, "by": by, "band": band})
+        return sorted(out, key=lambda m: (-(m["date"] or 0), m["session"], m["voice"]))
+
+    def _named_voice(self, person_id: str, session_id: str, voice: int) -> tuple[dict, object]:
+        """The person, and the session in which a voice is named as them (``named_as``):
+        NotKnown for no such person, NotFound for no such session or a voice not named so."""
+        person = self.people.get(person_id)
+        entry = self.library.require(session_id)
+        found = entry.who(own=True).get(voice)
+        if found is None or self.named_as(found, person) is None:
+            raise NotFound(f"no voice of that meeting is named as {person['name']}")
+        return person, entry
+
+    def voice_clip_in(self, person_id: str, session_id: str, voice: int) -> bytes:
+        """The speech remembering a voice named as a person in a meeting would keep of it
+        (``remember_voice``: its own longest stretches, up to people.MAX_SECONDS, from the
+        recording it speaks most in), cut now as a clip (``clip_of``) for listening to before it
+        is kept: nothing of it is kept. NotKnown, or NotFound (``_named_voice``, and where it has
+        no speech with its audio here)."""
+        _, entry = self._named_voice(person_id, session_id, voice)
+        source = self.remembered_from(entry, voice)
+        with self._cutting:
+            speech = people.voice_speech(self.samples_of(entry, source[0]), source[1], voice)[0] if source is not None else np.zeros(0, np.float32)
+        if not len(speech):
+            raise NotFound("this voice has no speech of its own with its audio here")
+        return self.clip_of(speech)
+
+    def keep_voice(self, person_id: str, session_id: str, voice: int, replace: str | None = None) -> dict:
+        """Keeps a voice named as a person of the voice library in a meeting (``_named_voice``)
+        as theirs, as Settings' Keep this too does: remembered for them (``remember_voice``),
+        and what follows as when a voice is named and remembered (``recognition_changed``, the
+        meeting's voices matched again with it, its pictures seen to). With ``replace``, one of
+        their prints or samples (of another meeting), as Keep this instead: that one is deleted
+        afterwards, with its speech, and what follows that (``voice_taken_from``). In that order,
+        so that a failure leaves what was kept: one that fails to be remembered deletes nothing.
+        Once it is remembered, a failure in what follows is logged and the one it replaces is
+        deleted all the same, as asked. Returns the person."""
+        person, entry = self._named_voice(person_id, session_id, voice)
+        if replace is not None:
+            if self.people.way_of(person_id, entry=replace) is None:
+                raise people.NotKnown("no such print")
+            if any(x.get("id") == replace and x.get("session") == session_id for kind in ("prints", "samples") for x in person.get(kind) or []):
+                raise BadInput("that one is of this meeting: keeping this voice takes its place already")
+        before = self.recognized(person_id)
+        self.remember_voice(session_id, voice, person["name"], person=person_id)
+        try:
+            self.recognition_changed(person_id, before, but=session_id)
+            for rec in self.library.require(session_id).session.get("recordings", []):
+                if fmt.speaker_turns(rec):  # (other voices of it may be the same person: matched again with it)
+                    self.jobs.submit(session_id, rec["id"], VOICES, kind=VOICES)
+            self.queue_pictures(session_id)
+        except Exception:  # noqa: BLE001 - it is kept: what was asked for is done all the same
+            log.exception("What follows keeping a voice of session %s as a person's couldn't all be done", session_id)
+        if replace is not None:
+            way = self.people.way_of(person_id, entry=replace)
+            self.people.delete_print(person_id, replace)
+            self.voice_taken_from(person_id, way)
+        return self.people.get(person_id)
 
     def recognized(self, person_id: str) -> bool:
         """Whether a person of the voice library is recognized in other recordings now

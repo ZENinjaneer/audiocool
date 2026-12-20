@@ -100,6 +100,23 @@ deleted when the library is read.
     "picture": {"file": "p4f2a9c81d3e-1a2b3c4d.jpg", "session": "a1b2c3d4e5f6", "date": 1790000000000,
                 "recording": "r1", "t": 61000, "box": [120, 40, 270, 190], "at": 1790000500000}
 
+Each print and sample keeps the speech it is made of, to be listened to (``clip``): its voice's
+longest stretches alone, up to ``MAX_SECONDS``, run together (``voice_speech``), 16 kHz mono as
+the model heard them, as AAC in MP4 (audio.m4a_bytes), in a file of its own in ``people-clips/``
+beside ``people.json``, readable by its owner only, with a name made at random as a picture's is.
+Of one made of ``parts``, each part keeps its own, the speech of its voice. Its record says the
+file, its seconds, when it was kept and how (``made``): "remembered", with its print, or "later",
+cut from the print's meeting as its transcript then was, for one kept before clips were
+(App.queue_clips); ``"transcriptChanged": true`` where that transcript gave the voice other seconds
+of its own than the print or sample says it was made of (it was corrected since), so that the
+clip may not be what the print heard. A clip outlives its meeting, as its print does; it goes with
+its print or sample, with the profile and with the person it is of, and a clip no record names (a
+version from before clips, which keeps none, replaced its print) is deleted when the library is
+read, but for as long as a ``people.json`` that couldn't be read is set aside beside it (which may
+be put back). Nothing of it goes into the library of sessions or to the phone.
+
+    "clip": {"file": "c4f2a9c81d3e-1a2b3c4d.m4a", "seconds": 120.0, "at": 1790000500000, "made": "remembered"}
+
 The model is the phone's (3D-Speaker's ERes2Net, English; the same file at the same revision
 as ``speakers/VoiceModel.kt`` in the app), run by the same toolkit, sherpa-onnx, so a print made
 here and one made on the phone are of one kind. The rules for trusting a match are in naming.py.
@@ -135,6 +152,12 @@ FILE = "people.json"
 #: says whose it is).
 PICTURES = "people-pictures"
 PICTURE_NAME = re.compile(r"p[0-9a-f]{12}-[0-9a-f]{8}\.jpg")
+#: The folder of the speech the prints and samples are made of (``clip``), beside ``people.json``,
+#: and what a clip is called: a name made at random, as a picture's is.
+CLIPS = "people-clips"
+CLIP_NAME = re.compile(r"c[0-9a-f]{12}-[0-9a-f]{8}\.m4a")
+#: How a clip was made (``clip.made``): with its print or sample, or cut from its meeting later.
+REMEMBERED, LATER = "remembered", "later"
 #: How many of the sessions that gave a person a picture are remembered (``picture_sources``).
 SOURCES = 12
 #: How many pixels a side a person's picture is kept at.
@@ -637,9 +660,39 @@ def _part(part: Any) -> bool:
             and (_number(part.get("seconds")) or 0) > 0)
 
 
+def _clip(record: Any) -> dict | None:
+    """A ``clip`` as it is kept, if it names a clip's file (``CLIP_NAME``); None otherwise."""
+    return record if isinstance(record, dict) and isinstance(record.get("file"), str) and CLIP_NAME.fullmatch(record["file"]) else None
+
+
+def _clip_holders(entry: dict) -> list[dict]:
+    """What of a print or sample keeps a clip of its own: each of its parts, where several voices
+    of its recording gave it (``parts``, well formed: else it is one part, as ``_combined`` takes
+    it), and else the print or sample itself."""
+    parts = entry.get("parts")
+    return parts if isinstance(parts, list) and parts and all(_part(p) for p in parts) else [entry]
+
+
+def _clip_files(entry: dict | None) -> set[str]:
+    """The names of the clips' files a print or sample names, its own and its parts'."""
+    if not isinstance(entry, dict):
+        return set()
+    holders = [entry, *(p for p in entry.get("parts") or [] if isinstance(p, dict))] if isinstance(entry.get("parts"), list) else [entry]
+    return {found["file"] for holder in holders if (found := _clip(holder.get("clip"))) is not None}
+
+
+def kept_seconds(seconds: float) -> float:
+    """The seconds of a voice's own speech as a print or sample keeps them, once no more than
+    ``MAX_SECONDS``: to a tenth, a sample's rounded down (so that samples never add up to more
+    than they hold)."""
+    own = float(seconds)
+    return round(own, 1) if own >= MIN_SECONDS else tenths(own)
+
+
 def _bare(entry: dict) -> dict:
-    """A print or sample for showing: without its numbers, or its parts' numbers."""
-    return {k: v for k, v in entry.items() if k not in ("vector", "parts")}
+    """A print or sample for showing: without its numbers, or its parts' numbers (nor its clip's
+    record: ``People.all`` says what there is to play)."""
+    return {k: v for k, v in entry.items() if k not in ("vector", "parts", "clip")}
 
 
 def _shape(embedder: Embedder) -> tuple | None:
@@ -796,6 +849,7 @@ class People:
     def _load(self) -> list[dict]:
         if self._people is None:
             people: list[dict] = []
+            unread = False
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 for p in raw.get("people", []) if isinstance(raw, dict) else []:
@@ -812,12 +866,15 @@ class People:
                 # Never replaced by an empty one: kept beside it, and a new one started.
                 aside = self.path.with_name(f"{self.path.name}.bad-{now_ms()}")
                 log.warning("%s can't be read (%s): kept as %s, and a new one started", self.path, e, aside.name)
+                unread = True
                 try:
                     os.replace(self.path, aside)
                 except OSError:
                     pass
             self._people = people
             self._clear_unnamed_pictures()
+            if not unread:
+                self._clear_unnamed_clips()
         return self._people
 
     def _clear_unnamed_pictures(self) -> None:
@@ -843,14 +900,16 @@ class People:
 
     def all(self) -> list[dict]:
         """Everybody, for showing: each print and sample with where it came from, without its
-        numbers, and the seconds of speech in all of them. A sample whose seconds are damaged
-        (``sample_seconds``) isn't shown or counted; it stays in the file."""
+        numbers, with what there is to play of it (``clips``, ``_shown_clips``), and the seconds of
+        speech in all of them. A sample whose seconds are damaged (``sample_seconds``) isn't shown
+        or counted; it stays in the file."""
         with self._lock:
             shown = []
             for p in sorted(self._load(), key=lambda p: p["name"].casefold()):
                 samples = [x for x in _samples(p) if sample_seconds(x) is not None]
                 shown.append({**{k: v for k, v in p.items() if k not in ("prints", "samples")},
-                              "prints": [_bare(x) for x in p["prints"]], "samples": [_bare(x) for x in samples],
+                              "prints": [{**_bare(x), "clips": self._shown_clips(x)} for x in p["prints"]],
+                              "samples": [{**_bare(x), "clips": self._shown_clips(x)} for x in samples],
                               "seconds": round(sum(float(x.get("seconds") or 0) for x in p["prints"]) + sum(sample_seconds(x) for x in samples), 1)})
             return shown
 
@@ -1079,14 +1138,15 @@ class People:
 
     def _combined(self, who: dict, embedder: Embedder, session: str, recording: str, voice: int,
                   vector: np.ndarray | None, seconds: float, heard: dict | None = None,
-                  quality: dict | None = None) -> tuple[dict | None, list[dict]]:
+                  quality: dict | None = None, clip: dict | None = None) -> tuple[dict | None, list[dict]]:
         """What remembering a voice of a recording would make of what a person has from that
         recording: the print or sample it replaces (None if there is none), and the parts of the
         one it makes, each what one voice gave (``{"voices", "vector", "seconds"}``, and how it was
-        heard and its quality where they are known): the parts kept before, but the voice's own,
-        and the voice's now. A print or sample without parts (one voice's, or merged by a version
-        from before parts were kept) is one part; merged, it goes whole when one of its voices is
-        remembered again, as it always did, since what each gave can't be taken out of it."""
+        heard, its quality and its speech's ``clip`` where they are known): the parts kept before,
+        but the voice's own, and the voice's now. A print or sample without parts (one voice's, or
+        merged by a version from before parts were kept) is one part; merged, it goes whole when one
+        of its voices is remembered again, as it always did, since what each gave can't be taken out
+        of it."""
         old = next((x for x in self._usable(who, embedder) + self._usable(who, embedder, "samples")
                     if x.get("session") == session and x.get("recording") == recording), None)
         parts: list[dict] = []
@@ -1094,13 +1154,10 @@ class People:
             kept = old.get("parts")
             if not (isinstance(kept, list) and kept and all(_part(p) for p in kept)):
                 kept = [{"voices": list(old.get("voices") or []), "vector": old["vector"], "seconds": float(old.get("seconds") or 1.0),
-                         **{k: old[k] for k in ("heard", "quality") if isinstance(old.get(k), dict)}}]
+                         **{k: old[k] for k in ("heard", "quality", "clip") if isinstance(old.get(k), dict)}}]
             parts = [dict(p) for p in kept if voice not in p["voices"]]
-        own = float(seconds)
-        parts.append({"voices": [voice], "vector": encode(unit(vector)) if vector is not None else None,
-                      # (A sample's rounded down, so that samples never add up to more than they hold.)
-                      "seconds": round(own, 1) if own >= MIN_SECONDS else tenths(own),
-                      **({"heard": heard} if heard else {}), **({"quality": quality} if quality else {})})
+        parts.append({"voices": [voice], "vector": encode(unit(vector)) if vector is not None else None, "seconds": kept_seconds(seconds),
+                      **({"heard": heard} if heard else {}), **({"quality": quality} if quality else {}), **({"clip": clip} if clip else {})})
         return old, parts
 
     def _profile_for(self, who: dict, embedder: Embedder, old: dict | None, made: dict, confirmed: bool) -> dict:
@@ -1153,7 +1210,7 @@ class People:
 
     def remember(self, name: str, vector: np.ndarray, seconds: float, embedder: Embedder, session: str, recording: str, voice: int,
                  title: str = "", date: int = 0, person: str | None = None, heard: dict | None = None, quality: dict | None = None,
-                 confirmed: bool = False) -> dict:
+                 confirmed: bool = False, clip: tuple[bytes, float] | None = None) -> dict:
         """Adds a voice's print to the person called ``name`` (or ``person``, by id), who is new
         if nobody is called that: as a print if ``MIN_SECONDS`` or more of speech went into it,
         else as a sample (BadInput below ``SAMPLE_MIN_SECONDS``). A person has one print or
@@ -1165,9 +1222,12 @@ class People:
 
         ``heard`` is how the voice was heard (``heard_in``, with ``via``) and ``quality`` the
         measures of its sound (``quality_of``), kept with it; without ``heard`` it counts as the
-        wide band. It goes to one of the person's profiles, or starts one (``_profile_for``);
-        ``confirmed`` says a person confirmed a name suggested for it across the band, which a
-        profile it starts keeps (``newProfile``). What came of it: ``kept_in``."""
+        wide band. ``clip`` is the speech it is made of, to be listened to (its file's bytes,
+        audio.m4a_bytes, and its seconds): kept as the voice's (``clip``, "remembered"), and the
+        clip of what it replaces is deleted. It goes to one of the person's profiles, or starts
+        one (``_profile_for``); ``confirmed`` says a person confirmed a name suggested for it
+        across the band, which a profile it starts keeps (``newProfile``). What came of it:
+        ``kept_in``."""
         name = naming.clean_name(name)
         if not name:
             raise BadInput("the name can't be empty")
@@ -1176,33 +1236,50 @@ class People:
         now = now_ms()
         with self._lock:
             people = self._load()
-            who = next((p for p in people if p["id"] == person), None) if person else self.named(name)
-            if who is None:
-                who = {"id": "p" + secrets.token_hex(6), "name": name, "createdAt": now, "updatedAt": now, "prints": []}
-                people.append(who)
-            old, parts = self._combined(who, embedder, session, recording, voice, vector, seconds, _heard(heard), _quality(quality))
-            total = round(sum(part["seconds"] for part in parts), 1)
-            made = {"id": secrets.token_hex(6), "model": embedder.model, "modelSha256": embedder.sha256,
-                    "vector": encode(unit(np.sum([unit(decode(part["vector"])) * part["seconds"] for part in parts], axis=0))),
-                    "seconds": total, "session": session, "recording": recording,
-                    "voices": sorted({v for part in parts for v in part["voices"]}), "title": title, "date": date, "addedAt": now}
-            if len(parts) > 1:
-                made["parts"] = parts
-            made_heard, made_quality = _of_parts(parts)
-            if made_heard:
-                made["heard"] = made_heard
-            if made_quality:
-                made["quality"] = made_quality
-            made.update(self._profile_for(who, embedder, old, made, confirmed))
-            if old is not None:
-                for kind in ("prints", "samples"):
-                    if any(x is old for x in who.get(kind) or []):
-                        who[kind] = [x for x in who[kind] if x is not old]
-            who["prints" if total >= MIN_SECONDS else "samples"] = [*(who.get("prints" if total >= MIN_SECONDS else "samples") or []), made]
-            if not who.get("samples"):
-                who.pop("samples", None)
-            who["updatedAt"] = now
-            self._save()
+            # (Its file first, named only once the record that names it is saved: else it goes. A
+            # file that can't be written leaves the voice remembered without it, to be cut later.)
+            try:
+                sound = self._write_clip(*clip, made=REMEMBERED) if clip is not None else None
+            except OSError:
+                log.exception("The speech of a voice remembered couldn't be written: the voice is remembered without it")
+                sound = None
+            try:
+                who = next((p for p in people if p["id"] == person), None) if person else self.named(name)
+                if who is None:
+                    who = {"id": "p" + secrets.token_hex(6), "name": name, "createdAt": now, "updatedAt": now, "prints": []}
+                    people.append(who)
+                old, parts = self._combined(who, embedder, session, recording, voice, vector, seconds, _heard(heard), _quality(quality), sound)
+                total = round(sum(part["seconds"] for part in parts), 1)
+                made = {"id": secrets.token_hex(6), "model": embedder.model, "modelSha256": embedder.sha256,
+                        "vector": encode(unit(np.sum([unit(decode(part["vector"])) * part["seconds"] for part in parts], axis=0))),
+                        "seconds": total, "session": session, "recording": recording,
+                        "voices": sorted({v for part in parts for v in part["voices"]}), "title": title, "date": date, "addedAt": now}
+                if len(parts) > 1:
+                    made["parts"] = parts
+                elif _clip(parts[0].get("clip")):
+                    made["clip"] = parts[0]["clip"]
+                made_heard, made_quality = _of_parts(parts)
+                if made_heard:
+                    made["heard"] = made_heard
+                if made_quality:
+                    made["quality"] = made_quality
+                made.update(self._profile_for(who, embedder, old, made, confirmed))
+                if old is not None:
+                    for kind in ("prints", "samples"):
+                        if any(x is old for x in who.get(kind) or []):
+                            who[kind] = [x for x in who[kind] if x is not old]
+                who["prints" if total >= MIN_SECONDS else "samples"] = [*(who.get("prints" if total >= MIN_SECONDS else "samples") or []), made]
+                if not who.get("samples"):
+                    who.pop("samples", None)
+                who["updatedAt"] = now
+                self._save()
+            except BaseException:
+                if sound is not None:
+                    self._unlink_clips({sound["file"]})
+                self._people = None  # (read again: nothing of what was half done stays)
+                raise
+            # The speech of what it replaced goes with it, but for the parts it keeps.
+            self._unlink_clips(_clip_files(old) - _clip_files(made))
             return who
 
     def rename(self, person: str, name: str) -> dict:
@@ -1219,12 +1296,13 @@ class People:
             return who
 
     def delete(self, person: str) -> None:
-        """Forgets a person, with every print and sample of theirs and their picture."""
+        """Forgets a person, with every print and sample of theirs, their speech and their picture."""
         with self._lock:
             who = self.get(person)
             self._load().remove(who)
             self._save()
             self._unlink(who.get("picture"))
+            self._unlink_clips({name for kind in ("prints", "samples") for x in who.get(kind) or [] for name in _clip_files(x)})
 
     # -- a person's picture ---------------------------------------------------------------
 
@@ -1348,6 +1426,125 @@ class People:
         if isinstance(kept, dict) and isinstance(kept.get("file"), str) and PICTURE_NAME.fullmatch(kept["file"]):
             (self.pictures / kept["file"]).unlink(missing_ok=True)
 
+    # -- the speech of the prints and samples (their clips) ---------------------------------
+
+    @property
+    def clips(self) -> Path:
+        return self.path.parent / CLIPS
+
+    def _write_clip(self, data: bytes, seconds: float, made: str, transcript_changed: bool = False) -> dict:
+        """Writes a clip's file, readable by its owner only, and returns the record that is to
+        name it (``clip``)."""
+        name = f"c{secrets.token_hex(6)}-{secrets.token_hex(4)}.m4a"
+        self.clips.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.clips / f".{name}.part"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+            os.replace(tmp, self.clips / name)
+        finally:
+            tmp.unlink(missing_ok=True)
+        record = {"file": name, "seconds": round(float(seconds), 1), "at": now_ms(), "made": made}
+        if transcript_changed:
+            record["transcriptChanged"] = True
+        return record
+
+    def _unlink_clips(self, names: set[str]) -> None:
+        for name in names:
+            if CLIP_NAME.fullmatch(name):
+                (self.clips / name).unlink(missing_ok=True)
+
+    def _clear_unnamed_clips(self) -> None:
+        """Deletes the clips in ``people-clips/`` that no print, sample or part of one names: a
+        version from before clips replaced or merged its print (it keeps none), or a write was
+        cut short. What a clip of a meeting still in the library held is cut from it again
+        (App.queue_clips). Not while a ``people.json`` that couldn't be read is set aside beside
+        it (nor as one is): put back by hand, it names its clips still, and the speech of a
+        meeting deleted since can't be cut again, as a picture can be made again."""
+        if any(self.path.parent.glob(f"{self.path.name}.bad-*")):
+            return
+        named = {name for p in self._people for kind in ("prints", "samples") for x in p.get(kind) or [] for name in _clip_files(x)}
+        try:
+            found = list(self.clips.iterdir())
+        except OSError:
+            return
+        for path in found:
+            if (CLIP_NAME.fullmatch(path.name) and path.name not in named) or path.name.endswith(".m4a.part"):
+                log.info("Removing %s: no print or sample of the voice library has it", path.name)
+                path.unlink(missing_ok=True)
+
+    def _shown_clips(self, entry: dict) -> list[dict]:
+        """What there is to play of a print or sample, for showing: for each of its parts (or for
+        itself, of one voice) whose clip is there, ``{"part", "file", "seconds", "made", "at"}``
+        and ``"transcriptChanged"`` where it says so."""
+        out = []
+        for i, holder in enumerate(_clip_holders(entry)):
+            found = _clip(holder.get("clip"))
+            if found is not None and (self.clips / found["file"]).is_file():
+                out.append({"part": i, "file": found["file"], "seconds": _number(found.get("seconds")) or 0.0,
+                            **{k: found[k] for k in ("made", "at") if k in found}, **({"transcriptChanged": True} if found.get("transcriptChanged") is True else {})})
+        return out
+
+    def clip_file(self, person: str, entry: str, part: int = 0) -> Path | None:
+        """The file of the speech a print or sample of a person's is made of (``part``: of the
+        part of one that several voices gave, in the order of its ``parts``), if it has one and it
+        is there. NotKnown if there is no such person, or print or sample of theirs."""
+        with self._lock:
+            found = next((x for kind in ("prints", "samples") for x in self.get(person).get(kind) or [] if x.get("id") == entry), None)
+            if found is None:
+                raise NotKnown("no such print")
+            holders = _clip_holders(found)
+            kept = _clip(holders[part].get("clip")) if 0 <= part < len(holders) else None
+            path = self.clips / kept["file"] if kept is not None else None
+            return path if path is not None and path.is_file() else None
+
+    def uncut(self) -> list[dict]:
+        """The prints and samples, and parts of them, whose speech has no clip there, everybody's:
+        ``{"person", "entry", "voices", "seconds", "session", "recording"}`` (the voices are those
+        whose speech it is made of, the seconds what it says that came to), for cutting it from
+        their meeting (App.queue_clips)."""
+        with self._lock:
+            out = []
+            for p in self._load():
+                for x in (x for kind in ("prints", "samples") for x in p.get(kind) or []):
+                    for holder in _clip_holders(x) if isinstance(x.get("id"), str) else []:
+                        kept = _clip(holder.get("clip"))
+                        if kept is not None and (self.clips / kept["file"]).is_file():
+                            continue
+                        out.append({"person": p["id"], "entry": x["id"], "voices": [v for v in holder.get("voices") or [] if isinstance(v, int)],
+                                    "seconds": _number(holder.get("seconds")) or 0.0, "session": x.get("session"), "recording": x.get("recording")})
+            return out
+
+    def keep_clip(self, person: str, entry: str, voices: list[int], data: bytes, seconds: float, transcript_changed: bool = False) -> bool:
+        """Keeps the speech of ``voices`` cut later from the meeting of a print or sample of a
+        person's (``entry``, by id) as its clip, or its part's of those voices ("later"; with
+        ``transcript_changed``, the voices' own seconds there now are not what it says it was
+        made of). Not where there is no such person, print, sample or part any more, nor where it
+        has a clip there now (made meanwhile): returns whether it was kept."""
+        with self._lock:
+            who = next((p for p in self._load() if p["id"] == person), None)
+            found = next((x for kind in ("prints", "samples") for x in (who or {}).get(kind) or [] if x.get("id") == entry), None)
+            holder = next((h for h in _clip_holders(found) if sorted(v for v in h.get("voices") or [] if isinstance(v, int)) == sorted(voices)), None) \
+                if found is not None else None
+            if holder is None:
+                return False
+            kept = _clip(holder.get("clip"))
+            if kept is not None and (self.clips / kept["file"]).is_file():
+                return False
+            before = holder.get("clip", None)
+            holder["clip"] = self._write_clip(data, seconds, LATER, transcript_changed)
+            try:
+                self._save()
+            except BaseException:
+                self._unlink_clips({holder["clip"]["file"]})
+                if before is None:
+                    holder.pop("clip")
+                else:
+                    holder["clip"] = before
+                raise
+            return True
+
     def way_of(self, person: str, entry: str | None = None, profile: str | None = None) -> tuple[str, str] | None:
         """The profile a print or sample of a person's is of (``entry``, by id), or the profile of
         that id: ``(its id, its band)``, as what matching finds names it (``match``'s
@@ -1359,7 +1556,8 @@ class People:
             return None
 
     def delete_print(self, person: str, print_id: str) -> None:
-        """Deletes one print or sample of a person's (the person stays, with or without any)."""
+        """Deletes one print or sample of a person's, and its speech (the person stays, with or
+        without any)."""
         with self._lock:
             who = self.get(person)
             for kind in ("prints", "samples"):
@@ -1370,12 +1568,13 @@ class People:
                         who.pop("samples")
                     who["updatedAt"] = now_ms()
                     self._save()
+                    self._unlink_clips(_clip_files(found))
                     return
             raise NotKnown("no such print")
 
     def forget_profile(self, person: str, profile: str) -> int:
-        """Deletes one of a person's profiles: every print and sample of it, of any model (the
-        person stays, with or without any). Returns how many there were."""
+        """Deletes one of a person's profiles: every print and sample of it, of any model, and
+        their speech (the person stays, with or without any). Returns how many there were."""
         with self._lock:
             who = self.get(person)
             found = next((xs for pid, _, xs in _membership(who) if pid == profile), None)
@@ -1388,6 +1587,7 @@ class People:
                 who.pop("samples", None)
             who["updatedAt"] = now_ms()
             self._save()
+            self._unlink_clips({name for x in found for name in _clip_files(x)})
             return len(found)
 
 

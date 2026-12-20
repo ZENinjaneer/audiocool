@@ -35,6 +35,8 @@ def single_user(tmp: Path) -> tuple[Path, Path]:
                                                   "library": "/somewhere/on/that/computer", "yourName": "Ada Example"}))
     (home / "people.json").write_text(json.dumps({"version": 1, "people": [{"id": "p1", "name": "Grace Example"}]}))
     (home / "people-pictures" / "p1.jpg").write_bytes(b"\xff\xd8not a real picture")
+    (home / "people-clips").mkdir()
+    (home / "people-clips" / "c1.m4a").write_bytes(b"not a real clip")
     for sid in ("s-one", "s-two"):
         folder = library / f"2026-01-01 {sid}"
         folder.mkdir(parents=True)
@@ -57,7 +59,7 @@ def test_pack_leaves_out_the_codes_links_and_other_folders(tmp_path):
         settings = json.load(tar.extractfile("home/config.json"))
         assert not any(m.issym() or m.islnk() for m in tar.getmembers())
     assert settings == {"yourName": "Ada Example"}
-    assert {"home/people.json", "home/people-pictures/p1.jpg", "library/2026-01-01 s-one/session.json",
+    assert {"home/people.json", "home/people-pictures/p1.jpg", "home/people-clips/c1.m4a", "library/2026-01-01 s-one/session.json",
             "library/2026-01-01 s-two/transcript.txt"} <= names
     assert not any("not-a-session" in n or n.endswith("elsewhere") for n in names)
     assert all(n.split("/")[0] in ("home", "library") for n in names)

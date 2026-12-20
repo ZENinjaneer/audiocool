@@ -15,7 +15,8 @@ section 5.7: those two together are what identifies a person). On disk:
     <settings folder>/spaces/<key>/config.json        their settings, pairing code and agent token
                                                       (config.PersonConfig)
     <settings folder>/spaces/<key>/people.json        their voice library (people.py), and
-    <settings folder>/spaces/<key>/people-pictures/   its pictures
+    <settings folder>/spaces/<key>/people-pictures/   its pictures, and
+    <settings folder>/spaces/<key>/people-clips/      the speech of its prints and samples
     <library folder>/spaces/<key>/                    their sessions, as a single-user library
                                                       holds them
 
@@ -585,8 +586,8 @@ def copy_in(issuer: str, subject: str, from_home: Path, from_library: Path, home
 
     - each session folder, unless the space has a session of that id or a folder of that name
       already (it is then left out, and said so);
-    - ``people.json`` and ``people-pictures/``, unless the space has a voice library with
-      somebody in it already;
+    - ``people.json``, ``people-pictures/`` and ``people-clips/``, unless the space has a voice
+      library with somebody in it already;
     - the settings that are a person's (config.PERSONAL), the glossary among them, that the
       space hasn't got: what the person has set in their space since is theirs and stays; not
       the pairing code or the agent token (the phone is paired again, and a new token made),
@@ -668,9 +669,10 @@ def copy_in(issuer: str, subject: str, from_home: Path, from_library: Path, home
     elif (from_home / people.FILE).is_file():
         shutil.copy2(from_home / people.FILE, target_home / people.FILE)
         (target_home / people.FILE).chmod(0o600)
-        if (from_home / people.PICTURES).is_dir():
-            shutil.rmtree(target_home / people.PICTURES, ignore_errors=True)
-            shutil.copytree(from_home / people.PICTURES, target_home / people.PICTURES)
+        for folder in (people.PICTURES, people.CLIPS):  # its pictures, and the speech of its prints
+            if (from_home / folder).is_dir():
+                shutil.rmtree(target_home / folder, ignore_errors=True)
+                shutil.copytree(from_home / folder, target_home / folder)
         report["people"] = True
 
     source = json.loads((from_home / "config.json").read_text(encoding="utf-8"))

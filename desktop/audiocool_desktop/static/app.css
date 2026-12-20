@@ -1068,7 +1068,25 @@ details[open] > .model-line > svg, details[open] > .person-line > svg { transfor
 .person-kv ul.plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .person-face { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; object-fit: cover; background: var(--bg-sunken); border: 1px solid var(--border); }
 .person-face.none { background: none; border-style: dashed; }
-.person-picture .link, .person-voice .link, .person-profiles .link { font-size: 12.5px; }
+.person-picture .link, .person-voice .link, .person-profiles .link, .person-others .link { font-size: 12.5px; }
+/* The speech a print, a sample or a way of a person's voice is made of, to listen to: a small
+   button before its line with its length, which counts on as it plays. */
+.play-clip { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px 0 5px; margin-right: 7px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2); font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; line-height: 1; cursor: pointer; vertical-align: 1px; }
+.play-clip:hover { background: var(--bg-hover); color: var(--text); }
+.play-clip.on { border-color: var(--accent); color: var(--accent-text); }
+.play-clip svg { width: 10px; height: 10px; flex: none; fill: currentColor; stroke: none; }
+.play-clip > * { pointer-events: none; } /* (a press is the button's, whose icon changes as it plays) */
+.play-clip.none { visibility: hidden; }
+/* A voiceprint, a sample, a way or another meeting in a line: its Play, what it is (which wraps
+   beside it where it is long), what can be done with it at the end, and under it how it sounded
+   and what is to be said of it. */
+.person-kv li.kept { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+.person-kv li.kept > .play-clip { min-width: 52px; justify-content: center; margin-right: 1px; }
+.person-kv .kept-what { flex: 1 1 12em; min-width: 0; }
+.person-kv .kept-by { color: var(--muted); font-size: 12px; }
+.person-kv .kept-act { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.person-kv .kept-sound, .person-kv .kept-note { flex-basis: 100%; color: var(--muted); font-size: 12px; padding-left: 59px; }
+.person-kv .keep-instead { height: 22px; width: 118px; font-size: 12px; padding: 0 20px 0 6px; background-position: right 5px center; }
 /* Somebody kept by samples that don't come to enough to recognize them yet: said in the warning's colour. */
 .person-standing { color: var(--warn); }
 /* An admin's list of the people on the server: who, when last here, and what can be done. */

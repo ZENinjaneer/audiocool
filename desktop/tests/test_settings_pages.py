@@ -2,7 +2,9 @@
 sections each person gets (an admin, somebody else signed in, the single-user app) and the
 address of each, what a Save sends (what changed in every section, whichever Save it is), a
 hint as a line with the rest folded under it,
-a person of the voice library in a line, the words of when codes lapse as a line and the rest,
+a person of the voice library in a line, how each of their voiceprints and samples sounded, its
+speech to play (or a way's, one after another) and what is said of it, the words of when codes
+lapse as a line and the rest,
 a person's initials and the menu of their account, with Sign out in it. The pages' own
 functions are taken out of static/app.js and run in Node (as test_loss_promise.py does).
 Skipped where Node isn't installed; tools/signin_check.py, tools/sharing_check.py and
@@ -24,13 +26,15 @@ APP = ["const ESC", "const esc", "class Raw", "const raw", "const out", "const h
        "function parseHash(", "function signOutUrl(", "const groupName", "function groupCalled(", "function groupsWords(", "const myGroups",
        "function initials(", "function accountMenu(", "function settingsSections(", "function settingsHash(", "function settingsShown(",
        "const SECTION_FIELDS", "function sectionChanges(", "function settingsChanges(", "function foldHint(", "function speechLength(", "function voiceLine(",
-       "function lapseParts(", "function lapseWords(", "function accountCodesWords("]
+       "function lapseParts(", "function lapseWords(", "function accountCodesWords(", "const pad2", "function soundWords(", "function clipQueue(",
+       "function clipClock(", "function playButton(", "function clipNote(", "function keptWords("]
 #: The page's date and time as the tests have them (the ISO day, and the ISO time), and its icons
 #: as their names alone; ``location`` for parseHash, set by ``hashOf``.
 STUBS = ("const fmtDateTime = (ms) => new Date(ms).toISOString();\nconst fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);\n"
          "const icon = (name) => raw(`<svg data-icon=\"${name}\"></svg>`);\nconst location = { hash: '' };\n")
 CALLABLE = ["parseHash", "signOutUrl", "groupsWords", "myGroups", "initials", "accountMenu", "settingsSections", "settingsHash",
-            "settingsShown", "sectionChanges", "settingsChanges", "foldHint", "speechLength", "voiceLine", "lapseParts", "lapseWords", "accountCodesWords"]
+            "settingsShown", "sectionChanges", "settingsChanges", "foldHint", "speechLength", "voiceLine", "lapseParts", "lapseWords", "accountCodesWords",
+            "soundWords", "clipQueue", "clipClock", "playButton", "clipNote", "keptWords"]
 
 RESEARCH = {"path": "/audiocool-teams/research", "name": "research", "team": True, "owner": True}
 EVERYBODY = {"path": "/audiocool-users", "name": "audiocool-users", "team": False, "owner": False, "users": True, "admins": False}
@@ -131,6 +135,55 @@ def test_a_person_of_the_voice_library_in_a_line():
                  ["voiceLine", [{"prints": [{}, {}], "samples": [{}], "seconds": 3930, "profiles": [{"band": "wide"}, {"band": "wide"}, {"band": "narrow"}]}]]])
     assert said == ["3 voiceprints, 2 samples, 4 min 10 s of speech, known 2 ways", "1 voiceprint, 40 s of speech", "1 sample, 18 s of speech",
                     "1 voiceprint, 31 s of speech, known on a phone line", "2 voiceprints, 1 sample, 1 h 5 min of speech, known 3 ways"]
+
+
+def test_how_a_voiceprint_or_sample_sounded_in_a_few_words():
+    said = page([["soundWords", [{"heard": {"v": 1, "band": "wide", "hfDb": -18.0}, "quality": {"v": 1, "pieces": 12, "agreement": 0.714, "stnrDb": 31.44}}]],
+                 ["soundWords", [{"heard": {"v": 1, "band": "narrow", "hfDb": -55.0}, "quality": {"v": 1, "stnrDb": 12.6}}]],
+                 ["soundWords", [{"quality": {"v": 1, "agreement": 0.5}}]],
+                 ["soundWords", [{}]]])
+    assert said == ["full sound, 31 dB signal to noise, pieces 0.71 alike", "phone line, 13 dB signal to noise", "pieces 0.50 alike", "sound not measured"]
+
+
+def test_the_speech_of_voiceprints_and_samples_to_play_one_after_another():
+    url = "/ui/api/people/p1/prints/e1/clip?v="
+    standup = {"clips": [{"url": f"{url}c1", "seconds": 45.0, "made": "remembered"}], "meeting": True}
+    two = {"clips": [{"url": f"{url}c2", "seconds": 30.0}, {"url": f"{url}c3&part=1", "seconds": 12.5}], "meeting": True}
+    gone = {"clips": [], "meeting": False}
+    queue, empty = page([["clipQueue", [[standup, gone, two]]], ["clipQueue", [[gone, {}]]]])
+    assert queue == {"urls": [f"{url}c1", f"{url}c2", f"{url}c3&part=1"], "lengths": [45, 30, 12.5], "seconds": 87.5}
+    assert empty == {"urls": [], "lengths": [], "seconds": 0}
+    # A Play button holds what it plays, and says how long that is.
+    (button,) = page([["playButton", [queue, "how Ada sounds in a meeting"]]])
+    assert f'data-play="{url}c1 {url}c2 {url}c3&amp;part=1" data-seconds="45 30 12.5"' in button
+    assert 'aria-label="Play how Ada sounds in a meeting" title="Play how Ada sounds in a meeting, 1:27"' in button
+    assert button.startswith('<button class="play-clip" type="button"') and button.endswith('<svg data-icon="play"></svg><span>1:27</span></button>')
+    assert page([["clipClock", [s]] for s in (0, None, 44.99, 45, 120, 3601)]) == ["0:00", "0:00", "0:44", "0:45", "2:00", "60:01"]
+
+
+def test_what_is_said_of_a_voiceprints_speech():
+    url = "/ui/api/people/p1/prints/e1/clip?v=c1"
+    said = page([["clipNote", [x]] for x in (
+        {"seconds": 45.0, "clips": [{"url": url, "seconds": 45.0, "made": "remembered"}], "meeting": True},
+        {"seconds": 45.0, "clips": [{"url": url, "seconds": 45.0, "made": "later"}], "meeting": False},  # (a clip outlives its meeting)
+        {"seconds": 40.0, "clips": [{"url": url, "seconds": 30.0, "made": "later", "transcriptChanged": True}], "meeting": True},
+        {"seconds": 45.0, "clips": [], "meeting": False},
+        {"seconds": 45.0, "clips": [], "meeting": True, "clipTrouble": "its recording's audio isn't here"},
+        {"seconds": 45.0, "clips": [], "meeting": True})])
+    assert said == ["", "", "cut later from its meeting, whose transcript has changed since: 30 s of its speech there now, of the 40 s this was made of",
+                    "its meeting has been deleted: nothing to play", "nothing to play: its recording's audio isn't here",
+                    "nothing to play yet: its speech is being cut from its meeting"]
+
+
+def test_deleting_a_meeting_says_that_the_voiceprints_made_from_it_stay_with_their_speech():
+    said = page([["keptWords", [n]] for n in (0, None, 1, 3)])
+    assert said[:2] == ["", ""]
+    assert said[2] == ("\n\nA voiceprint or sample of the voice library was made from it: it stays, with up to 2 minutes of the speech it was made of,"
+                       " until you delete it in Settings › Voices.")
+    assert said[3].startswith("\n\n3 voiceprints or samples of the voice library were made from it: they stay, with up to 2 minutes each")
+    # (The dialog that deletes a meeting says it, from the meeting's who-is-who.)
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "${keptWords((data.who || {}).keptFrom)}" in script.split("Delete ${whose}", 1)[1].split("\n", 1)[0]
 
 
 def test_how_much_speech_in_words_rounded_down():
@@ -240,7 +293,8 @@ def test_the_settings_page_has_a_section_for_each_and_shows_another_without_bein
                  'id="auto-tell"', 'id="auto-recap"', 'id="summaries"', 'id="who"', 'id="phone"', 'id="agents"', 'id="accounts"', 'id="my-teams"',
                  'id="agent-on"', 'id="agent-token"', 'id="agent-show"', 'id="agent-command"', 'id="agent-off"', 'id="agent-new"', 'id="agent-copy"',
                  'id="phone-lapse"', 'id="agent-lapse"', "data-forget-profile=", "data-delete-print=", "data-forget-picture=", "data-allow-picture=",
-                 "data-rename=", "data-forget=", "data-meetings=", "data-pairing=", "data-agents=", "data-codes=", "data-meetings-of="):
+                 "data-rename=", "data-forget=", "data-meetings=", "data-pairing=", "data-agents=", "data-codes=", "data-meetings-of=",
+                 'id="voice-player"', "data-others=", "data-keep-too=", "data-keep-instead=", "[data-play]"):
         assert kept in route, kept
 
 

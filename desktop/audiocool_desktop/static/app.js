@@ -1552,7 +1552,7 @@
       $('#delete', el)?.addEventListener('click', async () => {
         closeMenus();
         const whose = may().owner ? '' : `${accessWords(data.access, myGroups(INFO)).split(' · ')[0]} `;
-        if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}\n\nThis can't be undone (the phone keeps its copy).`)) return;
+        if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}${keptWords((data.who || {}).keptFrom)}\n\nThis can't be undone (the phone keeps its copy).`)) return;
         try { await api(base, { method: 'DELETE' }); toast('Session deleted'); location.hash = space ? '#/library/shared' : '#/library'; } catch (e) { toast(e.message, 'err'); }
       });
       const shareBtn = $('#share-btn', el);
@@ -4811,6 +4811,59 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     const known = ways.length > 1 ? `known ${ways.length} ways` : ways.length === 1 && ways[0].band !== 'wide' ? `known ${BAND_ON[ways[0].band] || 'one way'}` : '';
     return [prints ? plural(prints, 'voiceprint') : '', samples ? plural(samples, 'sample') : '', `${speechLength(p.seconds)} of speech`, known].filter(Boolean).join(', ');
   }
+  /** How a print or sample (``x``, of /ui/api/people) sounded, in a few words, from what was
+   * measured of the speech it is made of: a phone line or the full sound (``heard.band``), its
+   * signal-to-noise ratio within the speech (``quality.stnrDb``) and how alike its pieces are to
+   * each other (``quality.agreement``, their mean cosine). "Not measured" for one kept before
+   * any of that was. */
+  function soundWords(x) {
+    const heard = (x && x.heard) || {}, q = (x && x.quality) || {};
+    const said = [heard.band === 'narrow' ? 'phone line' : heard.band === 'wide' ? 'full sound' : '',
+      Number.isFinite(q.stnrDb) ? `${Math.round(q.stnrDb)} dB signal to noise` : '',
+      Number.isFinite(q.agreement) ? `pieces ${q.agreement.toFixed(2)} alike` : ''].filter(Boolean);
+    return said.length ? said.join(', ') : 'sound not measured';
+  }
+  /** What there is to play of prints and samples (``entries``, of /ui/api/people), one after
+   * another: the addresses of their clips, each one's seconds, and the seconds of all of them. */
+  function clipQueue(entries) {
+    const clips = (entries || []).flatMap((x) => (x && Array.isArray(x.clips) ? x.clips : [])).filter((c) => c && c.url);
+    const lengths = clips.map((c) => Number(c.seconds) || 0);
+    return { urls: clips.map((c) => c.url), lengths, seconds: lengths.reduce((a, b) => a + b, 0) };
+  }
+  /** Seconds as minutes and seconds (0:45, 2:00), for a Play button. */
+  function clipClock(seconds) {
+    const t = Math.max(0, Math.floor((seconds || 0) + 1e-6));
+    return `${Math.floor(t / 60)}:${pad2(t % 60)}`;
+  }
+  /** A Play button for what ``q`` holds (clipQueue's, or one address and its seconds), named
+   * ``label`` for those who can't see it: its length, which counts on as it plays (the Voices
+   * section's player plays it). */
+  function playButton(q, label) {
+    const seconds = q.lengths.reduce((a, n) => a + (n || 0), 0);
+    return html`<button class="play-clip" type="button" data-play="${q.urls.join(' ')}" data-seconds="${q.lengths.join(' ')}" aria-pressed="false" aria-label="Play ${label}" title="Play ${label}, ${clipClock(seconds)}">${icon('play')}<span>${clipClock(seconds)}</span></button>`;
+  }
+  /** What is to be said of a print's or sample's clip (``x``), or '' for nothing: where it has
+   * none, why (its meeting has been deleted; its speech couldn't be cut from it, ``clipTrouble``;
+   * or it hasn't been yet); where it was cut later from a transcript that has changed since, how
+   * much of the voice's speech there is now against what the print was made of. */
+  function clipNote(x) {
+    const q = clipQueue([x]);
+    if (!q.urls.length) {
+      if (x.meeting === false) return 'its meeting has been deleted: nothing to play';
+      return x.clipTrouble ? `nothing to play: ${x.clipTrouble}` : 'nothing to play yet: its speech is being cut from its meeting';
+    }
+    return x.clips.some((c) => c.transcriptChanged)
+      ? `cut later from its meeting, whose transcript has changed since: ${speechLength(q.seconds)} of its speech there now, of the ${speechLength(x.seconds)} this was made of` : '';
+  }
+
+  /** What deleting a meeting says of the voiceprints and samples of the voice library made from
+   * it (``n``, the session's ``who.keptFrom``), which stay with their speech: '' for none. */
+  function keptWords(n) {
+    if (!n) return '';
+    return n === 1
+      ? '\n\nA voiceprint or sample of the voice library was made from it: it stays, with up to 2 minutes of the speech it was made of, until you delete it in Settings › Voices.'
+      : `\n\n${n} voiceprints or samples of the voice library were made from it: they stay, with up to 2 minutes each of the speech they were made of, until you delete them in Settings › Voices.`;
+  }
 
   routes.settings = async (el, r) => {
     // (Left while the server was being asked, the page draws nothing: what is shown, and its
@@ -4874,7 +4927,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
               <div class="model-list">${info.models.map(modelRow)}</div>
             </div>
           </section>
-          <section class="settings-section" data-section="voices" hidden><div class="settings-cards" id="who"></div></section>
+          <section class="settings-section" data-section="voices" hidden><div class="settings-cards" id="who"></div><audio id="voice-player" preload="none" hidden></audio></section>
           <section class="settings-section" data-section="summaries" hidden><div class="card card-pad stack" id="summaries"></div></section>
           <section class="settings-section" data-section="phone" hidden>
             <div class="card card-pad stack" id="phone"></div>
@@ -4905,6 +4958,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     /** Shows a section, marked in the menu; on a narrow window its tab is brought into view. */
     const show = (key) => {
       $$('.settings-section', root).forEach((x) => { x.hidden = x.dataset.section !== key; });
+      if (key !== 'voices') $('#voice-player', root).pause(); // (what was playing of a voice stops as its section goes)
       $$('a', nav).forEach((a) => { if (a.dataset.section === key) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
       const on = $(`a[data-section="${key}"]`, nav);
       if (on && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, Math.min(nav.scrollLeft, on.offsetLeft - 8), on.offsetLeft + on.offsetWidth - nav.clientWidth + 8);
@@ -4935,16 +4989,149 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     // Who is who (keeping a video's picture, telling voices apart), and the voice library: its
     // switch, and a line for each of its people, which opens on what is kept of them.
     const openPeople = new Set(); // the people whose lines are open: they stay open as the list is drawn again
+    // The other meetings a person's voice is named in, which nothing kept of them is from (asked
+    // for as their line opens, and again after anything is kept or deleted): for each person asked
+    // about, the last answer, the list or what went wrong (asked again as the line opens again).
+    // An answer is taken only if it is that of the latest ask for that person; until it comes,
+    // the one before stays. The line says how many there are, and shows them when asked to
+    // (``showOthers``, kept as the list is drawn again): so that nothing below it moves as an
+    // answer comes, under a pointer about to click it.
+    const others = new Map(), asked = new Map(), showOthers = new Set();
+    const askOthers = async (pid) => {
+      const n = (asked.get(pid) || 0) + 1;
+      asked.set(pid, n);
+      let found;
+      try { found = (await api(`/people/${encodeURIComponent(pid)}/meetings`)).meetings || []; } catch (err) { found = err.message; }
+      if (asked.get(pid) !== n) return; // (asked again meanwhile: that answer is the one)
+      others.set(pid, found);
+      const dd = $$('#who [data-others]', el).find((x) => x.dataset.others === pid);
+      if (dd) { dd.innerHTML = out(othersOf(pid)); paint(); }
+    };
+    const toAsk = (pid) => !others.has(pid) || typeof others.get(pid) === 'string';
+    // After something is kept or deleted: the open lines' lists asked for again, the others' forgotten.
+    const askAgain = () => {
+      for (const pid of [...others.keys()]) if (!openPeople.has(pid)) { others.delete(pid); asked.set(pid, (asked.get(pid) || 0) + 1); }
+      for (const pid of openPeople) askOthers(pid);
+    };
     $('#who', el).addEventListener('toggle', (e) => {
       const row = e.target;
       if (!row.matches || !row.matches('details.person')) return;
       if (row.open) openPeople.add(row.dataset.person); else openPeople.delete(row.dataset.person);
+      if (row.open && toAsk(row.dataset.person)) askOthers(row.dataset.person);
     }, true);
+    // The speech of the voice library, to listen to: a Play button holds the addresses of what it
+    // plays (one clip, or a way's one after another) and their seconds; one player for all of
+    // them, outside the list, so that what plays goes on as the list is drawn again.
+    const player = $('#voice-player', el);
+    let queue = null; // what the player has: { key (the button's addresses), urls, lengths, at (which of them) }
+    const playable = (b) => ({ key: b.dataset.play, urls: b.dataset.play.split(' '), lengths: (b.dataset.seconds || '').split(' ').map(Number) });
+    /** Shows on each Play button whether it is what plays, and how far into it the player is
+     * (its whole length where it isn't). Only what changed is changed, as it plays (four times
+     * a second): its time's words, and its icon as it starts or stops; a press on a button whose
+     * insides were made again meanwhile would be no click. */
+    function paint() {
+      for (const b of $$('#who [data-play]', el)) {
+        const on = !!queue && b.dataset.play === queue.key, playing = on && !player.paused, { lengths } = playable(b), sum = (xs) => xs.reduce((a, n) => a + (n || 0), 0);
+        const clock = clipClock(on ? sum(lengths.slice(0, queue.at)) + (player.currentTime || 0) : sum(lengths)), shows = playing ? 'pause' : 'play';
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', playing ? 'true' : 'false');
+        const time = b.querySelector('span');
+        if (b.dataset.shows !== shows || !time) {
+          b.dataset.shows = shows;
+          b.innerHTML = out(html`${icon(shows)}<span>${clock}</span>`);
+        } else if (time.textContent !== clock) {
+          time.textContent = clock;
+        }
+      }
+    }
+    const stopPlaying = () => {
+      queue = null;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      paint();
+    };
+    const playAt = (k) => {
+      queue.at = k;
+      player.src = queue.urls[k];
+      player.play().catch(() => {});
+    };
+    $('#who', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-play]');
+      if (!b) return;
+      if (queue && queue.key === b.dataset.play) {
+        if (player.paused) player.play().catch(() => {}); else player.pause();
+        return;
+      }
+      queue = { ...playable(b), at: 0 };
+      playAt(0);
+      paint();
+    });
+    player.addEventListener('ended', () => {
+      if (queue && queue.at + 1 < queue.urls.length) playAt(queue.at + 1); else if (queue) stopPlaying();
+    });
+    player.addEventListener('error', () => {
+      if (!queue) return;
+      toast('That speech could not be played', 'err');
+      stopPlaying();
+    });
+    ['play', 'pause', 'timeupdate'].forEach((name) => player.addEventListener(name, paint));
+    // In a person's line: the other meetings their voice is named in, each with its speech to
+    // listen to and to be kept too, or instead of a print or sample kept of them.
+    const othersOf = (pid) => {
+      const got = others.get(pid), p = (shownPeople.find((x) => x.id === pid) || { prints: [], samples: [] });
+      if (got == null) return html`<span class="muted">Looking…</span>`;
+      if (typeof got === 'string') return html`<span class="muted">${got}</span>`;
+      if (!got.length) return html`<span class="muted">No other meeting here names their voice.</span>`;
+      const shown = showOthers.has(pid);
+      const line = html`<div>${got.length === 1 ? '1 other meeting' : `${got.length} other meetings`} · <button class="link small" type="button" data-show-others="${pid}" aria-expanded="${shown ? 'true' : 'false'}">${shown ? 'Hide' : 'Show them'}</button></div>`;
+      if (!shown) return line;
+      const kept = [...p.prints, ...(p.samples || [])];
+      const where = (x) => `${x.title || 'a session'}${x.date ? ` (${fmtDate(x.date)})` : ''}`;
+      return html`${line}<ul class="plain">${got.map((m) => html`<li class="kept">${playButton({ urls: [m.sound], lengths: [m.seconds] }, `their speech in ${where(m)}`)}<span class="kept-what">${where(m)}, ${speechLength(m.seconds)}${m.seconds < shownMin ? ', a sample' : ''}${m.band === 'narrow' ? ', on a phone line' : ''}
+        <span class="kept-by">· ${m.by === 'voiceprint' ? 'recognized' : 'named by you'}</span></span>
+        <span class="kept-act"><button class="link small" type="button" data-keep-too="${m.session}" data-voice="${m.voice}" data-person="${pid}">keep this too</button>
+        ${kept.length ? html`<select class="select sm-select keep-instead" data-keep-instead="${m.session}" data-voice="${m.voice}" data-person="${pid}" aria-label="Keep this instead of a voiceprint or sample kept of them">
+          <option value="">instead of…</option>${kept.map((x) => html`<option value="${x.id}">${where(x)}, ${speechLength(x.seconds)}${p.prints.includes(x) ? '' : ', a sample'}</option>`)}</select>` : ''}</span></li>`)}</ul>`;
+    };
+    // (Where there is nothing to play, its place, empty, so that the lines' words line up.)
+    const noPlay = html`<span class="play-clip none" aria-hidden="true">${icon('play')}<span>0:00</span></span>`;
+    let shownPeople = [], shownMin = 30; // the people of the list as last drawn, and the seconds a print needs
+    /** Keeps a person's voice in another meeting (``b``: its button or list), too or instead of
+     * one kept of them; then the list is drawn again. */
+    const keepOther = async (b, replace) => {
+      const { person, voice } = b.dataset, sid = b.dataset.keepToo || b.dataset.keepInstead;
+      try {
+        await api(`/people/${encodeURIComponent(person)}/meetings/${encodeURIComponent(sid)}/voices/${encodeURIComponent(voice)}`, { method: 'POST', json: replace ? { replace } : {} });
+        toast(replace ? 'Kept instead' : 'Kept');
+      } catch (err) { toast(err.message, 'err'); }
+      askAgain();
+      renderWho();
+    };
+    $('#who', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-keep-too]');
+      if (b) keepOther(b, null);
+      const show = e.target.closest('[data-show-others]');
+      if (!show) return;
+      const pid = show.dataset.showOthers, dd = show.closest('[data-others]');
+      if (showOthers.has(pid)) showOthers.delete(pid); else showOthers.add(pid);
+      if (dd) { dd.innerHTML = out(othersOf(pid)); paint(); $('[data-show-others]', dd)?.focus(); }
+    });
+    $('#who', el).addEventListener('change', (e) => {
+      const s = e.target.closest('[data-keep-instead]');
+      if (!s || !s.value) return;
+      const name = (shownPeople.find((x) => x.id === s.dataset.person) || {}).name || 'them';
+      const instead = s.options[s.selectedIndex].textContent;
+      if (!confirm(`Keep ${name}'s voice in this meeting instead of what is kept from ${instead}? That is deleted, with its speech.`)) { s.value = ''; return; }
+      keepOther(s, s.value);
+    });
     const renderWho = async () => {
       const box = $('#who', el);
       if (!box || !document.body.contains(box)) return;
       let lib, now;
       try { [lib, now] = await Promise.all([api('/people'), api('/settings')]); } catch (err) { return; }
+      shownPeople = lib.people;
+      shownMin = lib.minSeconds;
       const where = (x) => html`${x.title || 'a session'}${x.date ? ` (${fmtDate(x.date)})` : ''}`;
       // A person's picture, kept from the last meeting in which they had a tile of their own, is
       // shown wherever their voice is named. It can be forgotten; none is kept again until it is
@@ -4970,22 +5157,35 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       const waysOf = (p) => {
         const ways = p.profiles || [];
         if (!ways.length || (ways.length === 1 && ways[0].band === 'wide')) return '';
-        return html`<dt>Known</dt><dd class="person-profiles"><ul class="plain">${ways.map((f) => html`<li>${BAND_ON[f.band] || f.band}${f.started && f.started.why === 'sound' ? ', sounding different' : ''}${f.recognized ? '' : ', not recognized yet'}:
-          ${f.sessions.length ? f.sessions.map((x, k) => html`${k ? ', ' : ''}${where(x)}`) : 'no meeting here'}
-          <button class="link small" type="button" data-forget-profile="${f.id}" data-person="${p.id}" data-name="${p.name}" data-band="${BAND_ON[f.band] || f.band}" data-count="${f.entries.length}">forget</button></li>`)}</ul></dd>`;
+        const byId = new Map([...p.prints, ...samplesOf(p)].map((x) => [x.id, x]));
+        // (Each with its voiceprints and samples to listen to one after another.)
+        const playOf = (f) => clipQueue((f.entries || []).map((id) => byId.get(id)).filter(Boolean));
+        return html`<dt>Known</dt><dd class="person-profiles"><ul class="plain">${ways.map((f) => html`<li class="kept">${playOf(f).urls.length ? playButton(playOf(f), `how ${p.name} sounds ${BAND_ON[f.band] || f.band}: what is kept of it, one after another`) : noPlay}<span class="kept-what">${BAND_ON[f.band] || f.band}${f.started && f.started.why === 'sound' ? ', sounding different' : ''}${f.recognized ? '' : ', not recognized yet'}:
+          ${f.sessions.length ? f.sessions.map((x, k) => html`${k ? ', ' : ''}${where(x)}`) : 'no meeting here'}</span>
+          <span class="kept-act"><button class="link small" type="button" data-forget-profile="${f.id}" data-person="${p.id}" data-name="${p.name}" data-band="${BAND_ON[f.band] || f.band}" data-count="${f.entries.length}">forget</button></span></li>`)}</ul></dd>`;
+      };
+      // A print or sample: where it is from and the seconds of speech it was made of, how it
+      // sounded, and that speech to listen to (kept with it, or cut later from its meeting), or why
+      // there is none.
+      const keptLine = (p, x) => {
+        const what = p.prints.includes(x) ? 'voiceprint' : 'sample', q = clipQueue([x]), note = clipNote(x);
+        return html`<li class="kept">${q.urls.length ? playButton(q, `the speech this ${what} is made of`) : noPlay}<span class="kept-what">${where(x)}, ${speechLength(x.seconds)}${what === 'sample' ? ', a sample' : ''}</span>
+          <span class="kept-act"><button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${what}">delete</button></span>
+          <span class="kept-sound">${soundWords(x)}</span>${note ? html`<span class="kept-note">${note}</span>` : ''}</li>`;
       };
       // A person as a line (their picture, their name, whether they are recognized, and how much
       // is kept of them), which opens on the rest: why they aren't recognized yet, each print and
-      // sample with where it is from, the ways they are known, their picture, Rename and Delete.
+      // sample with where it is from, the ways they are known, the other meetings their voice is
+      // named in, their picture, Rename and Delete.
       const personRow = (p) => html`<details class="person" data-person="${p.id}" ${openPeople.has(p.id) ? 'open' : ''}>
         <summary class="person-line">${personFace(p)}<span class="person-name"><strong>${p.name}</strong>${p.recognized ? '' : html` <span class="badge warn">not recognized yet</span>`}</span>
           <span class="person-count">${voiceLine(p)}</span>${icon('down')}</summary>
         <div class="person-body">
           ${p.recognized ? '' : html`<div class="small person-standing">Not recognized in other recordings yet: ${wholeSeconds(p.voiceSeconds)} s of their speech counts, of the ${lib.minSeconds} s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up.</div>`}
           <dl class="kv small person-kv">
-            <dt>Kept from</dt><dd class="person-voice"><ul class="plain">${[...p.prints, ...samplesOf(p)].map((x) => html`<li>${where(x)}, ${speechLength(x.seconds)}${p.prints.includes(x) ? '' : ', a sample'}
-              <button class="link small" type="button" data-delete-print="${x.id}" data-person="${p.id}" data-name="${p.name}" data-what="${p.prints.includes(x) ? 'voiceprint' : 'sample'}">delete</button></li>`)}</ul></dd>
+            <dt>Kept from</dt><dd class="person-voice"><ul class="plain">${[...p.prints, ...samplesOf(p)].map((x) => keptLine(p, x))}</ul></dd>
             ${waysOf(p)}
+            <dt>Also named in</dt><dd class="person-others" data-others="${p.id}">${othersOf(p.id)}</dd>
             <dt>Picture</dt><dd class="person-picture">${pictureLine(p)}</dd>
           </dl>
           <div class="row"><button class="btn sm" type="button" data-rename="${p.id}" data-name="${p.name}">Rename</button><button class="btn sm danger" type="button" data-forget="${p.id}" data-name="${p.name}">Delete</button></div>
@@ -5031,19 +5231,26 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       }));
       // (A person's picture that can't be had leaves its place empty.)
       $$('img.person-face', box).forEach((img) => img.addEventListener('error', () => { img.replaceWith(Object.assign(document.createElement('span'), { className: 'person-face none' })); }));
+      // What plays goes on, shown on its button drawn again, unless that is gone (deleted, or kept).
+      paint();
+      if (queue && !$$('[data-play]', box).some((b) => b.dataset.play === queue.key)) stopPlaying();
+      for (const p of lib.people) if (openPeople.has(p.id) && toAsk(p.id)) askOthers(p.id);
       $$('[data-delete-print]', box).forEach((b) => b.addEventListener('click', async () => {
-        if (!confirm(`Delete this ${b.dataset.what} of ${b.dataset.name}'s voice? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
+        if (!confirm(`Delete this ${b.dataset.what} of ${b.dataset.name}'s voice, with its speech? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
         try { await api(`/people/${b.dataset.person}/prints/${b.dataset.deletePrint}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
+        askAgain(); // (its meeting may be one that their voice is named in, and nothing kept is from, now)
         renderWho();
       }));
       $$('[data-forget-profile]', box).forEach((b) => b.addEventListener('click', async () => {
-        if (!confirm(`Forget how ${b.dataset.name} sounds ${b.dataset.band}, with the ${b.dataset.count === '1' ? 'voiceprint or sample' : `${b.dataset.count} voiceprints and samples`} kept of it? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
+        if (!confirm(`Forget how ${b.dataset.name} sounds ${b.dataset.band}, with the ${b.dataset.count === '1' ? 'voiceprint or sample' : `${b.dataset.count} voiceprints and samples`} kept of it and their speech? ${b.dataset.name} stays in the voice library, with whatever else is kept of them.`)) return;
         try { await api(`/people/${b.dataset.person}/profiles/${b.dataset.forgetProfile}`, { method: 'DELETE' }); toast('Forgotten'); } catch (err) { toast(err.message, 'err'); }
+        askAgain();
         renderWho();
       }));
       $$('[data-forget]', box).forEach((b) => b.addEventListener('click', async () => {
-        if (!confirm(`Delete ${b.dataset.name} from the voice library, with their voiceprints? The names you gave in sessions stay; names that only matching gave go.`)) return;
+        if (!confirm(`Delete ${b.dataset.name} from the voice library, with their voiceprints and the speech kept of them? The names you gave in sessions stay; names that only matching gave go.`)) return;
         try { await api(`/people/${b.dataset.forget}`, { method: 'DELETE' }); toast('Deleted'); } catch (err) { toast(err.message, 'err'); }
+        askAgain();
         renderWho();
       }));
     };
@@ -5227,7 +5434,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         toast(changed.length === 1 && changed[0] === form.dataset.save ? 'Settings saved' : `Settings saved: ${names.join(', ')}`);
       } catch (err) { toast(err.message, 'err'); }
     });
-    return { sections: true, update: (r2) => { showFor(r2.args); window.scrollTo(0, 0); }, cleanup: () => window.removeEventListener('resize', fade) };
+    return { sections: true, update: (r2) => { showFor(r2.args); window.scrollTo(0, 0); }, cleanup: () => { window.removeEventListener('resize', fade); player.pause(); } };
   };
 
   routes.notfound = async (el) => {

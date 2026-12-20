@@ -6,6 +6,7 @@ Speech models want 16 kHz mono float32.
 
 from __future__ import annotations
 
+import io
 import logging
 from pathlib import Path
 
@@ -168,24 +169,44 @@ def encode_aac(samples: np.ndarray, path: str | Path, sample_rate: int = 44_100,
     Used by the tests and the benchmark to make phone-like files.
     """
     path = Path(path)
-    fmt = "adts" if path.suffix == ".aac" else "ipod"
-    with av.open(str(path), mode="w", format=fmt) as out:
-        stream = out.add_stream("aac", rate=sample_rate)
-        stream.bit_rate = bitrate
-        stream.layout = "mono"
-        data = np.asarray(samples, dtype=np.float32).reshape(1, -1)
-        frame_size = 1024
-        pts = 0
-        for i in range(0, data.shape[1], frame_size * 16):
-            block = np.ascontiguousarray(data[:, i : i + frame_size * 16])
-            frame = av.AudioFrame.from_ndarray(block, format="flt", layout="mono")
-            frame.sample_rate = sample_rate
-            frame.pts = pts
-            pts += block.shape[1]
-            for packet in stream.encode(frame):
-                out.mux(packet)
-        for packet in stream.encode(None):
+    with av.open(str(path), mode="w", format="adts" if path.suffix == ".aac" else "ipod") as out:
+        _write_aac(out, samples, sample_rate, bitrate)
+
+
+#: The bit rate of the voice library's clips (``m4a_bytes``): about 6 kB a second, for speech at
+#: 16 kHz that is listened to for how it sounds. At it, what a voice's band is told by (from 4 to
+#: 7.5 kHz, people.band_db) comes through FFmpeg's AAC encoder as it went in, on generated sound
+#: (docs/EVALUATION.md, "The speech kept with a voiceprint"; tests/test_voice_clips.py).
+CLIP_BITRATE = 48_000
+
+
+def m4a_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE, bitrate: int = CLIP_BITRATE) -> bytes:
+    """Mono float samples at ``sample_rate`` as AAC in MP4, in memory: what a browser plays in an
+    ``<audio>`` element. The voice library keeps a print's speech so (people.CLIPS)."""
+    out_file = io.BytesIO()
+    with av.open(out_file, mode="w", format="ipod") as out:
+        _write_aac(out, samples, sample_rate, bitrate)
+    return out_file.getvalue()
+
+
+def _write_aac(out, samples: np.ndarray, sample_rate: int, bitrate: int) -> None:
+    """Encodes mono float samples as AAC into an opened container ``out``."""
+    stream = out.add_stream("aac", rate=sample_rate)
+    stream.bit_rate = bitrate
+    stream.layout = "mono"
+    data = np.asarray(samples, dtype=np.float32).reshape(1, -1)
+    frame_size = 1024
+    pts = 0
+    for i in range(0, data.shape[1], frame_size * 16):
+        block = np.ascontiguousarray(data[:, i : i + frame_size * 16])
+        frame = av.AudioFrame.from_ndarray(block, format="flt", layout="mono")
+        frame.sample_rate = sample_rate
+        frame.pts = pts
+        pts += block.shape[1]
+        for packet in stream.encode(frame):
             out.mux(packet)
+    for packet in stream.encode(None):
+        out.mux(packet)
 
 
 def resample(samples: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:

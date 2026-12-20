@@ -2052,7 +2052,8 @@ def main() -> int:
               f"Settings' line for her says she isn't recognized yet, and how much is kept of her ({tab.text(row + ' summary')!r})")
         open_person(row)
         check(tab.text(f"{row} .person-standing") == "Not recognized in other recordings yet: 18 s of their speech counts, of the 30 s needed (each meeting once, by the most one recording of it gave). Samples from other meetings add up."
-              and tab.text(f"{row} .person-voice").startswith("Sample one") and "a sample delete" in tab.text(f"{row} .person-voice"),
+              and tab.text(f"{row} .person-voice .kept-what").startswith("Sample one") and tab.text(f"{row} .person-voice .kept-what").endswith(", a sample")
+              and tab.text(f"{row} .person-voice .kept-act") == "delete",
               f"opened, how much there is of how much is needed, and the sample with a way to delete it ({tab.text(row)[:200]!r})")
         shot("19-settings-sample")
         # A second sample, from another meeting, typed otherwise: the field adds it to hers and says she will be recognized.
@@ -2072,7 +2073,7 @@ def main() -> int:
         check(her["recognized"] is True and her["voiceSeconds"] == 32.0 and len(her["samples"]) == 2, f"the library has her recognized, by two samples of 32 s together ({her['voiceSeconds']})")
         open_page("#/settings/voices", row)
         check(tab.js(f"!document.querySelector('{row} .person-standing') && !document.querySelector('{row} .badge')")
-              and tab.text(f"{row} .person-count").startswith("2 samples, 32 s of speech") and tab.text(f"{row} .person-voice").startswith("Sample one"),
+              and tab.text(f"{row} .person-count").startswith("2 samples, 32 s of speech") and tab.text(f"{row} .person-voice .kept-what").startswith("Sample one"),
               f"in Settings she is recognized now: no word of what is needed ({tab.text(row)[:120]!r})")
         # The meeting her first sample came from was matched again by itself: her other voice there is named by her voice.
         open_page("#/session/e1b2c3d4e5f6", "#transcript .line")
@@ -2114,7 +2115,7 @@ def main() -> int:
         gid = next(p["id"] for p in ui("GET", "/people")["people"] if p["name"] == gauss)
         grow = f"#who .person[data-person=\"{gid}\"]"
         open_page("#/settings/voices", grow)
-        check(tab.text(f"{grow} .person-count") == "2 samples, 29 s of speech" and tab.text(f"{grow} .person-voice").startswith("Gauss 1")
+        check(tab.text(f"{grow} .person-count") == "2 samples, 29 s of speech" and tab.text(f"{grow} .person-voice .kept-what").startswith("Gauss 1")
               and tab.text(f"{grow} .person-voice").count(", 14 s, a sample") == 2
               and tab.text(f"{grow} .person-standing").startswith("Not recognized in other recordings yet: 29 s of their speech counts, of the 30 s needed"),
               f"Settings rounds down: 14 s each, 29 s together, of the 30 needed ({tab.text(grow)[:150]!r})")

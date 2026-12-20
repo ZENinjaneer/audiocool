@@ -321,6 +321,13 @@ class JobQueue:
         """Has the worker look for work now (``between``'s, say)."""
         self._wake.set()
 
+    def ready(self) -> bool:
+        """Whether a queued job could start now (its owner's aren't held, nor is it put off), as
+        the worker's next look would find it: what work between jobs that can wait gives way to."""
+        held, now = self._held(), time.monotonic()
+        with self._lock:
+            return any(not self._waits(r, held, now) for r in self._db.execute("SELECT id, owner FROM jobs WHERE status='queued'").fetchall())
+
     def retry_put_off(self) -> None:
         """Has the jobs that were put off (PutOff) tried again now: what they waited for may be
         free (a recording has ended, say)."""
