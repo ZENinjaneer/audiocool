@@ -621,6 +621,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     # A space's routes are a server of their own behind the signed-in one, and are signed in too.
     api.state.signin = verifier is not None or space is not None
     lib = app.library
+    # Whether answers say which folder of this computer the library and a session are in: on the
+    # single-user app, whose person chooses it; never to people signed in to a server, who are not
+    # to learn where it keeps anything, so that nobody can go and find it there (_HidePaths too).
+    shows_folders = space is None
     url_scheme = "https" if https else "http"
     local_addrs = netinfo.all_local_addresses()
     own_names = {h.strip().lower() for h in hosts if h.strip()} | {"localhost"}
@@ -858,6 +862,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         api.middleware("http")(guard if verifier is None else guard_signed_in)
     else:  # a space's routes are behind the signed-in server's guard, and take nothing else
         api.add_middleware(_OnlyItsOwner, space=space)
+        # Nor does anything they answer say where the server keeps it: its folders are taken out of
+        # every answer in JSON, the words of an error or of a job that failed among them (_HidePaths).
+        system = getattr(app.config, "system", None)
+        api.add_middleware(_HidePaths, roots=[lib.root, app.config.home, *((system.home, system.library) if system is not None else ())])
 
     if verifier is not None and space is None:
         @api.get("/healthz")
@@ -1335,8 +1343,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "version": __version__,
             "apiVersion": API_VERSION,
             "name": app.config.name,
-            "library": str(lib.root),
-            "libraryOverridden": app.config.library_overridden,
+            "library": str(lib.root) if shows_folders else None,
+            "libraryOverridden": app.config.library_overridden if shows_folders else None,
             "models": models,
             "defaultModel": reg.default_id,
             "cuda": reg.cuda_available,
@@ -1372,7 +1380,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         jobs_by_session: dict[str, list[dict]] = {}
         for j in reversed(app.jobs.all(limit=500)):
             jobs_by_session.setdefault(j["sessionId"], []).append(j)
-        return {"sessions": [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries], "library": str(lib.root)}
+        return {"sessions": [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries], "library": str(lib.root) if shows_folders else None}
 
     def known_names() -> list[str]:
         """Names to offer when a voice is named: the people of the voice library, and every
@@ -1534,7 +1542,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "session": entry.session,
             "summary": summary,
             "jobs": jobs,
-            "folder": str(entry.folder) if view is None else None,
+            "folder": str(entry.folder) if view is None and shows_folders else None,
             # Who spoke each transcript line (a voice id for each, or null), for the recordings
             # that have speaker turns, and what each voice is called.
             "speakers": {r["id"]: fmt.line_voices(r) for r in recs if r.get("transcript") and fmt.speaker_turns(r)},
@@ -2326,10 +2334,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/settings")
     def ui_settings(request: Request):
-        return {"library": str(lib.root), "name": app.config.name, "defaultModel": app.registry.default_id,
+        return {"library": str(lib.root) if shows_folders else None, "name": app.config.name, "defaultModel": app.registry.default_id,
                 # Signed in: who is, and so what they may change here (signed_in).
                 "signedIn": signed_in(request),
-                "libraryOverridden": app.config.library_overridden,
+                "libraryOverridden": app.config.library_overridden if shows_folders else None,
                 # The model for live text: None for the default model, which is how it starts out.
                 "liveModel": app.config.live_model, "liveModels": live_models(),
                 # Who is who: whether voices can be remembered and matched, and whether a video's picture is kept.
@@ -2355,10 +2363,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         # library folder is the deployment's: each person's sessions are in a folder of their own.
         server = app.config.system if space is not None else app.config
         if space is not None:
-            if "library" in body and not (isinstance(body["library"], str) and body["library"].strip()
-                                          and Path(os.path.expanduser(body["library"].strip())).resolve() == lib.root.resolve()):
+            # (Refused whatever it names, so that it doesn't say whether a folder is the one.)
+            if "library" in body:
                 return error(403, "the library folder is the server's: your sessions are kept in a folder of your own")
-            body.pop("library", None)
             now = {"name": app.config.name, "liveModel": app.config.live_model}
             if any(key in body and (body[key] or None) != now[key] for key in now) and (refused := only_admins(request)) is not None:
                 return refused
@@ -2670,6 +2677,50 @@ class _OnlyItsOwner:
                 await error(401, "sign in first", {"WWW-Authenticate": "Bearer"})(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+
+class _HidePaths:
+    """In front of a space's routes: what they answer in JSON names none of ``roots`` (the folders
+    the server keeps the space's sessions and settings in, and its own), each put as "…", so that
+    the words of an error or of a job that failed say where in a session's folder, say, and not
+    where the server keeps it. On a server people sign in to, nobody is told where their meetings
+    are kept, so that nobody can go and find them there; the routes themselves give no folder
+    there (``shows_folders``), and this is for words that would. A root is put as it is written
+    and as it resolves, longest first: a space's folder is in the server's."""
+
+    def __init__(self, app, roots):
+        self.app = app
+        found = {str(p) for root in roots if root for p in (Path(root), Path(root).resolve())}
+        self.roots = [r.encode() for r in sorted(found, key=len, reverse=True) if len(r) > 1]
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or not self.roots:
+            await self.app(scope, receive, send)
+            return
+        start: dict | None = None
+        parts: list[bytes] = []
+
+        async def sending(message) -> None:
+            nonlocal start
+            if message["type"] == "http.response.start":
+                kind = next((v for k, v in message.get("headers", []) if k.lower() == b"content-type"), b"")
+                if kind.split(b";")[0].strip() == b"application/json":
+                    start = message  # (held until its body is all here)
+                    return
+            elif message["type"] == "http.response.body" and start is not None:
+                parts.append(message.get("body", b""))
+                if message.get("more_body"):
+                    return
+                body = b"".join(parts)
+                for root in self.roots:
+                    body = body.replace(root, "…".encode())
+                headers = [(k, v) for k, v in start.get("headers", []) if k.lower() != b"content-length"]
+                await send({**start, "headers": [*headers, (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            await send(message)
+
+        await self.app(scope, receive, sending)
 
 
 class _Fresh(StaticFiles):

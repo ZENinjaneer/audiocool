@@ -12,13 +12,15 @@ computer people share. The check goes through:
 1. a user's Settings: who is signed in, in the menu of their account (their initials at the end
    of the top bar, opened and closed with the keyboard too) and at the top of Settings, with
    Sign out; Settings' sections, People not among them; the server's name and live model not
-   theirs to change; no library folder, no summary model to download, no list of people, and
+   theirs to change; no library folder, nor anything in the page saying which folder of the
+   server anything is in; no summary model to download, no list of people, and
    nothing of whether the summary model is at work or how long it took; saving their own name
    with another section's Save, which goes to their own settings and not the server's; letting
    their agents in; the top bar at 821 to 907 px wide, on one row with their initials in it;
    Settings left before it has loaded, the page gone to keeping its address; the menu of their
    account drawn again while the keyboard is in it, which keeps the keyboard's place;
-2. a user's Import page, without import by a path on the server or the backup folder;
+2. a user's Import page, without import by a path on the server or the backup folder, nor a
+   folder of the server;
 3. an admin's Settings: People among its sections, the people on the server, without anybody's
    pairing code, and until when
    each one's pairing code and agent token work, in words; the server's name theirs to change;
@@ -31,7 +33,8 @@ computer people share. The check goes through:
 6. his Jobs: his own, and how many are ahead of one that waits (hers among them, unnamed);
 7. his Settings: until when his pairing code and his agent token work, in words, and that
    signing in through the browser puts that off; the glossary among his own settings;
-8. signing out, with Sign out in the menu of his account on his meeting's page: the page goes to
+8. signing out, with Sign out in the menu of his account on his meeting's page (which has no
+   folder of the server, nor one to copy): the page goes to
    the sign-out address the server gives, having taken what it kept (storage, the Cache API,
    IndexedDB), the theme apart; the Back button doesn't bring his page back;
 9. a page left for another and brought back by Back, from the browser's back/forward cache or
@@ -263,6 +266,11 @@ def main() -> int:
         except TimeoutError:
             return False
 
+    def no_folder(tab, where: str) -> None:
+        """That nothing in the page says where the server keeps anything (the check's folders)."""
+        page = tab.js("document.documentElement.outerHTML") or ""
+        check(str(work) not in page and str(work.resolve()) not in page, f"{where}: nothing says which folder of the server anything is in")
+
     def mark_of(who: dict) -> str:
         me = ask(who, "GET", "/ui/api/info")["signedIn"]
         return person_mark(me.get("key") or me["username"])
@@ -308,7 +316,8 @@ def main() -> int:
                            "Phone and agents #/settings/phone", "This server #/settings/about"], f"Settings' sections, each at an address of its own, People not hers ({sections})")
         check(ada.js("document.querySelector('#name').disabled") is True, "the server's name is not hers to change")
         check(ada.js("document.querySelector('#live-model').disabled") is True, "nor the live text's model")
-        check(ada.js("document.querySelector('#library').closest('.field').hidden") is True, "no library folder")
+        check(ada.js("document.querySelector('#library') === null") is True, "no library folder")
+        no_folder(ada, "her Settings")
         check(ada.js("document.querySelector('#accounts')") is None, "no list of the people on the server")
         wait(ada, "document.querySelector('#summaries .badge.ok') !== null", what="the summaries' section")
         check(ada.js("document.querySelector('#sum-download')") is None, "no summary model to download")
@@ -378,6 +387,7 @@ def main() -> int:
         wait(ada, "location.hash === '#/import' && document.querySelector('.page-head h1') !== null", what="the Import page")
         hidden = ada.js("[...document.querySelectorAll('section[hidden]')].length")
         check(hidden == 2, f"no import by a path on the server, nor the backup folder ({hidden} hidden)")
+        no_folder(ada, "her Import page")
         shot(ada, "user-import.png")
 
         print("3. An admin's Settings", flush=True)
@@ -511,6 +521,8 @@ def main() -> int:
         print("8. He signs out", flush=True)
         bob.call("Page.navigate", url=f"{base}/#/session/{bob_sid}")
         wait(bob, "document.querySelector('#hear') !== null", what="his meeting's page")
+        check(bob.js("document.querySelector('#copy-folder') === null") is True, "his meeting's page has no folder to copy")
+        no_folder(bob, "his meeting's page")
         bob.js("(() => { const s = document.querySelector('#hear'); s.value = 'recorded'; s.dispatchEvent(new Event('change', {bubbles: true})); })()")
         bob_mark = mark_of(BOB)
         check(f"{bob_sid}/{bob_rid}" in (kept(bob).get(f"ac-hear-by@{bob_mark}") or ""), "what he hears of his recording is kept, under his mark")

@@ -475,7 +475,8 @@
     const owner = role === 'owner';
     const edit = access && typeof access.mayEdit === 'boolean' ? access.mayEdit : owner || role === 'editor';
     const manage = access && typeof access.mayManage === 'boolean' ? access.mayManage : owner || role === 'admin';
-    return { role, owner, edit, match: owner, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner, dropScreen: owner };
+    // (Where people sign in, the server says nobody which folder it keeps a session in.)
+    return { role, owner, edit, match: owner, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner && !signedIn, dropScreen: owner };
   }
 
   /** Whether a person (``rights``, sessionRights) may take back the name a voice has from the
@@ -1048,7 +1049,7 @@
             <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
             <h2>No sessions yet</h2>
             <p>Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
-               Sessions are kept in <span class="mono">${data.library}</span>.</p>
+               ${data.library ? html`Sessions are kept in <span class="mono">${data.library}</span>.` : ''}</p>
             <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a><a class="btn" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
           </div>`);
         return;
@@ -4321,7 +4322,7 @@
       <div style="margin-top:14px"><label class="toggle"><input type="checkbox" id="auto" checked>Transcribe audio and video files as they are imported (with the default model)</label></div>
       <section class="card card-pad" style="margin-top:18px" ${signedIn ? 'hidden' : ''}>
         <h2>Or use the backup folder as the library</h2>
-        <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings/about">Settings</a>. Current library: <span class="mono">${s.library}</span></p>
+        <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings/about">Settings</a>.${s.library ? html` Current library: <span class="mono">${s.library}</span>` : ''}</p>
       </section>`);
     const drop = $('#drop', el), file = $('#file', el), auto = $('#auto', el);
     /** Shows the session a file became, unless this page was left in the meantime. */
@@ -4885,9 +4886,9 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
               <div class="field"><label for="name">Computer name</label>
                 ${fold('name', `Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}`)}
                 <input class="input" id="name" value="${s.name}" maxlength="60" ${servers} aria-describedby="hint-name"></div>
-              <div class="field" ${me ? 'hidden' : ''}><label for="library">Library folder</label>
+              ${s.library != null ? html`<div class="field"><label for="library">Library folder</label>
                 ${fold('library', `Sessions are stored here in the phone's backup layout: this can be the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}`)}
-                <input class="input wide mono" id="library" value="${s.library}" spellcheck="false" aria-describedby="hint-library"></div>
+                <input class="input wide mono" id="library" value="${s.library}" spellcheck="false" aria-describedby="hint-library"></div>` : ''}
               ${admin ? html`<div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="about-saved"></span></div>` : ''}
             </form>
             <div class="card card-pad" id="about">
@@ -5200,8 +5201,9 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     // one, so that saving the rest doesn't send an empty one, which the server refuses.
     const pickedModel = (select, before) => (select.options.length ? select.value : before);
     // What every field has now, by the names /ui/api/settings has for them.
+    // (The library folder only where the server says which it is: the single-user app's.)
     const fields = () => ({ name: $('#name', el).value.trim(), yourName: $('#your-name', el).value.trim(), defaultModel: pickedModel($('#model', el), saved.defaultModel),
-      library: ($('#library', el)?.value ?? s.library).trim(), liveModel: $('#live-model', el).value, ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) });
+      ...($('#library', el) ? { library: $('#library', el).value.trim() } : {}), liveModel: $('#live-model', el).value, ...(hasGlossary ? { glossary: $('#glossary', el).value.trim() } : {}) });
     $('#settings-sign-out', el)?.addEventListener('click', (e) => signOut(e.currentTarget.dataset.href));
     // A section's Save sends what changed, in it and in the sections not shown (settingsChanges):
     // saving the library folder also rescans it (and makes a --library folder given for this run

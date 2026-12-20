@@ -619,6 +619,39 @@ def test_settings_that_are_a_persons_are_their_own_and_the_servers_are_an_admins
     assert server.ui(BOSS, "POST", "/summaries/cancel").status_code == 200
 
 
+def test_nothing_a_person_signed_in_is_answered_says_where_the_server_keeps_it(server, env):
+    # Where people sign in, no answer names a folder of the server: not the library's, not a
+    # session's, not in the words of an error or of a job that failed; and the library folder
+    # can't be found by trying one. The single-user app's still say it (test_ui_api.py).
+    server.sync(ADA)
+    bad = phone_session("b0b0b0b0b0b0", title="Garbled")
+    assert server.phone(ADA, "PUT", "/sessions/b0b0b0b0b0b0", json={"session": bad, "files": {"recording-1.m4a": 9}}).status_code == 200
+    assert server.phone(ADA, "PUT", "/sessions/b0b0b0b0b0b0/files/recording-1.m4a", content=b"not sound").status_code == 204
+    assert server.phone(ADA, "POST", "/sessions/b0b0b0b0b0b0/transcribe").status_code == 202
+    env.wait_jobs()
+    failed = [j for j in server.ui(ADA, "GET", "/jobs").json()["jobs"] if j["status"] == "error"]
+    assert failed and all(j["error"] for j in failed)
+    # (What the job's words say of the file without the server's folder, from the job itself.)
+    told = {j["id"]: j["error"] for j in failed}
+    kept = {j["id"]: j["error"] for j in env.app.jobs.all(limit=50) if j["id"] in told}
+    assert any(str(env.tmp) in words for words in kept.values()), kept  # (so the words did name it)
+    space = server.space(ADA)
+    answers = {path: server.ui(ADA, "GET", path) for path in
+               ("/info", "/sessions", f"/sessions/{SID}", "/sessions/b0b0b0b0b0b0", "/settings", "/jobs", "/people", "/sessions/0000aaaa0000")}
+    assert answers[f"/sessions/{SID}"].json()["folder"] is None
+    assert answers["/info"].json()["library"] is None and answers["/settings"].json()["library"] is None
+    assert answers["/sessions"].json()["library"] is None and answers["/sessions/0000aaaa0000"].status_code == 404
+    for path, answer in answers.items():
+        assert str(env.tmp) not in answer.text and str(env.tmp.resolve()) not in answer.text, path
+    assert all("…" in told[i] for i in told if str(env.tmp) in kept[i])
+    # Neither the right folder nor a wrong one is anything but refused.
+    for folder in (space.library, env.tmp / "elsewhere"):
+        refused = server.ui(ADA, "PUT", "/settings", json={"library": str(folder)})
+        assert refused.status_code == 403 and str(env.tmp) not in refused.text
+    assert server.ui(BOSS, "GET", "/info").json()["library"] is None  # (an admin is told no more)
+    assert server.ui(BOSS, "PUT", "/settings", json={"library": str(server.space(BOSS).library)}).status_code == 403
+
+
 def test_a_persons_config_takes_only_their_own_settings(tmp_path, env):
     mine = PersonConfig(tmp_path / "home", tmp_path / "library", system=env.config)
     assert len(mine.token) == 16 and mine.library == tmp_path / "library" and mine.name == env.config.name

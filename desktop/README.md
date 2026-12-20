@@ -826,7 +826,12 @@ it out as if it had been said, so each person's jobs are given their own and nob
 live text, which is everybody's, is given none.
 What is the server's, and only an admin changes: its name, the live text model and the
 summary model. Nobody changes the library folder from the web UI, and nobody imports a file by
-its path on the server. Both would reach outside the person's space.
+its path on the server. Both would reach outside the person's space. Nor is anybody told where
+the server keeps anything, admins included, so that nobody can go and find meetings on its disk:
+`library` (in `/ui/api/info`, `/ui/api/sessions` and `/ui/api/settings`) and a session's `folder`
+are null, a change of settings that names a library folder is refused whatever it names, and the
+server's folders are taken out of the words of every other answer in JSON (an error's, a failed
+job's), each put as "…".
 
 **Admins** (people in the admins group) have a list on their Settings page (People) of the
 spaces on the server: who each belongs to and when they were last here. From there an admin can give a
