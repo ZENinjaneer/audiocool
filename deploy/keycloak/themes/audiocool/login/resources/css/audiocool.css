@@ -4,11 +4,12 @@
    desktop/audiocool_desktop/static/app.css, the light ones and the dark ones under the same
    names, which deploy/tests/test_keycloak_theme.py checks are the same as there. PatternFly's
    own variables are given them, so that its components draw themselves in them, light and dark
-   alike; only what PatternFly has no variable for is set on its classes. Light or dark as the
-   system is set, as the app is when nobody has chosen: the app's own media query for its
-   colours, and PatternFly's dark class (pf-v5-theme-dark), which keycloak.v2's page puts on
-   from the same query, for PatternFly's. Fonts are the system's (the app's lists of them), and
-   the icons are drawn here, so the pages load no font at all. */
+   alike; only what PatternFly has no variable for is set on its classes. Dark unless the person
+   chose otherwise with the app's theme button, as the app is: js/theme.js reads the choice
+   before the page is drawn and puts data-theme="dark" or "light" on the page, for these
+   colours, and PatternFly's dark class (pf-v5-theme-dark) with "dark", for PatternFly's. Fonts
+   are the system's (the app's lists of them), and the icons are drawn here, so the pages load no
+   font at all. */
 
 :root {
   /* The app's colours and type (app.css :root). */
@@ -47,35 +48,33 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* The app's dark colours (app.css, prefers-color-scheme: dark). */
-    --bg: #0e1015;
-    --bg-elev: #161920;
-    --bg-sunken: #0b0d11;
-    --bg-hover: #1d212a;
-    --text: #e9ebf1;
-    --text-2: #c2c7d2;
-    --muted: #8f96a6;
-    --border: #262a34;
-    --border-strong: #353a46;
-    --accent: #7c8cff;
-    --accent-hover: #93a0ff;
-    --accent-soft: #1e2340;
-    --accent-text: #a6b1ff;
-    --on-accent: #0c0f1d;
-    --ok: #4ade80;
-    --ok-soft: #12261a;
-    --warn: #fbbf24;
-    --warn-soft: #2a2110;
-    --err: #fb8a5c;
-    --err-soft: #2d1710;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
-    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 20px rgba(0, 0, 0, .3);
-    /* (Not the app's: 3.3:1 against the dark card.) */
-    --field-edge: #656a77;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  /* The app's dark colours (app.css, :root[data-theme="dark"]). */
+  --bg: #0e1015;
+  --bg-elev: #161920;
+  --bg-sunken: #0b0d11;
+  --bg-hover: #1d212a;
+  --text: #e9ebf1;
+  --text-2: #c2c7d2;
+  --muted: #8f96a6;
+  --border: #262a34;
+  --border-strong: #353a46;
+  --accent: #7c8cff;
+  --accent-hover: #93a0ff;
+  --accent-soft: #1e2340;
+  --accent-text: #a6b1ff;
+  --on-accent: #0c0f1d;
+  --ok: #4ade80;
+  --ok-soft: #12261a;
+  --warn: #fbbf24;
+  --warn-soft: #2a2110;
+  --err: #fb8a5c;
+  --err-soft: #2d1710;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 20px rgba(0, 0, 0, .3);
+  /* (Not the app's: 3.3:1 against the dark card.) */
+  --field-edge: #656a77;
+  color-scheme: dark;
 }
 
 /* ---- PatternFly's variables, given the app's ------------------------------------------- */

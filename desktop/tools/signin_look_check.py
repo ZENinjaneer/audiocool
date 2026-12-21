@@ -1,5 +1,6 @@
 """Opens Keycloak's sign-in pages in a real browser and checks that they are in AudioCool's look
-(the login theme deploy/keycloak/themes/audiocool), with the system's light and with its dark.
+(the login theme deploy/keycloak/themes/audiocool): dark when nobody has chosen, and light when
+the app's theme button chose it.
 
     .venv/bin/python tools/signin_look_check.py [--keycloak URL] [--realm NAME] [--start URL]
         [--shots DIR] [--chrome PATH] [--no-sign-up] [--refused-email ADDRESS]
@@ -8,17 +9,24 @@
 By default the kind cluster's Keycloak (deploy/kind/env.sh: http://keycloak.audiocool.test:28481,
 the realm audiocool); names ending in ``.test`` are sent to 127.0.0.1, as the kind harness publishes
 them. Headless Chrome (muted), with a profile of its own made here and thrown away after. Each
-page is looked at twice, with the system set to light and to dark (as Chrome's DevTools emulate
-``prefers-color-scheme``), and on each the check finds:
+page is looked at twice: as it comes, with nothing chosen and the system set to light (as
+Chrome's DevTools emulate ``prefers-color-scheme``), when it is to be dark all the same; and with
+light chosen (``ac-theme`` in the browser's localStorage, as the app's theme button keeps it) and
+the system set to dark, when it is to be light. The theme's own script is run again for the
+second (the page isn't loaded again, which some pages can't be). On the first page the choice to
+follow the system (``system``) is tried too, with the system light and then dark. On each look
+the check finds:
 
 - the tab's title and the name above the form say AudioCool, beside the app's icon, and nothing a
   person sees or hears (the page's text, its title, labels, alternative texts, the words on its
   buttons) says "demo", or names the realm otherwise than as AudioCool;
 - the page's language is English (``lang="en"``), and its script complained of nothing;
-- the theme's own stylesheet (login/audiocool/css/audiocool.css) is loaded;
+- the theme's own stylesheet (login/audiocool/css/audiocool.css) and script (js/theme.js) are
+  loaded, the page is marked dark or light (``data-theme``) and PatternFly's dark class is on or
+  off with it, and keycloak.v2's own choice from the system's setting isn't on the page;
 - the page is in the app's colours: the page itself, the form's card, the text, the main button
   and its words, a link and an error, each the colour that desktop/audiocool_desktop/static/app.css
-  gives the variable for it, light and dark (read from app.css here, not from the theme), in the
+  gives the variable for it, dark and light (read from app.css here, not from the theme), in the
   app's fonts; each text against what is behind it at WCAG AA's 4.5:1 at least, and a field's
   edge against the card at 3:1;
 - every request the page made went to Keycloak's own address, and none of them was for a font.
@@ -104,10 +112,10 @@ def _variables(block: str) -> dict[str, str]:
 
 def app_variables(css: str) -> dict[str, dict[str, str]]:
     """The app's variables (app.css): ``light`` its first :root, ``dark`` that of its
-    prefers-color-scheme: dark block, the light ones it doesn't change included."""
+    :root[data-theme="dark"] (the app's dark, chosen or by default), the light ones it doesn't
+    change included."""
     light = _variables(_block(css, css.index(":root")))
-    media = css.index("@media (prefers-color-scheme: dark)")
-    dark = dict(light, **_variables(_block(css, media)))
+    dark = dict(light, **_variables(_block(css, css.index(':root[data-theme="dark"]'))))
     return {"light": light, "dark": dark}
 
 
@@ -256,6 +264,9 @@ LOOK_JS = r"""
   const sheets = [...document.styleSheets].map((s) => { let rules = -1; try { rules = s.cssRules.length; } catch (e) {} return {href: s.href || '', rules}; });
   return {
     title: document.title, lang: document.documentElement.lang, dark: document.documentElement.classList.contains('pf-v5-theme-dark'),
+    theme: document.documentElement.getAttribute('data-theme'),
+    themeScript: [...document.scripts].some((s) => (s.src || '').split('?')[0].endsWith('/js/theme.js')),
+    systemsChoice: [...document.scripts].some((s) => !s.src && s.textContent.includes('DARK_MODE_CLASS')),
     perceived: perceived.join('\n'), brand: brand ? brand.innerText.trim() : null,
     brandIcon: brand ? style(brand, '::before').backgroundImage : null,
     heading: (one('#kc-page-title') || {innerText: ''}).innerText.trim(),
@@ -365,16 +376,63 @@ def main() -> int:
         tab.type(text)
 
     def fresh() -> None:
-        """A browser as if nobody had used it: no cookies, nothing of the last page's requests."""
+        """A browser as if nobody had used it: no cookies, nothing of the last page's requests, the
+        system set to light (which the pages are to pay no heed to unless asked)."""
         tab.call("Network.clearBrowserCookies")
         tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
         tab.requests.clear()
         tab.problems.clear()
 
+    def choose(choice: str | None) -> None:
+        """The app's theme button's choice (None: nothing chosen) kept in the page's localStorage,
+        and the theme's own script run again to take it, as a page loaded with it would (fetched
+        again, at an address of its own, so that the browser's cache answers nothing of it)."""
+        ran = tab.js(f"(() => {{ const c = {json.dumps(choice)}; if (c === null) localStorage.removeItem('ac-theme');"
+                     " else localStorage.setItem('ac-theme', c);"
+                     " const s = [...document.scripts].find((e) => (e.src || '').split('?')[0].endsWith('/js/theme.js'));"
+                     " if (!s) return -1; const again = document.createElement('script');"
+                     " again.onload = again.onerror = () => { window.lookCheckThemeRan = (window.lookCheckThemeRan || 0) + 1; };"
+                     " again.src = s.src.split('?')[0] + '?look-check-again=' + Date.now(); document.head.appendChild(again);"
+                     " return window.lookCheckThemeRan || 0; })()")
+        if ran >= 0:  # (its request ended, before the page's requests are looked at)
+            settled(f"(window.lookCheckThemeRan || 0) > {ran}", "the theme's script run again")
+
+    def shown(dark: bool, what: str) -> None:
+        settled(f"document.documentElement.classList.contains('pf-v5-theme-dark') === {'true' if dark else 'false'}"
+                f" && document.documentElement.getAttribute('data-theme') === {'dark' if dark else 'light'!r}", what)
+
     def scheme(dark: bool) -> None:
-        tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark" if dark else "light"}])
-        settled(f"document.documentElement.classList.contains('pf-v5-theme-dark') === {'true' if dark else 'false'}",
-                f"the page in its {'dark' if dark else 'light'} colours")
+        """Dark: the page as it came, with nothing chosen and the system light. Light: light chosen,
+        with the system dark."""
+        if dark:
+            tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+            if tab.js("localStorage.getItem('ac-theme')") is not None:
+                choose(None)
+            shown(True, "the page dark, with nothing chosen and the system light")
+        else:
+            tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+            choose("light")
+            shown(False, "the page light, with light chosen and the system dark")
+
+    def follows_the_system(name: str) -> None:
+        """The choice to follow the system: light with the system light, dark with it dark, as it
+        changes, and then nothing chosen again (dark)."""
+        tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        choose("system")
+        try:
+            shown(False, "the page light, following the system's light")
+            check(True, f"{name}: with the system's own setting chosen, the page is light with the system light")
+        except TimeoutError as e:
+            check(False, f"{name}: with the system's own setting chosen, the page is light with the system light ({e})")
+        tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+        try:
+            shown(True, "the page dark, following the system's dark")
+            check(True, f"{name}: ... and dark once the system is dark")
+        except TimeoutError as e:
+            check(False, f"{name}: ... and dark once the system is dark ({e})")
+        tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        choose(None)
+        shown(True, "the page dark again, with nothing chosen")
 
     pages = 0
 
@@ -382,7 +440,7 @@ def main() -> int:
         """The checks of one page, light and then dark, and its pictures."""
         nonlocal pages
         pages += 1
-        for dark in (False, True):
+        for dark in (True, False):
             mode = "dark" if dark else "light"
             scheme(dark)
             time.sleep(0.15)  # (the transitions of the fields' edges)
@@ -398,6 +456,8 @@ def main() -> int:
             check(not named, f"{where}: nothing a person sees names the realm or says demo" + (f" (it does: {named})" if named else ""))
             check(seen["lang"] == "en", f"{where}: the page's language is English (lang={seen['lang']!r})")
             check(seen["dark"] == dark, f"{where}: PatternFly's colours are the {mode} ones (pf-v5-theme-dark {'on' if dark else 'off'})")
+            check(seen["themeScript"] and seen["theme"] == mode, f"{where}: the theme's script marked the page {mode} (data-theme={seen['theme']!r})")
+            check(not seen["systemsChoice"], f"{where}: keycloak.v2's own choice from the system's setting isn't on the page")
             ours = [s for s in seen["sheets"] if s["href"].split("?")[0].endswith(STYLESHEET)]
             check(bool(ours) and ours[0]["rules"] > 0, f"{where}: the theme's stylesheet is loaded ({ours[0]['href'] if ours else 'none'})")
             for part, value, variable in (("the page", seen["page"], "--bg"), ("the card", seen["card"], "--bg-elev"),
@@ -428,6 +488,12 @@ def main() -> int:
                 tab.full_shot(shots / f"{pages:02d}-{name}-{mode}.png")
             if focus:
                 keyboard(where, colours)
+        # Nothing chosen again, for the next page, which is to come dark of itself.
+        tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        choose(None)
+        shown(True, f"{name} dark again, with nothing chosen")
+        if pages == 1:
+            follows_the_system(name)
         others = sorted({r["url"] for r in tab.requests.values() if r["type"] != "Document" and not r["url"].startswith("data:")
                          and urllib.parse.urlsplit(r["url"])[:2] != origin[:2]})
         check(not others, f"{name}: every request of the page went to Keycloak's own address" + (f" (not: {others})" if others else ""))

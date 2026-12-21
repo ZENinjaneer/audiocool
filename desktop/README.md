@@ -3422,7 +3422,9 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   Example"). An admin's "People on this server" has **Meetings** for each person: their meetings by
   date and length, without titles, each opening the meeting's page as an admin, which its owner is
   then shown.
-- Light and dark (follows the system; the button in the top bar switches), works at phone width.
+- Dark unless chosen otherwise: the button in the top bar switches between dark, light and the
+  system's setting, and the browser keeps the choice (Keycloak's sign-in pages in AudioCool's look
+  read it too, where they are at the app's address). Works at phone width.
 
 | | |
 |---|---|

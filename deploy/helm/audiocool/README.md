@@ -515,9 +515,10 @@ goes over its limit is stopped, and everybody's recordings and jobs with it.
 Keycloak's pages on the way in (signing in, the new password of a first sign-in, signing up where
 the realm takes sign-ups, the pages that say what went wrong, signing out) can be in AudioCool's
 look rather than Keycloak's: the login theme `audiocool`, in `deploy/keycloak/themes/audiocool`.
-It is Keycloak 26's own `keycloak.v2` pages in the app's name, icon, colours and type, light or
-dark as the person's system is set (as the app is when nobody has chosen), with the app's words
-for signing in, up and out. It shows AudioCool where Keycloak would show the realm's name, loads
+It is Keycloak 26's own `keycloak.v2` pages in the app's name, icon, colours and type, dark as
+the app is unless the person chose light or their system's setting with the app's theme button
+(which the pages read where Keycloak is at the app's own address, behind a front that serves
+both; elsewhere they are dark), with the app's words for signing in, up and out. It shows AudioCool where Keycloak would show the realm's name, loads
 no font and nothing from another address (so it needs no internet), and has no page template of
 its own, so the pages' fields and buttons are Keycloak's as they are. The kind cluster's Keycloak
 has it ([An instance people keep](#an-instance-people-keep)). For a Keycloak of your own:

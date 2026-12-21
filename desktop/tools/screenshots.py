@@ -58,6 +58,8 @@ def main() -> int:
         pages = {}
         for scheme in ("light", "dark"):
             ctx = browser.new_context(viewport={"width": 1320, "height": 860}, color_scheme=scheme, device_scale_factor=1)
+            # The app is dark unless a theme was chosen: light is chosen for the light pictures.
+            ctx.add_init_script(f"localStorage.setItem('ac-theme', '{scheme}')")
             page = ctx.new_page()
             page.on("console", lambda m: errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
@@ -92,6 +94,7 @@ def main() -> int:
 
         # One at phone width, to show the responsive layout.
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="light", device_scale_factor=2, is_mobile=True)
+        ctx.add_init_script("localStorage.setItem('ac-theme', 'light')")
         page = ctx.new_page()
         page.goto(f"{args.url}/#/session/{args.session}?t={args.at}")
         page.wait_for_selector(".line.active", timeout=15_000)

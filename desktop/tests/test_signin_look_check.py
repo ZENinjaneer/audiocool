@@ -17,11 +17,13 @@ import signin_look_check as look  # noqa: E402
 
 
 def test_the_apps_colours_are_read_light_and_dark_the_dark_over_the_light():
+    # The dark ones are the app's dark theme's (chosen, or by default), not those it takes from the
+    # system's setting when that is chosen (the same in app.css, which test_keycloak_theme checks).
     css = (':root {\n  --bg: #fff;\n  /* a word */\n  --font: a, "b c";\n}\n'
            '@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {\n    --bg: #000;\n  }\n}\n'
            ':root[data-theme="dark"] { --bg: #111; }\n')
     assert look.app_variables(css) == {"light": {"--bg": "#fff", "--font": 'a, "b c"'},
-                                       "dark": {"--bg": "#000", "--font": 'a, "b c"'}}
+                                       "dark": {"--bg": "#111", "--font": 'a, "b c"'}}
     # The app's own: each colour the check compares is there, light and dark, and one it can read.
     colours = look.app_variables(look.APP_CSS.read_text())
     for scheme in ("light", "dark"):

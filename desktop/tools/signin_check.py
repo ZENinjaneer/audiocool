@@ -536,6 +536,9 @@ def main() -> int:
         given = (ask(BOB, "GET", "/ui/api/info")["signedIn"] or {}).get("signOutUrl")
         check(expected == given, f"Sign out goes where the server says ({expected!r})")
         bob.js("addEventListener('pageshow', (e) => { if (e.persisted) window.name = 'brought back from the cache'; })")
+        # A theme chosen, as the theme button keeps it (it is kept only once chosen), which signing
+        # out leaves. (Set here: a click on the button would close the account menu.)
+        bob.js("localStorage.setItem('ac-theme', 'light')")
         bob.click(SIGN_OUT)
         wait(bob, "document.querySelector('#standin-signed-out') !== null", what="the sign-out page")
         check(bob.js("location.pathname + location.search") == expected and stand.signed_out[-1:] == [expected], "the browser went to sign out there")

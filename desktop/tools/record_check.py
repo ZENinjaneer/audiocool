@@ -775,16 +775,19 @@ def main() -> int:
                 check(tail_colour[0] != tail_colour[1], f"the phrase still being said is in a lighter colour than the settled lines ({tail_colour[0]} / {tail_colour[1]})")
             shot("2-recording")
             if shots:
-                tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+                # (The app is dark unless a theme was chosen: each picture's is put on as the theme
+                # button puts it, and the default put back after.)
+                tab.js("document.documentElement.dataset.theme = 'dark'")
                 time.sleep(0.5)  # the colours fade from one scheme to the other
                 shot("3-recording-dark")
                 tab.size(390, 844, mobile=True)
                 time.sleep(0.4)
                 shot("4-recording-phone-dark")
-                tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+                tab.js("document.documentElement.dataset.theme = 'light'")
                 time.sleep(0.5)
                 shot("4-recording-phone")
                 tab.size(1280, 900)
+                tab.js("document.documentElement.dataset.theme = 'dark'")
                 time.sleep(0.4)
             # The recording goes on while another page is open.
             tab.js("location.hash = '#/library'")

@@ -566,11 +566,12 @@ def wants_page(headers) -> bool:
     return html_q > 0 and all(q <= html_q for kind, q in best.items() if kind not in ("text/html", "application/xhtml+xml"))
 
 
-#: The refusal's page (refusal_page): its own style, allowed by its hash and nothing else.
-_REFUSAL_STYLE = ("body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:12vh 1.5rem;color:#1f2328;background:#f6f8fa}"
+#: The refusal's page (refusal_page): its own style, allowed by its hash and nothing else. Dark, as
+#: the app and the sign-in pages are unless the person chose otherwise (a choice this page, which
+#: runs no script, can't read), in the app's dark colours (app.css).
+_REFUSAL_STYLE = ("body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:12vh 1.5rem;color:#e9ebf1;background:#0e1015;color-scheme:dark}"
                   "main{max-width:32rem;margin:0 auto}h1{font-size:1.25rem;margin:0 0 .75rem}p{margin:0 0 1rem}"
-                  "a{display:inline-block;padding:.5rem 1rem;border-radius:6px;background:#0969da;color:#fff;text-decoration:none}"
-                  "@media (prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}a{background:#2f81f7}}")
+                  "a{display:inline-block;padding:.5rem 1rem;border-radius:6px;background:#7c8cff;color:#0c0f1d;text-decoration:none}")
 _REFUSAL_CSP = (f"default-src 'none'; style-src 'sha256-{base64.b64encode(hashlib.sha256(_REFUSAL_STYLE.encode()).digest()).decode()}'; "
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -592,8 +593,7 @@ def refusal_page(message: str, signout: str, status: int = 403, headers: dict | 
 
 
 #: The waiting page's style (waiting_page): the refusal's, and its second link plainer than the first.
-_WAITING_STYLE = (_REFUSAL_STYLE + "a+a{margin-left:.5rem;background:none;color:#0969da;box-shadow:inset 0 0 0 1px #d0d7de}"
-                  "@media (prefers-color-scheme:dark){a+a{background:none;color:#58a6ff;box-shadow:inset 0 0 0 1px #30363d}}")
+_WAITING_STYLE = (_REFUSAL_STYLE + "a+a{margin-left:.5rem;background:none;color:#a6b1ff;box-shadow:inset 0 0 0 1px #353a46}")
 _WAITING_CSP = (f"default-src 'none'; style-src 'sha256-{base64.b64encode(hashlib.sha256(_WAITING_STYLE.encode()).digest()).decode()}'; "
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 

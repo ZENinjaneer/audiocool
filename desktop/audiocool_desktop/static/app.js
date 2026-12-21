@@ -195,17 +195,25 @@
   // ---------------------------------------------------------------------------------------
   // Theme
 
-  const THEMES = ['auto', 'light', 'dark'];
-  function currentTheme() { try { return localStorage.getItem('ac-theme') || 'auto'; } catch (e) { return 'auto'; } }
-  function applyTheme(t) {
-    if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-    try { localStorage.setItem('ac-theme', t); } catch (e) { /* private mode */ }
-    const btn = $('#theme-btn');
-    btn.innerHTML = ICONS[t === 'auto' ? 'auto' : t === 'light' ? 'sun' : 'moon'];
-    btn.title = `Theme: ${t} (click to change)`;
+  // Dark unless the person chose otherwise with the button: light, dark, or 'system' (the
+  // system's setting). The choice is kept in localStorage (ac-theme), and only when it is made:
+  // 'auto', which the page used to keep for everybody before dark was the default, counts as no
+  // choice. Keycloak's sign-in pages read the same choice where they are at the page's address
+  // (deploy/keycloak/themes/audiocool/login/resources/js/theme.js), and index.html puts it on
+  // before the page is drawn.
+  const THEMES = ['dark', 'light', 'system'];
+  function currentTheme() {
+    try { const t = localStorage.getItem('ac-theme'); return THEMES.includes(t) ? t : 'dark'; } catch (e) { return 'dark'; }
   }
-  $('#theme-btn').addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
-  applyTheme(currentTheme());
+  function applyTheme(t, keep) {
+    if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+    if (keep) { try { localStorage.setItem('ac-theme', t); } catch (e) { /* private mode */ } }
+    const btn = $('#theme-btn');
+    btn.innerHTML = ICONS[t === 'system' ? 'auto' : t === 'light' ? 'sun' : 'moon'];
+    btn.title = `Theme: ${t === 'system' ? "the system's" : t} (click to change)`;
+  }
+  $('#theme-btn').addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length], true));
+  applyTheme(currentTheme(), false);
 
   // ---------------------------------------------------------------------------------------
   // What this browser keeps, and whose it is

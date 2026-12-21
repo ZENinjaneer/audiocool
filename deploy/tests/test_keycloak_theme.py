@@ -31,6 +31,7 @@ KIND = REPO / "deploy" / "kind"
 THEME = REPO / "deploy" / "keycloak" / "themes" / "audiocool"
 LOGIN = THEME / "login"
 THEME_CSS = LOGIN / "resources" / "css" / "audiocool.css"
+THEME_JS = LOGIN / "resources" / "js" / "theme.js"
 APP_STATIC = REPO / "desktop" / "audiocool_desktop" / "static"
 # theme-jar.py is run with the machine's own python3 at a site, which may be older than this one.
 PYTHONS = [sys.executable] + [p for p in {shutil.which("python3"), "/usr/bin/python3"} if p and Path(p).exists()]
@@ -73,13 +74,12 @@ def custom_properties(declarations: str) -> dict[str, str]:
     return {m.group(1): " ".join(m.group(2).split()) for m in re.finditer(r"(--[\w-]+)\s*:\s*([^;]+);", declarations)}
 
 
-def schemes(css: str, dark_selector: str) -> dict[str, dict[str, str]]:
-    """A stylesheet's variables, light (its first ``:root``) and dark (those with the ones of
-    ``dark_selector`` inside its ``prefers-color-scheme: dark`` media query over them)."""
+def schemes(css: str) -> dict[str, dict[str, str]]:
+    """A stylesheet's variables, light (its first ``:root``) and dark (those of its
+    ``:root[data-theme="dark"]``, the dark theme chosen or by default, over them)."""
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     light = custom_properties(block(css, css.index(":root")))
-    media = css.index("@media (prefers-color-scheme: dark)")
-    dark = custom_properties(block(css, css.index(dark_selector, media)))
+    dark = custom_properties(block(css, css.index(':root[data-theme="dark"]')))
     return {"light": light, "dark": {**light, **dark}}
 
 
@@ -134,21 +134,41 @@ def test_the_theme_is_keycloak_v2s_pages_with_a_stylesheet_and_icon_of_its_own()
 
 
 def test_the_themes_colours_and_type_are_the_apps_light_and_dark():
-    app = schemes((APP_STATIC / "app.css").read_text(), ':root:not([data-theme="light"])')
-    theme = schemes(THEME_CSS.read_text(), ":root")
+    app_css = re.sub(r"/\*.*?\*/", "", (APP_STATIC / "app.css").read_text(), flags=re.S)
+    app = schemes(app_css)
+    theme = schemes(THEME_CSS.read_text())
+    # The app's dark for the system's setting (when that is chosen) is its dark theme's.
+    media = app_css.index("@media (prefers-color-scheme: dark)")
+    assert custom_properties(block(app_css, app_css.index(':root:not([data-theme="light"])', media))) == \
+        custom_properties(block(app_css, app_css.index(':root[data-theme="dark"]')))
     for scheme in ("light", "dark"):
         ours, apps = theme[scheme], app[scheme]
         assert set(APP_NAMES) <= set(ours) and set(APP_NAMES) <= set(apps), scheme
         shared = [name for name in ours if name in apps]
         assert {n: ours[n] for n in shared} == {n: apps[n] for n in shared}, scheme
         assert set(ours) - set(apps) == THEME_ONLY, scheme
-    # The dark ones are not the light ones (the media query is read, not passed over).
+    # The dark ones are not the light ones (the dark block is read, not passed over).
     assert theme["dark"]["--bg"] != theme["light"]["--bg"]
+
+
+def test_the_pages_are_dark_unless_light_or_the_system_was_chosen_by_the_themes_script_not_keycloaks():
+    settings = properties(LOGIN / "theme.properties")
+    # keycloak.v2's own choice, from the system's setting alone, is off, and the theme's script is
+    # the theme's own file.
+    assert settings["darkMode"] == "false"
+    assert settings["scripts"].split() == ["js/theme.js"] and THEME_JS.is_file()
+    css = re.sub(r"/\*.*?\*/", "", THEME_CSS.read_text(), flags=re.S)
+    assert "prefers-color-scheme" not in css and ':root[data-theme="dark"]' in css
+    js = THEME_JS.read_text()
+    # It reads the app's choice and nothing else, and fetches nothing.
+    assert re.findall(r"localStorage\.(\w+)", js) == ["getItem"] and "\"ac-theme\"" in js
+    assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|import|sendBeacon|cookie)\b", js)
+    assert "pf-v5-theme-dark" in js and "prefers-color-scheme: dark" in js
 
 
 def test_a_fields_edge_stands_out_from_the_card_at_wcags_3_to_1_light_and_dark():
     # (The app's own edge, --border, is too faint for that: why the theme has one of its own.)
-    theme = schemes(THEME_CSS.read_text(), ":root")
+    theme = schemes(THEME_CSS.read_text())
     for scheme in ("light", "dark"):
         assert contrast(theme[scheme]["--field-edge"], theme[scheme]["--bg-elev"]) >= 3.0, scheme
         assert contrast(theme[scheme]["--border"], theme[scheme]["--bg-elev"]) < 3.0, scheme
@@ -173,7 +193,8 @@ def test_the_theme_loads_no_font_and_nothing_from_another_address():
     for name in theme_files():
         text = (THEME / name).read_text(encoding="utf-8")
         assert set(re.findall(r"https?://[^\s'\")]+", text)) <= {"http://www.w3.org/2000/svg"}, name
-    assert "scripts" not in properties(LOGIN / "theme.properties")
+    # Its one script is a file of its own (above).
+    assert properties(LOGIN / "theme.properties")["scripts"] == "js/theme.js"
 
 
 def test_the_words_name_audiocool_and_never_the_realm():

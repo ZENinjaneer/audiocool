@@ -9,8 +9,13 @@
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/record.css">
   <script>
-    // Apply the saved theme before first paint to avoid a flash.
-    try { const t = localStorage.getItem('ac-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+    // The theme before first paint, so that it doesn't flash: dark unless light or the system's
+    // setting ('system') was chosen with the theme button (app.js).
+    {
+      let t = null;
+      try { t = localStorage.getItem('ac-theme'); } catch (e) {}
+      if (t !== 'system') document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+    }
   </script>
 </head>
 <body>

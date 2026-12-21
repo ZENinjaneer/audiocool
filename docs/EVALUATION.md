@@ -3631,6 +3631,17 @@ before and after a restart and in a new container.
   the check took the sign-up page's hint, which names that domain, for the page naming the realm
   (2 checks failed). A domain or an address with the realm's name in it is no longer taken for it
   (a test says so), and the check then passed 282 checks, none failed.
+- Then the pages were made dark by default, as the app was: the theme's script chooses from the
+  app's theme button's choice, and keycloak.v2's own choice from the system's setting is off. On
+  the test cluster with that change (its cpu image, `up.sh`), each page was looked at dark as it
+  came, with nothing chosen and the system set to light, and light with light chosen and the
+  system set to dark; on the first page the system's setting was chosen too, and the page
+  followed it light and then dark. The check passed 308 checks, none failed, on its third run.
+  The first two failed one check each on a fault of the check's own, not the pages': the theme's
+  script it ran again hadn't been seen to arrive when the page's requests were looked at (the
+  check now fetches it at an address of its own and waits for it). `signup_check.py` passed 36 checks and
+  `tools/signin_check.py` 70, none failed; its first run had stopped when a click it was given on
+  the theme button closed the account menu it was to click Sign out in.
 
 **What was not measured.** The pages with another language chosen (the realm has one). A kept
 instance (none with people's real meetings is recorded here; a kept instance's Keycloak is (b) with
@@ -3638,8 +3649,9 @@ its database on a volume). Screen readers, and a browser other than Chrome. The 
 own pages, which AudioCool doesn't link to. Each run was made once.
 
 **Marks.** Agent-run, 21 December 2026, by the agent that wrote the theme. The pictures of each
-page, light and dark, were looked at by that agent. The run with the three changes together was
-made by the agent that merged them. Not agent-checked. Not person-checked.
+page, light and dark, were looked at by that agent. The run with the three changes together, and
+the runs of the dark default, were made by the agent that merged them, which looked at the
+picture of the sign-in page dark. Not agent-checked. Not person-checked.
 
 ## Automated tests
 
