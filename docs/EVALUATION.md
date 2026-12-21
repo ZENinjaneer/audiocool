@@ -35,6 +35,7 @@ has no measurement on open data behind it, the page says so
 - [What Keycloak's admin API gives the teams client](#what-keycloaks-admin-api-gives-the-teams-client)
 - [A realm renamed, on a kind cluster](#a-realm-renamed-on-a-kind-cluster)
 - [Sign-up at a deployment's domains, on Keycloak and a kind cluster](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)
+- [Sign-in pages in AudioCool's look](#sign-in-pages-in-audiocools-look)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -3540,6 +3541,78 @@ not timed).
 **Marks.** Agent-run, 21 December 2026, by the agent that wrote the change; the scratch scripts of
 the standalone runs are not in the repository. Not agent-checked. Not person-checked.
 
+## Sign-in pages in AudioCool's look
+
+**Question.** Whether Keycloak's pages on the way in, in the login theme `audiocool`
+(`deploy/keycloak/themes/audiocool`), are in the app's name, colours and type, light and dark; can
+be read (WCAG AA's contrast, the keyboard's focus shown); name no realm; and fetch nothing from
+another address: in Keycloak's development mode and in its production mode (whose theme cache is
+on), the theme put in as a folder and as a JAR, and on the kind cluster as `up.sh` gives it to
+Keycloak. And whether a sign-in outlives the restart of Keycloak that a changed theme brings.
+
+**Data.** No recording. The kind test realm (`deploy/kind/realm.json`, invented people), with
+logins made for the check in a throwaway Keycloak: one with a one-time password, one with that and
+neither name nor email, one switched off; and a sign-up with an address the realm turns away
+(`example.test`), the realm's rule a stand-in for the one of sign-up's (the email's pattern takes
+`audiocool.test` only, with a hint under the field, in the words sign-up's rule gives them).
+
+**Method.** On 21 December 2026, Keycloak 26.8.2 (the kind harness's image) in this account's
+rootless docker, on 127.0.0.1:
+
+- (a) `start-dev`, theme caching off, the theme's folder mounted, the realm imported from
+  `realm.json` and given the look by `login.py look`, sign-up and the stand-in rule set through
+  the admin API;
+- (b) `start` (production mode, `--db=dev-file`), the folder in `/opt/keycloak/themes`;
+- (c) the same with the JAR of `deploy/keycloak/theme-jar.py` in `/opt/keycloak/providers` (a
+  plain start, which built it in);
+- (d) the kind test cluster `audiocool-kind`, `deploy/kind/up.sh` from this tree (the server's
+  image as it ran), then `deploy/kind/check.sh`.
+
+On each, `desktop/tools/signin_look_check.py` in headless Chrome 159, muted, the browser's cookies
+cleared before each page and each page looked at with the system light and dark (Chrome's emulated
+`prefers-color-scheme`): sign in; a wrong password; sign up; sign up turned away; the expired page;
+a first sign-in (the new password, and the name and email); a login switched off; the sign-out
+confirmation; and, on (a)'s last run, the page its Sign out brings. On (b), (c) and (d) only those
+that need no sign-up and no logins of the check's own (sign in, a wrong password, the expired page,
+the sign-out confirmation); on (d) twice, from the realm's account console and from AudioCool's
+address through the proxy. (b) to (d) were run before the last changes to the theme: the ring
+below, and the words of the page after signing out. The colours are compared with
+`app.css`'s, read there; the contrast is WCAG 2's ratio of the colours as Chrome computed them
+(text 4.5:1, a field's edge 3:1). On (b), a password grant for an invented person, Keycloak
+restarted, then the refresh token used; and the address Keycloak gives the theme's files read
+before and after a restart and in a new container.
+
+**Result.**
+
+- (a) 503 checks passed, none failed, over the 10 pages; (b) and (c) 185 each, none failed; (d) 185
+  each way, none failed, and `check.sh` passed every check (`check.py`'s 169, its new one of the
+  look among them). Every page said AudioCool in its tab's title and above the form beside the
+  app's icon, nothing on any said `demo`, the pages were in the app's colours and its fonts, and
+  nothing was fetched from another address and no font at all.
+- The ratios of the theme's colours (WCAG 2), light and dark: the text on the form 17.9 and 14.8;
+  the muted text 5.5 and 5.9; a link 7.5 and 8.7; an error 5.2 and 7.5; the button's words 5.5
+  and 6.4; an error in its notice 4.52 (the lowest of the text's) and 7.2; a field's edge 3.46
+  and 3.25 (the app's own edge colour, 1.26 and 1.23, is why the theme has one of its own).
+- The keyboard's ring round a field was 3 px of the accent at 22 %, the app's own ring, once its
+  transition had ended (on (a)'s last run; (b) to (d) were run with it at 28 %, before it was made
+  the app's; read too soon, part of the way, it was 2.7 px at 25 % of the 28), and the Sign in
+  button's outline 2 px of the accent, light and dark.
+- A sign-in outlived the restart: the refresh after it was answered 200 (Keycloak 26 keeps
+  sign-ins in its database). The theme's files are kept by browsers 30 days (`Cache-Control:
+  max-age=2592000`) at an address with a part Keycloak makes at each build: the same after a
+  plain restart of one container, new in a new container (each of the kind cluster's new pods is
+  one).
+- On (d), Keycloak's pod started again once, for the theme's mount and `realm.json`'s new sum
+  together, and `up.sh` took 41 s.
+
+**What was not measured.** The pages with another language chosen (the realm has one). A kept
+instance (the team instance was not touched; a kept instance's Keycloak is (b) with its database
+on a volume). Screen readers, and a browser other than Chrome. The account console's own pages,
+which AudioCool doesn't link to. Each run was made once.
+
+**Marks.** Agent-run, 21 December 2026, by the agent that wrote the theme. The pictures of each
+page, light and dark, were looked at by that agent. Not agent-checked. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -3552,8 +3625,8 @@ nothing about how accurate a model is.
 | Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,300 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models and for the hybrid engine's parts | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
-| Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py`, `tools/signup_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in; people signing up and an admin letting one in and turning one away, against a cluster ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Sign-up at a deployment's domains, on Keycloak and a kind cluster](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)) | invented people, the JFK clip |
-| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams and the rename of its realm (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
+| Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py`, `tools/signup_check.py`, `tools/signin_look_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in; people signing up and an admin letting one in and turning one away, against a cluster ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Sign-up at a deployment's domains, on Keycloak and a kind cluster](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)); Keycloak's sign-in pages in AudioCool's look, light and dark ([Sign-in pages in AudioCool's look](#sign-in-pages-in-audiocools-look)) | invented people, the JFK clip |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams and the rename of its realm (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode; the login theme against the app's stylesheet and icon, its JAR, and the ConfigMap and sum that give it to the kind cluster's Keycloak | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in, people kept apart, teams and shared meetings through the whole stack, and Keycloak's admin API kept from the realm's people ([Teams kept in Keycloak, on a kind cluster](#teams-kept-in-keycloak-on-a-kind-cluster), [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster), [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)), the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:

@@ -293,6 +293,13 @@ def sign_in_pages(app: str, password: dict[str, str], unticked: Browser) -> None
     form = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', page)
     check(form is not None and re.search(r'<input[^>]+name="rememberMe"[^>]+type="checkbox"|<input[^>]+type="checkbox"[^>]+name="rememberMe"', page) is not None,
           "the sign-in page has a Remember me box")
+    # AudioCool's look (login.sh look; desktop/tools/signin_look_check.py looks at it in a browser).
+    title = re.search(r"<title>([^<]*)</title>", page)
+    title = html.unescape(title.group(1)).strip() if title else ""
+    brand = re.search(r'<div id="kc-header-wrapper"[^>]*>(.*?)</div>', page, re.S)
+    brand = html.unescape(re.sub(r"<[^>]+>", "", brand.group(1))).strip() if brand else ""
+    check(title == "Sign in to AudioCool" and brand == "AudioCool" and "/login/audiocool/css/audiocool.css" in page,
+          f"the sign-in page is in AudioCool's look: its title {title!r}, AudioCool above the form ({brand!r}), the theme's stylesheet")
     if form is None:
         return
     status, _, body, url = b.go(html.unescape(form.group(1)), {"username": "ada", "password": password["ada"], "credentialId": "", "rememberMe": "on"})

@@ -11,6 +11,7 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... remember
     python3 -I login.py ... signup [--domains DOMAIN[,DOMAIN...]]
     python3 -I login.py ... domains [add|remove|set DOMAIN ...]
+    python3 -I login.py ... look
     python3 -I login.py ... teams [--realm-file FILE]
     python3 -I login.py ... rename --from OLD [--check]
 
@@ -64,6 +65,15 @@ which a kept instance gets from ``teams``.
 ``domains`` says which domains the realm takes sign-ups at, and with ``add``, ``remove`` or
 ``set`` changes them at once, in the realm's running Keycloak: AudioCool is told of none of them,
 so it needn't start again. With none left, nobody can sign up.
+
+``look`` gives the realm's sign-in pages AudioCool's look: its login theme ``audiocool``
+(deploy/keycloak/themes/audiocool, which up.sh mounts into Keycloak's pod), and the name
+AudioCool where Keycloak shows the realm's (the theme puts the app's name on its pages whatever
+the realm is called; the name is for what the theme doesn't draw, such as Keycloak's own pages
+in a language the theme has no words for). It stops, setting nothing, if Keycloak hasn't the
+theme, as a realm set to a theme Keycloak can't find shows Keycloak's own pages instead. up.sh
+runs it on every run, of a test cluster as of a kept instance, whose database realm.json's
+loginTheme doesn't reach.
 
 ``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``; its README,
 "Teams"): the realm's fine-grained admin permissions on, the parent group /audiocool-teams,
@@ -219,6 +229,16 @@ class Keycloak:
         found = self.call("GET", "/clients?" + urllib.parse.urlencode({"clientId": client_id}))
         found = [c for c in found if c.get("clientId") == client_id]
         return found[0] if found else None
+
+    def themes(self, kind: str) -> list[str]:
+        """The names of the themes of a kind ("login", "account", ...) that Keycloak has."""
+        status, text = self._call("GET", "/admin/serverinfo")
+        if status != 200:
+            raise Failed(f"Keycloak didn't say which themes it has ({status})")
+        try:
+            return [t.get("name") for t in json.loads(text).get("themes", {}).get(kind, [])]
+        except (ValueError, AttributeError):
+            raise Failed("Keycloak's server info isn't what it should be (no list of themes)") from None
 
 
 def one_time_password() -> str:
@@ -484,6 +504,24 @@ def domains(kc: Keycloak, how: str | None, given: list[str]) -> None:
           f"The realm {kc.realm} takes sign-ups at no domain from now on: nobody can sign up.")
 
 
+#: AudioCool's look on the realm's sign-in pages, as look sets it (and realm.json has it): the
+#: login theme (deploy/keycloak/themes/audiocool), and the app's name for the realm's.
+LOOK = {"loginTheme": "audiocool", "displayName": "AudioCool", "displayNameHtml": "AudioCool"}
+
+
+def look(kc: Keycloak) -> None:
+    have = kc.themes("login")
+    if LOOK["loginTheme"] not in have:
+        raise Failed(f"Keycloak at {kc.base} has no login theme {LOOK['loginTheme']} (it has {', '.join(sorted(filter(None, have)))}): "
+                     "is deploy/keycloak/themes/audiocool mounted in its pod (up.sh, keycloak.yaml)?")
+    kc.call("PUT", "", LOOK)
+    realm = kc.call("GET", "")
+    if any(realm.get(k) != v for k, v in LOOK.items()):
+        raise Failed(f"the realm {kc.realm} didn't keep AudioCool's look: " + ", ".join(f"{k}={realm.get(k)}" for k in LOOK))
+    print(f"The realm {kc.realm}'s sign-in pages are in AudioCool's look (the login theme {LOOK['loginTheme']}), "
+          f"and its name is {LOOK['displayName']} where Keycloak shows it.")
+
+
 def locked(kc: Keycloak, uid: str) -> bool:
     status = kc.call("GET", f"/attack-detection/brute-force/users/{uid}", want=(200, 404)) or {}
     return bool(status.get("disabled"))
@@ -711,6 +749,7 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("domains", help="the domains the realm takes sign-ups at: said, added, removed or set")
     d.add_argument("how", nargs="?", choices=("add", "remove", "set"))
     d.add_argument("given", nargs="*", metavar="DOMAIN")
+    sub.add_parser("look", help="AudioCool's look on the realm's sign-in pages: its theme and name (up.sh, on every run)")
     t = sub.add_parser("teams", help="the realm's teams as realm.json has them (up.sh, in a kept instance)")
     t.add_argument("--realm-file", type=Path, help="the realm as fill-realm.py filled it (STATE/realm.json)")
     n = sub.add_parser("rename", help="the realm called --from given the name --realm (rename-realm.sh)")
@@ -747,6 +786,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.how in ("add", "remove") and not args.given:
                 raise Failed(f"say which domains to {args.how}")
             domains(kc, args.how, args.given)
+        elif args.what == "look":
+            look(kc)
         elif args.what == "teams":
             try:
                 realm = json.loads((args.realm_file or args.state / "realm.json").read_text(encoding="utf-8"))

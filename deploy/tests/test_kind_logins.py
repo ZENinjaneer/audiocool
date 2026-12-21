@@ -143,7 +143,8 @@ def test_up_sh_fills_the_realm_with_the_logins_and_starts_keycloak_again_when_th
     # The realm's sum on Keycloak's pod: a new sum, a new pod, which imports the realm as it starts.
     assert 'realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"' in up and 'keycloak_manifest "$realm_sum"' in up
     assert '-e "s|REALM_SUM|$1|"' in env
-    assert 'annotations: {audiocool.test/realm: "REALM_SUM"}' in keycloak
+    # (and the theme's beside it: test_keycloak_theme.py)
+    assert 'annotations: {audiocool.test/realm: "REALM_SUM", audiocool.test/theme: "THEME_SUM"}' in keycloak
     # (quoted: a sum of digits alone would be a number, which no annotation may be)
     sums = set()
     for logins in (KIND / "logins.json", logins_file(tmp_path, {"username": "kim", "password": "x"})):

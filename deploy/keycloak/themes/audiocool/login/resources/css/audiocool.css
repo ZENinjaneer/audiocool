@@ -1,0 +1,412 @@
+/* AudioCool's look for Keycloak's sign-in pages, over keycloak.v2's own stylesheet (PatternFly 5).
+
+   The colours and type are the app's: the variables at the top of
+   desktop/audiocool_desktop/static/app.css, the light ones and the dark ones under the same
+   names, which deploy/tests/test_keycloak_theme.py checks are the same as there. PatternFly's
+   own variables are given them, so that its components draw themselves in them, light and dark
+   alike; only what PatternFly has no variable for is set on its classes. Light or dark as the
+   system is set, as the app is when nobody has chosen: the app's own media query for its
+   colours, and PatternFly's dark class (pf-v5-theme-dark), which keycloak.v2's page puts on
+   from the same query, for PatternFly's. Fonts are the system's (the app's lists of them), and
+   the icons are drawn here, so the pages load no font at all. */
+
+:root {
+  /* The app's colours and type (app.css :root). */
+  --bg: #f6f7f9;
+  --bg-elev: #ffffff;
+  --bg-sunken: #eef0f4;
+  --bg-hover: #f1f3f7;
+  --text: #15171c;
+  --text-2: #4a4f5c;
+  --muted: #636978;
+  --border: #e3e5ea;
+  --border-strong: #cfd3db;
+  --accent: #4f5bd5;
+  --accent-hover: #4350c4;
+  --accent-soft: #eceefd;
+  --accent-text: #3d48b8;
+  --on-accent: #ffffff;
+  --ok: #137a39;
+  --ok-soft: #e7f6ec;
+  --warn: #a34a05;
+  --warn-soft: #fdf2e3;
+  --err: #c2410c;
+  --err-soft: #fdece6;
+  --shadow-sm: 0 1px 2px rgba(17, 20, 28, .06);
+  --shadow: 0 1px 2px rgba(17, 20, 28, .05), 0 4px 16px rgba(17, 20, 28, .06);
+  --radius: 14px;
+  --radius-sm: 9px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  /* Not the app's: the edge of a field. The app's own (--border) is too faint for WCAG's 3:1
+     for a control against what is round it; this is the app's muted grey a little lighter,
+     3.5:1 against the card (5.5:1 is the muted grey's own, which is the edge under the mouse). */
+  --field-edge: #858a96;
+  /* The ring round a field the keyboard is in: the app's round its own fields (.input:focus). */
+  --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* The app's dark colours (app.css, prefers-color-scheme: dark). */
+    --bg: #0e1015;
+    --bg-elev: #161920;
+    --bg-sunken: #0b0d11;
+    --bg-hover: #1d212a;
+    --text: #e9ebf1;
+    --text-2: #c2c7d2;
+    --muted: #8f96a6;
+    --border: #262a34;
+    --border-strong: #353a46;
+    --accent: #7c8cff;
+    --accent-hover: #93a0ff;
+    --accent-soft: #1e2340;
+    --accent-text: #a6b1ff;
+    --on-accent: #0c0f1d;
+    --ok: #4ade80;
+    --ok-soft: #12261a;
+    --warn: #fbbf24;
+    --warn-soft: #2a2110;
+    --err: #fb8a5c;
+    --err-soft: #2d1710;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 20px rgba(0, 0, 0, .3);
+    /* (Not the app's: 3.3:1 against the dark card.) */
+    --field-edge: #656a77;
+    color-scheme: dark;
+  }
+}
+
+/* ---- PatternFly's variables, given the app's ------------------------------------------- */
+
+:root {
+  --pf-v5-global--FontFamily--text: var(--font);
+  --pf-v5-global--FontFamily--heading: var(--font);
+  --pf-v5-global--FontFamily--monospace: var(--mono);
+  --pf-v5-global--FontFamily--text--vf: var(--font);
+  --pf-v5-global--FontFamily--heading--vf: var(--font);
+  --pf-v5-global--FontFamily--monospace--vf: var(--mono);
+  --pf-v5-global--FontSize--md: 15px;
+  --pf-v5-global--FontSize--sm: 13px;
+
+  --pf-v5-global--BackgroundColor--100: var(--bg-elev);
+  --pf-v5-global--BackgroundColor--150: var(--bg-hover);
+  --pf-v5-global--BackgroundColor--200: var(--bg);
+  --pf-v5-global--BackgroundColor--300: var(--bg-elev);
+  --pf-v5-global--BackgroundColor--400: var(--bg-elev);
+  --pf-v5-global--BackgroundColor--light-100: var(--bg-elev);
+  --pf-v5-global--BackgroundColor--light-200: var(--bg);
+  --pf-v5-global--BackgroundColor--light-300: var(--bg-sunken);
+  --pf-v5-global--Color--100: var(--text);
+  --pf-v5-global--Color--200: var(--muted);
+  --pf-v5-global--Color--300: var(--text-2);
+  --pf-v5-global--Color--400: var(--muted);
+  --pf-v5-global--BorderColor--100: var(--border);
+  --pf-v5-global--BorderColor--200: var(--field-edge);
+  --pf-v5-global--BorderColor--300: var(--border);
+  --pf-v5-global--BorderColor--400: var(--field-edge);
+  --pf-v5-global--icon--Color--light: var(--muted);
+  --pf-v5-global--icon--Color--dark: var(--text);
+
+  --pf-v5-global--primary-color--100: var(--accent);
+  --pf-v5-global--primary-color--200: var(--accent-hover);
+  --pf-v5-global--active-color--100: var(--accent);
+  --pf-v5-global--link--Color: var(--accent-text);
+  --pf-v5-global--link--Color--hover: var(--accent-text);
+  --pf-v5-global--link--Color--visited: var(--accent-text);
+  --pf-v5-global--success-color--100: var(--ok);
+  --pf-v5-global--success-color--200: var(--ok);
+  --pf-v5-global--warning-color--100: var(--warn);
+  --pf-v5-global--warning-color--200: var(--warn);
+  --pf-v5-global--danger-color--100: var(--err);
+  --pf-v5-global--danger-color--200: var(--err);
+  --pf-v5-global--info-color--100: var(--accent);
+  --pf-v5-global--info-color--200: var(--accent-text);
+
+  --pf-v5-global--BoxShadow--sm: var(--shadow-sm);
+
+  /* keycloak.v2's own: no coloured band on top of the form. */
+  --keycloak-card-top-color: transparent;
+}
+
+/* ---- The page and the card --------------------------------------------------------------- */
+
+.login-pf body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+.pf-v5-c-login {
+  --pf-v5-c-login__main--BackgroundColor: var(--bg-elev);
+  --pf-v5-c-login__main--BoxShadow: var(--shadow);
+  --pf-v5-c-login__main-header--PaddingTop: var(--pf-v5-global--spacer--xl);
+  --pf-v5-c-login__header--MarginBottom: var(--pf-v5-global--spacer--lg);
+  --pf-v5-c-login__header--xl--MarginBottom: var(--pf-v5-global--spacer--lg);
+  --pf-v5-c-login__header--xl--MarginTop: var(--pf-v5-global--spacer--3xl);
+}
+
+/* One column, the width of the app's dialogs (keycloak.v2's is 34rem). */
+.pf-v5-c-login__container {
+  grid-template-columns: minmax(0, 28rem);
+}
+
+.pf-v5-c-login__main {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* The app's name beside its icon, above the form, as in the app's top bar (keycloak.v2 has the
+   realm's name there, in capitals). */
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  color: var(--text) !important;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1.2;
+  text-transform: none;
+}
+#kc-header-wrapper::before {
+  content: "";
+  flex: none;
+  width: 36px;
+  height: 36px;
+  background: url("../img/icon.svg") center / contain no-repeat;
+}
+
+.pf-v5-c-title {
+  --pf-v5-c-title--m-3xl--FontSize: 24px;
+  --pf-v5-c-title--m-3xl--FontWeight: 650;
+  --pf-v5-c-title--m-3xl--LineHeight: 1.2;
+  letter-spacing: -.02em;
+}
+
+a { color: var(--accent-text); }
+
+/* The words of the pages that say one thing (the expired page, an error, the sign-out
+   confirmation), a line apart from what follows them. */
+p.instruction {
+  margin-bottom: var(--pf-v5-global--spacer--md);
+}
+
+/* What a button says when it shows no words (Restart, beside the username), as the app's menus
+   are drawn. */
+.kc-login-tooltip .kc-tooltip-text {
+  background-color: var(--text);
+  color: var(--bg-elev);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.kc-login-tooltip:hover .kc-tooltip-text {
+  opacity: 1;
+}
+.kc-login-tooltip .kc-tooltip-text::after {
+  border-color: transparent var(--text) transparent transparent;
+}
+
+/* ---- Fields ----------------------------------------------------------------------------- */
+
+.pf-v5-c-form {
+  --pf-v5-c-form__label--FontSize: 14px;
+  --pf-v5-c-form__label-text--FontWeight: 560;
+  --pf-v5-c-form__helper-text--Color: var(--muted);
+}
+
+/* A field as the app draws one: an edge all round, rounded, the accent's edge and ring while
+   the keyboard is in it (in place of PatternFly's line under it). */
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--BackgroundColor: var(--bg-elev);
+  --pf-v5-c-form-control--before--BorderTopColor: var(--field-edge);
+  --pf-v5-c-form-control--before--BorderRightColor: var(--field-edge);
+  --pf-v5-c-form-control--before--BorderLeftColor: var(--field-edge);
+  --pf-v5-c-form-control--before--BorderBottomColor: var(--field-edge);
+  --pf-v5-c-form-control--before--BorderBottomWidth: 1px;
+  --pf-v5-c-form-control--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--hover--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--focus--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--m-error--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--m-readonly--BackgroundColor: var(--bg-sunken);
+  --pf-v5-c-form-control--m-readonly--hover--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--m-readonly--focus--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--PaddingTop: 8px;
+  --pf-v5-c-form-control--PaddingBottom: 8px;
+  --pf-v5-c-form-control--PaddingLeft: 12px;
+  --pf-v5-c-form-control--PaddingRight: 12px;
+  border-radius: 10px;
+  transition: box-shadow .15s;
+}
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+  border-radius: inherit;
+}
+.pf-v5-c-form-control:hover {
+  --pf-v5-c-form-control--before--BorderTopColor: var(--muted);
+  --pf-v5-c-form-control--before--BorderRightColor: var(--muted);
+  --pf-v5-c-form-control--before--BorderLeftColor: var(--muted);
+  --pf-v5-c-form-control--before--BorderBottomColor: var(--muted);
+}
+.pf-v5-c-form-control:focus-within {
+  --pf-v5-c-form-control--before--BorderTopColor: var(--accent);
+  --pf-v5-c-form-control--before--BorderRightColor: var(--accent);
+  --pf-v5-c-form-control--before--BorderLeftColor: var(--accent);
+  --pf-v5-c-form-control--before--BorderBottomColor: var(--accent);
+  box-shadow: var(--ring);
+}
+.pf-v5-c-form-control > :is(input, select, textarea):focus {
+  outline: none;
+}
+/* (keycloak.v2 marks a field of the sign-up and profile pages that is wrong only by its
+   aria-invalid, not with PatternFly's pf-m-error.) */
+.pf-v5-c-form-control.pf-m-error,
+.pf-v5-c-form-control:has(> [aria-invalid="true"]) {
+  --pf-v5-c-form-control--before--BorderTopColor: var(--err);
+  --pf-v5-c-form-control--before--BorderRightColor: var(--err);
+  --pf-v5-c-form-control--before--BorderLeftColor: var(--err);
+  --pf-v5-c-form-control--before--BorderBottomColor: var(--err);
+}
+
+/* A field with a button at its end (a password and its Show button, the username and Restart):
+   one rounded box, the button inside its edge. */
+.pf-v5-c-input-group {
+  border-radius: 10px;
+}
+.pf-v5-c-input-group > .pf-v5-c-input-group__item:not(:last-child) > .pf-v5-c-form-control {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.pf-v5-c-input-group > .pf-v5-c-input-group__item:last-child > .pf-v5-c-button.pf-m-control {
+  --pf-v5-c-button--m-control--BorderRadius: 0 10px 10px 0;
+}
+.pf-v5-c-input-group > .pf-v5-c-input-group__item:last-child > .pf-v5-c-button.pf-m-control::after {
+  border-radius: 0 10px 10px 0;
+}
+.pf-v5-c-button.pf-m-control {
+  --pf-v5-c-button--m-control--BackgroundColor: var(--bg-elev);
+  --pf-v5-c-button--m-control--hover--BackgroundColor: var(--bg-hover);
+  --pf-v5-c-button--m-control--active--BackgroundColor: var(--bg-hover);
+  --pf-v5-c-button--m-control--focus--BackgroundColor: var(--bg-hover);
+  --pf-v5-c-button--m-control--Color: var(--text-2);
+  --pf-v5-c-button--m-control--hover--Color: var(--text);
+  --pf-v5-c-button--m-control--focus--Color: var(--text);
+  --pf-v5-c-button--m-control--active--Color: var(--text);
+  --pf-v5-c-button--m-control--after--BorderTopColor: var(--field-edge);
+  --pf-v5-c-button--m-control--after--BorderRightColor: var(--field-edge);
+  --pf-v5-c-button--m-control--after--BorderBottomColor: var(--field-edge);
+  --pf-v5-c-button--m-control--after--BorderLeftColor: var(--field-edge);
+  --pf-v5-c-button--m-control--hover--after--BorderBottomColor: var(--field-edge);
+  --pf-v5-c-button--m-control--active--after--BorderBottomColor: var(--field-edge);
+  --pf-v5-c-button--m-control--focus--after--BorderBottomColor: var(--field-edge);
+  --pf-v5-c-button--m-control--hover--after--BorderBottomWidth: 1px;
+  --pf-v5-c-button--m-control--active--after--BorderBottomWidth: 1px;
+  --pf-v5-c-button--m-control--focus--after--BorderBottomWidth: 1px;
+}
+
+/* A hint under a field (theme.properties, kcInputHelperTextAfterClass). */
+.ac-hint {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Remember me, and every other box to tick, in the accent. */
+.pf-v5-c-check__input {
+  accent-color: var(--accent);
+}
+
+/* ---- Buttons ---------------------------------------------------------------------------- */
+
+.pf-v5-c-button {
+  --pf-v5-c-button--BorderRadius: 10px;
+  --pf-v5-c-button--after--BorderRadius: 10px;
+  --pf-v5-c-button--FontWeight: 560;
+  --pf-v5-c-button--PaddingTop: 8px;
+  --pf-v5-c-button--PaddingBottom: 8px;
+  --pf-v5-c-button--m-primary--BackgroundColor: var(--accent);
+  --pf-v5-c-button--m-primary--Color: var(--on-accent);
+  --pf-v5-c-button--m-primary--hover--BackgroundColor: var(--accent-hover);
+  --pf-v5-c-button--m-primary--hover--Color: var(--on-accent);
+  --pf-v5-c-button--m-primary--focus--BackgroundColor: var(--accent-hover);
+  --pf-v5-c-button--m-primary--focus--Color: var(--on-accent);
+  --pf-v5-c-button--m-primary--active--BackgroundColor: var(--accent-hover);
+  --pf-v5-c-button--m-primary--active--Color: var(--on-accent);
+  --pf-v5-c-button--m-secondary--Color: var(--accent-text);
+  --pf-v5-c-button--m-secondary--hover--Color: var(--accent-text);
+  --pf-v5-c-button--m-secondary--focus--Color: var(--accent-text);
+  --pf-v5-c-button--m-secondary--active--Color: var(--accent-text);
+  --pf-v5-c-button--m-secondary--after--BorderColor: var(--border-strong);
+  --pf-v5-c-button--m-secondary--hover--after--BorderColor: var(--accent);
+  --pf-v5-c-button--m-secondary--focus--after--BorderColor: var(--accent);
+  --pf-v5-c-button--m-secondary--active--after--BorderColor: var(--accent);
+  --pf-v5-c-button--m-secondary--hover--BackgroundColor: var(--bg-hover);
+}
+
+/* What the keyboard is on: the app's outline, two pixels of the accent, off the edge. */
+:focus-visible,
+.pf-v5-c-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---- Messages --------------------------------------------------------------------------- */
+
+.pf-v5-c-alert {
+  --pf-v5-c-alert--BorderTopWidth: 0;
+  --pf-v5-c-alert--m-inline--m-danger--BackgroundColor: var(--err-soft);
+  --pf-v5-c-alert--m-inline--m-warning--BackgroundColor: var(--warn-soft);
+  --pf-v5-c-alert--m-inline--m-success--BackgroundColor: var(--ok-soft);
+  --pf-v5-c-alert--m-inline--m-info--BackgroundColor: var(--accent-soft);
+  --pf-v5-c-alert--m-danger__title--Color: var(--err);
+  --pf-v5-c-alert--m-warning__title--Color: var(--warn);
+  --pf-v5-c-alert--m-success__title--Color: var(--ok);
+  --pf-v5-c-alert--m-info__title--Color: var(--accent-text);
+  --pf-v5-c-alert--m-info__icon--Color: var(--accent-text);
+  --pf-v5-c-alert__title--FontWeight: 560;
+  --pf-v5-c-alert__title--max-lines: none;
+  border-radius: 10px;
+}
+
+.pf-v5-c-helper-text {
+  --pf-v5-c-helper-text__item-text--m-error--Color: var(--err);
+  --pf-v5-c-helper-text__item-icon--m-error--Color: var(--err);
+}
+
+/* ---- Icons, drawn as the app draws its own ------------------------------------------------ */
+
+.ac-icon {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.15em;
+  background-color: currentColor;
+  -webkit-mask: var(--ac-icon) center / contain no-repeat;
+  mask: var(--ac-icon) center / contain no-repeat;
+}
+.ac-icon-eye { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+.ac-icon-eye-off { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M4 3.5 20 20.5'/%3E%3C/svg%3E"); }
+.ac-icon-alert { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5h.01'/%3E%3C/svg%3E"); }
+.ac-icon-info { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5.5M12 7.5h.01'/%3E%3C/svg%3E"); }
+.ac-icon-ok { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8 12.5 2.8 2.8L16 9.5'/%3E%3C/svg%3E"); }
+.ac-icon-warn { --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.3 4.3 2.6 17.6A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-2.9L13.7 4.3a2 2 0 0 0-3.4 0z'/%3E%3Cpath d='M12 9.5v4M12 17h.01'/%3E%3C/svg%3E"); }
+
+/* The Restart button beside the username on the pages after it (keycloak.v2 names its icon in
+   the template itself): the app's refresh icon, its font's glyph left out. */
+#reset-login .fa-sync-alt {
+  --ac-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12a8 8 0 1 1-2.34-5.66L20 8.5'/%3E%3Cpath d='M20 3.5v5h-5'/%3E%3C/svg%3E");
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  background-color: currentColor;
+  -webkit-mask: var(--ac-icon) center / contain no-repeat;
+  mask: var(--ac-icon) center / contain no-repeat;
+}
+#reset-login .fa-sync-alt::before {
+  content: none;
+}

@@ -57,6 +57,9 @@ GPU_TEST_IMAGE="python:3.12.14-slim-trixie@sha256:f77ac9e44ae96ef2c90b8053ea08c3
 INGRESS_URL="https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/kind/deploy.yaml"
 INGRESS_SHA256="2a3ae008c8786431115502644e77ab398fdebfb721a5d1195ed3089cde3299df"
 KEYCLOAK_IMAGE="quay.io/keycloak/keycloak:26.8.2"
+# AudioCool's look for Keycloak's sign-in pages, the login theme "audiocool" (its settings, words,
+# stylesheet and icon), which up.sh gives Keycloak's pod (theme_configmap, keycloak_manifest).
+THEME_DIR="$REPO_DIR/deploy/keycloak/themes/audiocool"
 
 IMAGE="${AUDIOCOOL_IMAGE:-audiocool-desktop:1.1.0-cpu}"
 NAMESPACE=audiocool
@@ -358,19 +361,64 @@ EOF
   done
 }
 
+# The theme's files (THEME_DIR), by their paths in its folder, one a line, in a fixed order. A
+# ConfigMap's keys can't hold a "/": each file is kept under its path with "__" for every "/"
+# (theme_configmap) and mounted at its path again (keycloak_manifest), so a name is letters,
+# digits, ".", "-" and "_", starting with a letter or digit, and no path has "__" in it, which
+# keeps every path's key its own. Stops, naming the file, at one that isn't so, and where the
+# folder has no login theme.
+theme_files() {
+  if [ ! -f "$THEME_DIR/login/theme.properties" ]; then
+    echo "No login theme at $THEME_DIR (login/theme.properties)." >&2
+    return 1
+  fi
+  local f
+  (cd "$THEME_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | while IFS= read -r f; do
+    if ! [[ "$f" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$ ]] || [[ "$f" == *__* ]]; then
+      echo "The theme's file $THEME_DIR/$f can't go in Keycloak's ConfigMap: a name is letters, digits, '.', '-' and '_', starting with a letter or digit, and no '__'." >&2
+      return 1
+    fi
+    echo "$f"
+  done
+}
+
+# The theme's sum (16 hex digits), of its files' paths and contents. In the pod's annotations, it
+# starts Keycloak again when the theme has changed and leaves it be when it hasn't: Keycloak reads
+# a theme once, as a kept instance's (in production mode) caches what it read for good.
+theme_sum() {
+  local files
+  files="$(theme_files)" || return 1
+  # (Unquoted: theme_files lets no space, quote or wildcard into a path.)
+  (cd "$THEME_DIR" && sha256sum $files) | sha256sum | cut -c1-16
+}
+
+# The ConfigMap of the theme's files, keycloak-theme in the namespace keycloak, on stdout for
+# kubectl apply: each file under its path with "__" for every "/" (theme_files).
+theme_configmap() {
+  local files f args=()
+  files="$(theme_files)" || return 1
+  for f in $files; do args+=("--from-file=${f//\//__}=$THEME_DIR/$f"); done
+  k -n keycloak create configmap keycloak-theme "${args[@]}" --dry-run=client -o yaml
+}
+
 # Keycloak's Deployment (keycloak.yaml) as up.sh applies it, on stdout: $1 the realm's sum. A test
 # cluster's runs in development mode with its data in the pod; a kept instance's runs in
 # production mode (plain http inside the cluster, as the test realm is), its file database on
-# the kept folder's volume.
+# the kept folder's volume. Either way with the theme (theme_configmap) in its themes folder,
+# each file at its path, and the theme's sum.
 keycloak_manifest() {
-  local mode=start-dev data="emptyDir: {}" kept_args=""
+  local mode=start-dev data="emptyDir: {}" kept_args="" files f items="" sum
   if [ -n "$KEEP" ]; then
     mode=start data="persistentVolumeClaim: {claimName: keycloak-data}"
     kept_args='            - --http-enabled=true\n            - --db=dev-file\n            - --cache=local'
   fi
+  files="$(theme_files)" || return 1
+  sum="$(theme_sum)" || return 1
+  for f in $files; do items="$items${items:+\n}              - {key: ${f//\//__}, path: $f}"; done
   sed -e "s|KEYCLOAK_IMAGE|$KEYCLOAK_IMAGE|" -e "s|ISSUER_BASE|http://$KEYCLOAK_HOST:$KEYCLOAK_PORT|" \
-      -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" -e "s|REALM_SUM|$1|" -e "s|KEYCLOAK_MODE|$mode|" -e "s|KEYCLOAK_DATA|$data|" \
-      -e "s|^ *# KEYCLOAK_KEPT_ARGS\$|$kept_args|" -e '/^$/d' "$KIND_DIR/keycloak.yaml"
+      -e "s|KEYCLOAK_PORT|$KEYCLOAK_PORT|" -e "s|REALM_SUM|$1|" -e "s|THEME_SUM|$sum|" -e "s|KEYCLOAK_MODE|$mode|" \
+      -e "s|KEYCLOAK_DATA|$data|" -e "s|^ *# KEYCLOAK_KEPT_ARGS\$|$kept_args|" -e "s|^ *# KEYCLOAK_THEME_ITEMS\$|$items|" \
+      -e '/^$/d' "$KIND_DIR/keycloak.yaml"
 }
 
 # NVIDIA's device plugin's manifest ($1, as released) into $2: its image by digest, run with the

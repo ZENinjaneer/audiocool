@@ -21,7 +21,8 @@ spec:
     metadata:
       labels: {app: keycloak}
       # The realm's sum (up.sh): a changed realm starts Keycloak again, which imports it only then.
-      annotations: {audiocool.test/realm: "REALM_SUM"}
+      # The theme's (env.sh, theme_sum): a changed theme starts it again, which reads it only then.
+      annotations: {audiocool.test/realm: "REALM_SUM", audiocool.test/theme: "THEME_SUM"}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -60,11 +61,19 @@ spec:
           volumeMounts:
             - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
             - {name: data, mountPath: /opt/keycloak/data/h2}
+            # AudioCool's login theme, deploy/keycloak/themes/audiocool (the realm's loginTheme).
+            - {name: theme, mountPath: /opt/keycloak/themes/audiocool, readOnly: true}
       volumes:
         - name: realm
           secret: {secretName: keycloak-realm}
         - name: data
           KEYCLOAK_DATA
+        # Its files from the ConfigMap up.sh makes of the folder, each at its path (env.sh, theme_files).
+        - name: theme
+          configMap:
+            name: keycloak-theme
+            items:
+              # KEYCLOAK_THEME_ITEMS
 ---
 # Port KEYCLOAK_PORT in the cluster too, so that one address (the issuer) works from the browser,
 # through the node's published port, and from oauth2-proxy, through CoreDNS's rewrite of the name.

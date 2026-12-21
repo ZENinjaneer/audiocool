@@ -1,5 +1,8 @@
 {
   "realm": "audiocool",
+  "displayName": "AudioCool",
+  "displayNameHtml": "AudioCool",
+  "loginTheme": "audiocool",
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 300,

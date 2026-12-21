@@ -510,6 +510,56 @@ goes over its limit is stopped, and everybody's recordings and jobs with it.
   a body size and timeout to match (`nginx.ingress.kubernetes.io/proxy-body-size: "0"`, and
   `proxy-read-timeout`).
 
+## Sign-in pages in AudioCool's look
+
+Keycloak's pages on the way in (signing in, the new password of a first sign-in, signing up where
+the realm takes sign-ups, the pages that say what went wrong, signing out) can be in AudioCool's
+look rather than Keycloak's: the login theme `audiocool`, in `deploy/keycloak/themes/audiocool`.
+It is Keycloak 26's own `keycloak.v2` pages in the app's name, icon, colours and type, light or
+dark as the person's system is set (as the app is when nobody has chosen), with the app's words
+for signing in, up and out. It shows AudioCool where Keycloak would show the realm's name, loads
+no font and nothing from another address (so it needs no internet), and has no page template of
+its own, so the pages' fields and buttons are Keycloak's as they are. The kind cluster's Keycloak
+has it ([An instance people keep](#an-instance-people-keep)). For a Keycloak of your own:
+
+1. **Put it in Keycloak**, as a folder or as a JAR:
+   - the folder, copied to `/opt/keycloak/themes/audiocool` (in an image of your own:
+     `COPY deploy/keycloak/themes/audiocool /opt/keycloak/themes/audiocool`);
+   - or a JAR, the way Keycloak's guide to themes has a theme kept in production:
+     `python3 -I deploy/keycloak/theme-jar.py` makes `audiocool-theme.jar` (Python's own library,
+     no Java; the same folder makes the same JAR byte for byte, and it prints its SHA-256), which
+     goes in `/opt/keycloak/providers/`, followed by `kc.sh build` for a Keycloak started
+     `--optimized` (a plain `kc.sh start` builds it in as it starts). The Keycloak Operator takes
+     an image of your own made so (`spec.image`).
+
+   Keycloak reads a theme as it starts, and in production mode keeps what it read, so start it
+   again after putting the theme in or changing it. Browsers keep a theme's files up to 30 days,
+   at an address Keycloak makes anew each time it is built (a new image, `kc.sh build`, or a
+   plain start that builds): after a plain restart of a Keycloak built before, browsers may go on
+   showing the old look until then.
+2. **Set the realm to it**: *Realm settings*, *Themes*, *Login theme* `audiocool` (`kcadm.sh
+   update realms/<realm> -s loginTheme=audiocool`). In a realm other applications share, set it on
+   the proxy's client instead (*Clients*, the client, *Login settings*, *Login theme*), and only
+   AudioCool's sign-in has the look. A realm or client set to a theme its Keycloak hasn't got gets
+   Keycloak's own pages, so put the theme in first.
+3. **Name the realm AudioCool** (*Realm settings*, *General*, *Display name*), as the kind realm
+   has it: the theme's pages say AudioCool whatever the realm is called, but in a language other
+   than English (where the realm has more than one) their words are Keycloak's own, which name the
+   realm by its display name, and so do Keycloak's emails and its account console.
+4. **A hint under the email field** of the sign-up form, such as which addresses the realm takes:
+   the email attribute's `inputHelperTextAfter` annotation in the realm's user profile (*Realm
+   settings*, *User profile*, `email`, *Annotations*), whose value is the words, or `${key}` with
+   the key's words in the realm's *Localization*. The theme puts it under the field in the app's
+   look; its words are the deployment's, and the theme has none of them. A refusal (an address
+   the realm doesn't take, by the email's validators) is shown under the field in the app's
+   error colour.
+
+The theme's own words are in `login/messages/messages_en.properties`; a realm's *Localization*
+texts take their place, key by key. `desktop/tools/signin_look_check.py --keycloak <address>
+--realm <realm>` opens the pages in Chrome and checks them, light and dark: the name, the
+colours against `app.css`, contrast, the keyboard's focus, and that nothing is fetched from
+another address.
+
 ## NetworkPolicies
 
 `networkPolicy.enabled` makes three:
@@ -1230,6 +1280,16 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   others in their place on a run). `login.sh domains` changes them while it runs, and AudioCool
   needn't start again. Who signs up waits until an admin lets them in, in Settings, *People*;
   `login.sh list` says who signed up and isn't let in.
+- **AudioCool's look.** The realm's sign-in pages are in AudioCool's look ([Sign-in pages in
+  AudioCool's look](#sign-in-pages-in-audiocools-look)), on a test cluster as on a kept
+  instance: `up.sh` makes a ConfigMap of the theme's folder, which Keycloak's pod mounts in its
+  themes folder, and sets the realm's login theme and display name through the admin API on every
+  run (`login.sh look`), as a database made before them needs; `realm.json` has them too, for a
+  realm imported new. The theme's sum is in the pod's annotations beside the realm's, so a changed
+  theme starts Keycloak again, and only a changed one. The first run with the theme starts it
+  once, for the theme's mount and `realm.json`'s new sum together; people's sign-ins outlive that
+  in a kept instance, whose Keycloak keeps them in its database (on a test cluster, as ever, a new
+  Keycloak pod starts with the realm as `realm.json` has it).
 - **`down.sh`** deletes the cluster and its network and leaves the folder and the state folder as
   they are; `up.sh` with the same two makes the same instance again (with the GPUs it is given
   then, which is also how it gets more of them). To delete such an instance on purpose, after

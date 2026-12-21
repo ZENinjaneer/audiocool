@@ -244,8 +244,11 @@ k -n keycloak create secret generic keycloak-realm --from-file="$REALM-realm.jso
 k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/keycloak-admin" --dry-run=client -o yaml | k apply -f - >/dev/null
 # Keycloak imports the realm only as it starts: the realm's sum in its pod's annotations starts it
 # again when the realm has changed (other logins, say), and leaves it be when it hasn't. (A kept
-# instance's Keycloak imports it only into a database without it: keycloak.yaml.)
+# instance's Keycloak imports it only into a database without it: keycloak.yaml.) AudioCool's
+# login theme goes in a ConfigMap of its files, which keycloak_manifest mounts in Keycloak's
+# themes folder; the theme's sum in the annotations starts Keycloak again when it has changed.
 realm_sum="$(sha256sum "$STATE/realm.json" | cut -c1-16)"
+theme_configmap | k apply -f - >/dev/null
 keycloak_manifest "$realm_sum" | k apply -f - >/dev/null
 k -n keycloak rollout status deployment/keycloak --timeout=600s
 # A Remember me box on the realm's sign-in page: ticked, a sign-in lasts through 12 hours away
@@ -270,6 +273,13 @@ signup_domains="$SIGNUP_DOMAINS"
 python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" signup \
   ${signup_domains:+--domains "$signup_domains"} \
   || { echo "The realm's sign-up couldn't be set: deploy/kind/login.sh signup says why." >&2; exit 1; }
+
+# AudioCool's look on the realm's sign-in pages: its login theme, and AudioCool where Keycloak
+# shows the realm's name. realm.json has them for a realm imported from it; a kept instance's
+# database made before them needs them set, so on every run, through the admin API, as Remember
+# me is. Stops if Keycloak hasn't the theme (the ConfigMap above, mounted by keycloak.yaml).
+python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" look \
+  || { echo "The realm's sign-in pages couldn't be given AudioCool's look: deploy/kind/login.sh look says why." >&2; exit 1; }
 if [ -n "$KEEP" ]; then
   # A kept instance is reached over a network: its realm locks a login out for a while after
   # repeated wrong passwords (Keycloak's brute-force detection, at its default thresholds, never

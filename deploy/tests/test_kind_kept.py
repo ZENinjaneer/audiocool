@@ -261,7 +261,8 @@ def test_a_test_clusters_keycloak_keeps_its_data_in_the_pod(tmp_path):
     pod = d["spec"]["template"]["spec"]
     assert pod["containers"][0]["args"][0] == "start-dev"
     assert {"name": "data", "emptyDir": {}} in pod["volumes"]
-    assert d["spec"]["template"]["metadata"]["annotations"] == {"audiocool.test/realm": "0123abcd"}
+    theme = bash("theme_sum", tmp_path).stdout.strip()
+    assert d["spec"]["template"]["metadata"]["annotations"] == {"audiocool.test/realm": "0123abcd", "audiocool.test/theme": theme}
 
 
 def test_a_kept_instances_keycloak_keeps_its_database_on_the_kept_volume(tmp_path):
@@ -443,6 +444,8 @@ class FakeKeycloak:
         self.other_realms: dict[str, dict] = {}
         self.realm_puts: list[dict] = []
         self.keeps_realm_puts = True
+        # The login themes Keycloak has (its server info): its own, and AudioCool's, mounted.
+        self.login_themes = ["base", "keycloak", "keycloak.v2", "audiocool"]
         self.locked: set[str] = set()
         self.clients: dict[str, dict] = {"c-admin-cli": {
             "id": "c-admin-cli", "clientId": "admin-cli", "name": "${client_admin-cli}", "publicClient": True, "fullScopeAllowed": False,
@@ -490,6 +493,8 @@ class FakeKeycloak:
                     return self.reply(403, {"error": "unknown_error"})
                 if self.headers.get("Authorization") != "Bearer t0ken":
                     return self.reply(401)
+                if url.path == "/admin/serverinfo" and method == "GET":
+                    return self.reply(200, {"themes": {"login": [{"name": n, "locales": ["en"]} for n in fake.login_themes]}})
                 at = url.path.removeprefix("/admin/realms/").split("/")[0]
                 if at in fake.other_realms and url.path == f"/admin/realms/{at}" and method == "GET":
                     return self.reply(200, fake.other_realms[at])
@@ -900,6 +905,54 @@ def test_up_sets_remember_me_on_every_run_of_a_test_cluster_as_of_a_kept_instanc
     # Through the admin API and not realm.json, whose new sum would start a kept instance's
     # Keycloak again (keycloak.yaml) for a setting its import doesn't reach.
     assert "rememberMe" not in (KIND / "realm.json").read_text()
+
+
+# ---------------------------------------------------------------------------------------------
+# AudioCool's look on the realm's sign-in pages: its login theme and its name
+
+
+LOOK = {"loginTheme": "audiocool", "displayName": "AudioCool", "displayNameHtml": "AudioCool"}
+
+
+@pytest.mark.parametrize("python", PYTHONS)
+def test_look_gives_the_realms_sign_in_pages_audiocools_theme_and_name(tmp_path, kc, python):
+    done = login(tmp_path, kc, "look", python=python)
+    assert done.returncode == 0, done.stderr
+    assert kc.realm_puts == [LOOK]
+    assert "in AudioCool's look (the login theme audiocool)" in done.stdout
+    # Again, as each up.sh run does: the same.
+    assert login(tmp_path, kc, "look", python=python).returncode == 0
+    assert len(kc.realm_puts) == 2 and kc.realm_puts[0] == kc.realm_puts[1]
+
+
+def test_look_sets_nothing_where_keycloak_hasnt_the_theme(tmp_path, kc):
+    # A realm set to a theme its Keycloak can't find would show Keycloak's own pages instead.
+    kc.login_themes = ["base", "keycloak", "keycloak.v2"]
+    done = login(tmp_path, kc, "look")
+    assert done.returncode == 1 and "has no login theme audiocool (it has base, keycloak, keycloak.v2)" in done.stderr
+    assert "mounted in its pod" in done.stderr
+    assert kc.realm_puts == []
+
+
+def test_look_says_so_when_keycloak_doesnt_keep_it(tmp_path, kc):
+    kc.keeps_realm_puts = False
+    done = login(tmp_path, kc, "look")
+    assert done.returncode == 1 and "didn't keep AudioCool's look" in done.stderr
+
+
+def test_up_gives_the_realm_audiocools_look_on_every_run_and_a_new_realm_has_it_from_realm_json():
+    up = (KIND / "up.sh").read_text()
+    call = '"$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" look'
+    assert up.count(call) == 1
+    at = up.index(call)
+    # Once Keycloak answers (Remember me's tries have reached it), before the kept instance's
+    # block (so on every run of either), stopping up.sh if it can't.
+    assert up.index('--realm "$REALM" remember') < at < up.index('if [ -n "$KEEP" ]; then', at) < up.index('h upgrade --install')
+    assert "exit 1" in up[at:up.index("\n", up.index("\n", at) + 1)]
+    # A realm imported from realm.json (a test cluster's, at every start; a new kept instance's)
+    # has the look from the start, the same as login.py gives a realm made before it.
+    realm = json.loads((KIND / "realm.json").read_text())
+    assert {k: realm.get(k) for k in LOOK} == LOOK
 
 
 # ---------------------------------------------------------------------------------------------

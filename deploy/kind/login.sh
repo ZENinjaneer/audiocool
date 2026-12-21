@@ -23,6 +23,9 @@
 #   deploy/kind/login.sh domains [add|remove|set D...]   the domains it takes sign-ups at, said or
 #                                      changed at once (AudioCool needn't start again); none: nobody
 #                                      can sign up
+#   deploy/kind/login.sh look          AudioCool's look on the realm's sign-in pages (up.sh runs it on
+#                                      every run): the login theme audiocool, and AudioCool where
+#                                      Keycloak would show the realm's name
 #   deploy/kind/login.sh teams         the realm's teams as realm.json has them: the parent group,
 #                                      AudioCool's client for Keycloak's admin API and its
 #                                      permissions (up.sh runs it in a kept instance, whose database
