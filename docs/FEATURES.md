@@ -259,7 +259,10 @@ with one of their groups, to read it or to change it too; only its owner and the
 delete it or change whom it is shared with, and each time an admin opens somebody's meeting, its
 owner is shown that they did ([Sharing a meeting](../desktop/README.md#sharing-a-meeting)). People
 can make teams on the Teams page and run their own, which the server keeps as the provider's groups
-([Teams](../desktop/README.md#teams)).
+([Teams](../desktop/README.md#teams)). A deployment can let people sign up themselves at its own
+email domains: each waits, seeing nothing of anybody's, until an admin lets them in from Settings
+› People, where a count beside the admin's account says how many wait
+([Sign-up](../desktop/README.md#sign-up)).
 
 ## Backup and sharing
 

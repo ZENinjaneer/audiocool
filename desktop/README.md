@@ -1126,6 +1126,51 @@ The routes, in the web UI's API, are there only while teams are on (otherwise 40
 | `DELETE /ui/api/teams/{id}` | admins | 204 |
 | `GET /ui/api/logins?q=` | anybody | `{people: [{id, username, name}]}`: up to 20 enabled logins directly in the users group whose username or name has `q` in it, or whose email address is `q` (for teams and for sharing with a person; `id` is the person's `sub`) |
 
+### Sign-up
+
+With teams on, a deployment can also let people sign up themselves on Keycloak's sign-in page,
+with an address at its own domains, each then waiting until an admin of AudioCool lets them in
+(`signups.py`). Keycloak keeps the rule on the domains and puts every sign-up in a waiting group
+(its default group); what to set there is in `deploy/helm/audiocool/README.md`, "Sign-up". Nothing
+mails a sign-up, so nothing proves an address is theirs: an admin lets each one in, never their
+address.
+
+- A person waiting is in neither the users group nor the admins group, so the server refuses
+  them as it does anybody else in neither: no space is made for them, and nothing of anybody's
+  reaches them. Their browser is shown a page that says they have signed up and an admin has
+  still to let them in (403), or that an admin has turned them away, with *Check again* (a new
+  sign-in at the provider through the proxy, `/oauth2/start`, which needs no password while their
+  session there lasts) and *Sign out*; their requests get 403 with the same words.
+- An admin sees how many wait beside the menu of their account, at the end of the top bar
+  (`signedIn.signUps` in `/ui/api/info` and `/ui/api/settings`, for admins only, read from
+  Keycloak at most every 30 seconds and never waited on), and who in Settings › People: each
+  person's name, address and when they signed up, with **Let in** and **Turn away**.
+- **Let in** puts the person in the users group through the teams client, then takes them out of
+  the waiting group; their next sign-in (Check again) is in. **Turn away** changes nothing at
+  Keycloak: the server writes it in its settings folder (`signups.json`, by the login's id, with
+  when and by whom), the person stays in the waiting group and is told so, and an admin can still
+  let them in. A login deleted at Keycloak is forgotten there at the next listing.
+- Somebody who has used AudioCool here (a space they signed in to) and has left the users group
+  since is no sign-up, whatever groups they are in: they are refused as before, their phone's code
+  and agents' token stop, and they aren't listed, as putting them back is an admin's choice at
+  Keycloak. Nor are a login switched off, a client's service account (`service-account-*`), or
+  anybody in the users or admins group.
+
+| Variable | | Example | What it is |
+|---|---|---|---|
+| `AUDIOCOOL_SIGNUP_GROUP` | needed | `/audiocool-signups` | the group Keycloak puts each sign-up in, as its full path; never the users or admins group or the teams' parent, nor one above or under them |
+
+Sign-up is on when that name is in the environment; it needs sign-in and teams (`AUDIOCOOL_OIDC_*`,
+`AUDIOCOOL_TEAMS_*`), and the server doesn't start without them. The admins' routes are there only
+while it is on (otherwise 404); a person's id is their `sub`, and anybody who isn't a sign-up now
+gets 404 "nobody who signed up has that id, or they may use AudioCool already":
+
+| Route | Who | |
+|---|---|---|
+| `GET /ui/api/admin/signups` | admins | `{waiting: [{id, username, name, email, createdAt}], turnedAway: [{id, username, name, email, createdAt, at, by}]}`: oldest sign-up first, last turned away first |
+| `POST /ui/api/admin/signups/{id}/let-in` | admins | the same, and `letIn`, the person let in |
+| `POST /ui/api/admin/signups/{id}/turn-away` | admins | the same as `GET` |
+
 ## Recording a meeting
 
 The Record page records a meeting on screen as well as a microphone: a call in Google Meet,
@@ -3586,6 +3631,15 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
   behind cluster_check's stand-ins, with no GPU and the server's own way of having live text, so
   the rule for a server with no GPU is the one that decides; `--stand-in-gpus N` gives that
   stand-in N stand-in GPUs.
+- `tools/signup_check.py`: sign-up through a deployment ([Sign-up](#sign-up)), in three headless
+  Chromes (muted), against Keycloak, oauth2-proxy and the server as they run: two people it makes
+  up sign up on the provider's page (an address at another domain refused first, in the rule's
+  words), each lands on the waiting page and is refused by the page's API; an admin sees the
+  count beside their account and both in Settings › People, lets one in and turns the other
+  away; Check again takes the first into AudioCool and shows the second that they were turned
+  away. It deletes its logins at the end, as Keycloak's administrator. By default against the
+  kind cluster (`--domain audiocool.test`); `--app`, `--issuer`, `--state` and `--domain` for
+  another.
 - `tools/live_lag.py`: sends an audio file through the streams API at the speed it was recorded
   and reports how far the live text ran behind; with `--url` and `--token`, against a running server.
 - `tools/not_speech_check.py`: how often the notice that most of the sound isn't speech comes on

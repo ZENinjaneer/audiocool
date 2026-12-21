@@ -42,8 +42,11 @@
       </nav>
       <button class="icon-btn theme-btn" id="theme-btn" type="button" aria-label="Theme" title="Theme"></button>
       <!-- Who is signed in, at the very end, on a server people sign in to: their initials, which
-           open the menu of their account with Sign out in it (app.js draws it). -->
+           open the menu of their account with Sign out in it (app.js draws it). For an admin of a
+           server that takes sign-ups, a count beside them of the people waiting to be let in,
+           which goes to the list of them. -->
       <div class="account-box" id="account-box" hidden>
+        <a class="account-count" id="signup-count" href="#/settings/people" hidden></a>
         <button class="account-btn" id="account-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu"></button>
         <div class="account-pop" id="account-pop" hidden></div>
       </div>

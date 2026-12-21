@@ -1,0 +1,75 @@
+suite: sign-up's values that don't fit with the others
+templates:
+  - templates/validate.yaml
+values: [values/base.yaml]
+# What the server would refuse at start (signups.py), or what would let a sign-up in before an
+# admin does.
+tests:
+  - it: refuses sign-up without teams
+    set:
+      signup.enabled: true
+    asserts:
+      - failedTemplate: {errorPattern: "signup.enabled needs teams"}
+
+  - it: refuses sign-up without the proxy
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      oauth2Proxy.enabled: false
+      auth.oidc.clients: audiocool
+    asserts:
+      - failedTemplate: {errorPattern: "signup.enabled needs the proxy"}
+
+  - it: refuses a waiting group that is the users group
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.group: /audiocool-users/
+    asserts:
+      - failedTemplate: {errorPattern: "signup.group /audiocool-users can't be auth.oidc.usersGroup"}
+
+  - it: refuses a waiting group under the users group, where a sign-up would be let in at once
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.group: /audiocool-users/waiting
+    asserts:
+      - failedTemplate: {errorPattern: "signup.group /audiocool-users/waiting can't be auth.oidc.usersGroup"}
+
+  - it: refuses a waiting group above the admins group
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      auth.oidc.adminsGroup: /people/admins
+      signup.group: /people
+    asserts:
+      - failedTemplate: {errorPattern: "signup.group /people can't be auth.oidc.adminsGroup"}
+
+  - it: refuses a waiting group among the teams
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.group: /audiocool-teams/waiting
+    asserts:
+      - failedTemplate: {errorPattern: "signup.group /audiocool-teams/waiting can't be teams.parentGroup"}
+
+  - it: takes a waiting group whose name only starts as the users group's does
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.group: /audiocool-users-waiting
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses the server's sign-up settings in app.extraEnv
+    set:
+      app.extraEnv:
+        - {name: AUDIOCOOL_SIGNUP_GROUP, value: /audiocool-signups}
+    asserts:
+      - failedTemplate: {errorPattern: "app.extraEnv: AUDIOCOOL_SIGNUP_GROUP is not allowed"}

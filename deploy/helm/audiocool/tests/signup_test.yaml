@@ -1,0 +1,66 @@
+suite: sign-up, where people who sign up at the provider wait for an admin of AudioCool to let them in
+templates:
+  - templates/deployment.yaml
+  - templates/oauth2-proxy.yaml
+values: [values/base.yaml]
+# The server takes sign-ups when AUDIOCOOL_SIGNUP_GROUP is there and stops at start (exit 2) where
+# it can't (signups.py: it needs sign-in and the teams client); the proxy then takes an address
+# that nothing has verified, which sign-ups have.
+tests:
+  - it: takes no sign-ups unless asked
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNUP_GROUP}, any: true}
+        template: templates/deployment.yaml
+      - notContains: {path: "spec.template.spec.containers[0].args", content: --insecure-oidc-allow-unverified-email=true}
+        template: templates/oauth2-proxy.yaml
+        documentIndex: 0
+
+  - it: gives the server the waiting group and has the proxy take an unverified address
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.enabled: true
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNUP_GROUP, value: /audiocool-signups}}
+        template: templates/deployment.yaml
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: audiocool-teams}}
+        template: templates/deployment.yaml
+      - contains: {path: "spec.template.spec.containers[0].args", content: --insecure-oidc-allow-unverified-email=true}
+        template: templates/oauth2-proxy.yaml
+        documentIndex: 0
+      # And still from any domain at the proxy: the domains are the provider's rule.
+      - contains: {path: "spec.template.spec.containers[0].args", content: --email-domain=*}
+        template: templates/oauth2-proxy.yaml
+        documentIndex: 0
+
+  - it: names the waiting group as given
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.enabled: true
+      signup.group: /people/waiting
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNUP_GROUP, value: /people/waiting}}
+        template: templates/deployment.yaml
+
+  - it: gives the proxy the unverified address once where its extra arguments have it already
+    set:
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      signup.enabled: true
+      oauth2Proxy.extraArgs: [--whitelist-domain=audiocool.corp.test:8443, --insecure-oidc-allow-unverified-email]
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", content: --insecure-oidc-allow-unverified-email=true}
+      - contains: {path: "spec.template.spec.containers[0].args", content: --insecure-oidc-allow-unverified-email}
+
+  - it: refuses a waiting group that isn't a full path
+    set:
+      signup.group: audiocool-signups
+    asserts:
+      - failedTemplate: {errorPattern: "group"}
+        template: templates/deployment.yaml

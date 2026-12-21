@@ -27,14 +27,15 @@ APP = ["const ESC", "const esc", "class Raw", "const raw", "const out", "const h
        "function initials(", "function accountMenu(", "function settingsSections(", "function settingsHash(", "function settingsShown(",
        "const SECTION_FIELDS", "function sectionChanges(", "function settingsChanges(", "function foldHint(", "function speechLength(", "function voiceLine(",
        "function lapseParts(", "function lapseWords(", "function accountCodesWords(", "const pad2", "function soundWords(", "function clipQueue(",
-       "function clipClock(", "function playButton(", "function clipNote(", "function keptWords("]
+       "function clipClock(", "function playButton(", "function clipNote(", "function keptWords(", "function signupCount(",
+       "function signupCountWords(", "function signupsCard("]
 #: The page's date and time as the tests have them (the ISO day, and the ISO time), and its icons
 #: as their names alone; ``location`` for parseHash, set by ``hashOf``.
 STUBS = ("const fmtDateTime = (ms) => new Date(ms).toISOString();\nconst fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);\n"
          "const icon = (name) => raw(`<svg data-icon=\"${name}\"></svg>`);\nconst location = { hash: '' };\n")
 CALLABLE = ["parseHash", "signOutUrl", "groupsWords", "myGroups", "initials", "accountMenu", "settingsSections", "settingsHash",
             "settingsShown", "sectionChanges", "settingsChanges", "foldHint", "speechLength", "voiceLine", "lapseParts", "lapseWords", "accountCodesWords",
-            "soundWords", "clipQueue", "clipClock", "playButton", "clipNote", "keptWords"]
+            "soundWords", "clipQueue", "clipClock", "playButton", "clipNote", "keptWords", "signupCount", "signupCountWords", "signupsCard"]
 
 RESEARCH = {"path": "/audiocool-teams/research", "name": "research", "team": True, "owner": True}
 EVERYBODY = {"path": "/audiocool-users", "name": "audiocool-users", "team": False, "owner": False, "users": True, "admins": False}
@@ -280,7 +281,9 @@ def test_the_settings_page_has_a_section_for_each_and_shows_another_without_bein
     route = app[app.index("routes.settings = async (el, r) => {"):app.index("routes.notfound = async")]
     for key in ("you", "transcription", "voices", "summaries", "phone", "about"):
         assert f'<section class="settings-section" data-section="{key}" hidden>' in route, key
-    assert '${me && me.admin ? html`<section class="settings-section" data-section="people" hidden><div class="card card-pad stack" id="accounts"></div></section>` : \'\'}' in route
+    # People is an admin's: with sign-up on (signedIn has signUps), the people waiting to be let in come first.
+    assert ('${me && me.admin ? html`<section class="settings-section" data-section="people" hidden>${Object.prototype.hasOwnProperty.call(me, \'signUps\') '
+            '? html`<div class="card card-pad stack" id="signups"></div>` : \'\'}<div class="card card-pad stack" id="accounts"></div></section>` : \'\'}') in route
     for form, save in (("you-form", "you"), ("transcription-form", "transcription"), ("about-form", "about")):
         assert f'<form class="card card-pad stack" id="{form}" data-save="{save}">' in route and f'id="{save}-saved"' in route
     assert "return { sections: true, update: (r2) => { showFor(r2.args); window.scrollTo(0, 0); }" in route
@@ -294,8 +297,54 @@ def test_the_settings_page_has_a_section_for_each_and_shows_another_without_bein
                  'id="agent-on"', 'id="agent-token"', 'id="agent-show"', 'id="agent-command"', 'id="agent-off"', 'id="agent-new"', 'id="agent-copy"',
                  'id="phone-lapse"', 'id="agent-lapse"', "data-forget-profile=", "data-delete-print=", "data-forget-picture=", "data-allow-picture=",
                  "data-rename=", "data-forget=", "data-meetings=", "data-pairing=", "data-agents=", "data-codes=", "data-meetings-of=",
-                 'id="voice-player"', "data-others=", "data-keep-too=", "data-keep-instead=", "[data-play]"):
+                 'id="voice-player"', "data-others=", "data-keep-too=", "data-keep-instead=", "[data-play]", 'id="signups"', "renderSignups();"):
         assert kept in route, kept
+
+
+def test_the_count_of_the_people_waiting_beside_an_admins_account():
+    counts = page([["signupCount", [m]] for m in ({**ADA, "signUps": 3}, {**ADA, "signUps": 0}, {**ADA, "signUps": None}, ADA,
+                                                  {**ADA, "signUps": "3"}, {**BOB, "signUps": 3}, None)])
+    # An admin's alone, where the server takes sign-ups and somebody waits; nothing while it hasn't the number yet.
+    assert counts == [3, 0, 0, 0, 0, 0, 0]
+    assert page([["signupCountWords", [1]], ["signupCountWords", [4]]]) == ["1 person waits to be let in", "4 people wait to be let in"]
+    # Beside the account's button, before it (the keyboard comes to it first), going to Settings › People.
+    index = (STATIC / "index.html").read_text()
+    box = index[index.index('id="account-box"'):index.index("</div>", index.index('id="account-box"'))]
+    assert box.index('<a class="account-count" id="signup-count" href="#/settings/people" hidden></a>') < box.index('id="account-btn"')
+    # Drawn apart from the menu, which isn't drawn again for it, from what /info says every few seconds.
+    app = (STATIC / "app.js").read_text()
+    assert "drawAccount(INFO.signedIn);\n    drawSignupCount(INFO.signedIn);" in app
+    drawn = app[app.index("function drawAccount(me) {"):app.index("const accountItems = ")]
+    assert "signUps" not in drawn and "signup" not in drawn.lower()
+    css = (STATIC / "app.css").read_text()
+    assert ".account-count {\n  position: absolute;" in css
+
+
+def test_the_card_of_the_people_who_signed_up():
+    t, later = 1_766_300_000_000, 1_766_400_000_000
+    kim = {"id": "k-1", "username": "kim", "name": "Kim Example", "email": "kim@audiocool.test", "createdAt": t}
+    pat = {"id": "p-1", "username": "pat", "name": None, "email": None, "createdAt": None}
+    eve = {"id": "e-1", "username": "eve", "name": "<b>Eve</b>", "email": "eve@example.com", "createdAt": t}
+    lee = {"id": "l-1", "username": "lee", "name": "Lee Example", "email": "lee@example.com", "createdAt": t, "at": later, "by": "ada"}
+    card, empty = page([["signupsCard", [{"waiting": [kim, pat, eve], "turnedAway": [lee]}, []]],
+                        ["signupsCard", [{"waiting": [], "turnedAway": []}, ["signups"]]]])
+    iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    assert "<h2>Waiting to be let in</h2>" in card and 'data-more="signups" aria-expanded="false"' in card
+    line = lambda pid: card[card.index(f'data-signup-of="{pid}"'):].split('data-signup-of="', 2)[1]
+    # Each with their name and username, their address, when they signed up, Let in and Turn away.
+    assert "<strong>Kim Example</strong> <span class=\"muted small\">kim</span>" in line("k-1")
+    assert '<span class="signup-address">kim@audiocool.test</span>' in line("k-1") and f"Signed up on {iso(t)}" in line("k-1")
+    assert 'data-let-in="k-1"' in line("k-1") and 'data-turn-away="k-1"' in line("k-1")
+    # Without a name, the username alone; without an address or a time, neither.
+    assert "<strong>pat</strong>" in line("p-1") and "signup-address" not in line("p-1") and "Signed up</div>" in line("p-1")
+    # A name is the person's own words (escaped).
+    assert "&lt;b&gt;Eve&lt;/b&gt;" in line("e-1") and "<b>" not in card
+    # Who was turned away: when, by whom, and Let in (no Turn away again), under a heading of its own.
+    away = card[card.index("<h3>Turned away</h3>"):]
+    assert f"Turned away on {iso(later)} by ada" in away and 'data-let-in="l-1"' in away and 'data-turn-away="l-1"' not in away
+    assert card.index('data-signup-of="e-1"') < card.index("<h3>Turned away</h3>")
+    # Nobody: said so, and nothing turned away; a fold that was open stays open.
+    assert 'id="signups-waiting">Nobody is waiting.</p>' in empty and "<h3>Turned away</h3>" not in empty and 'aria-expanded="true"' in empty
 
 
 def test_the_functions_taken_out_here_are_each_the_only_one_of_their_name():

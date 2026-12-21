@@ -34,6 +34,7 @@ has no measurement on open data behind it, the page says so
 - [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)
 - [What Keycloak's admin API gives the teams client](#what-keycloaks-admin-api-gives-the-teams-client)
 - [A realm renamed, on a kind cluster](#a-realm-renamed-on-a-kind-cluster)
+- [Sign-up at a deployment's domains, on Keycloak and a kind cluster](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -3468,6 +3469,77 @@ Each step was run once, but for the rename (three times).
 **Marks.** Agent-run, 21 December 2026, by the agent that wrote the change. Not agent-checked. Not
 person-checked.
 
+## Sign-up at a deployment's domains, on Keycloak and a kind cluster
+
+**Question.** How Keycloak 26.8.2 can take sign-ups only from addresses at a deployment's domains
+without stopping the logins it has at other domains, or the admin API's changes to them
+(`login.sh off` and `on`); what a default group does; what the teams client may do with the
+permissions sign-up adds (`deploy/kind/realm.json`); and whether the whole way, sign-up, waiting,
+an admin's Let in and Turn away, works through Keycloak, oauth2-proxy and the server.
+
+**Data.** The kind realm and its invented people (ada, grace, mallory), and logins made up for
+the runs at the invented domains `audiocool.test`, `example.test`, `example.com` and
+`elsewhere.test`, deleted after. No recording.
+
+**Method.** On 21 December 2026: a standalone Keycloak 26.8.2 (development mode, the kind realm
+imported) driven through its admin API, its sign-in, sign-up and profile forms over plain HTTP,
+and the password grant; its code read where it said why (`javap` of `DefaultAttributes.validate`
+and the update-email condition). The teams client's permissions with its own token (the
+client-credentials grant). Then the test cluster with the change (`deploy/kind/up.sh`), its
+`check.sh`, and `desktop/tools/signup_check.py`: three headless Chrome browsers, two people
+signing up and an admin, through the cluster's Keycloak, oauth2-proxy and server.
+
+**Result.**
+
+- A `pattern` validator on the user profile's email alone stopped every login at another domain
+  at sign-in (the password grant: `invalid_grant`, "Account is not fully set up"), and refused
+  `PUT /users/{id}` with `{"enabled": false}` for one (400, the pattern's message).
+- Keycloak skips the check where the address is read-only in that context and unchanged. With the
+  email editable by the user only (not admin) and the Update Email action enabled, the logins at
+  other domains signed in with nothing asked, `login.sh off` and `on` worked for one (204, 204),
+  a login made without an address was asked for one at its first sign-in and refused one at
+  another domain, and the sign-up form refused an address at another domain with the pattern's
+  message and made nobody. `Pat@AudioCool.TEST` was taken as `pat@audiocool.test`. The form
+  carries no `pattern` attribute: the rule is the server's. The cost: an admin can't set or
+  change an address through the admin API or the console.
+- Email as username (`registrationEmailAsUsername`) made the admin API answer every existing
+  login with its address as its username, `GET /users?username=` too.
+- A default group got every login made after it: a sign-up, one made through the admin API, and
+  the service account of a client made later; none of the logins imported with the realm.
+- The teams client, with the permissions added: read the waiting group and its members, put a
+  person waiting in the users group and take them out of the waiting group (204, 204; their next
+  token named the users group); refused (403) mallory into the users group, a person waiting into
+  the admins group, `other-team` or the parent, the waiting group renamed, deleted or given a
+  group under it, a login made, a person switched off. It could also take anybody out of the
+  users group and put a person waiting on a team (each 204), and, on the cluster, put a person of
+  the users group in the waiting group (204, which gives them nothing), each of which the chart
+  README says.
+- A permission's description of more than 255 characters stopped the cluster's Keycloak as it
+  imported the realm ("Value too long for column"); `deploy/tests` now checks realm.json's.
+- On the test cluster with the change, `up.sh`'s `login.sh signup` had only the update-email
+  action to turn on (the group and the default group came with the realm's import), and
+  `signup_check.py` passed twice (37 checks each, 0 failed). The form named `audiocool.test` under
+  the address field; an address at `elsewhere.test` was refused with "This AudioCool takes
+  addresses at audiocool.test only." and no login was made; at `audiocool.test` the person landed
+  on the waiting page (no script, no menu), the page's API answered 403 in the waiting words, and
+  Check again left them there. The admin's count said 2, and Settings › People listed both by name
+  and address. Let in put the first in the users group and out of the waiting group; Turn away
+  left the second in the waiting group, listed as turned away by the admin. Check again then took
+  the first into AudioCool as a user and no admin, and showed the second that they had been turned
+  away, in words their requests got too; they signed out from that page. `check.sh` passed with
+  the change (192 checks, 0 failed): the realm's people's own tokens changed nothing of the
+  waiting group (403 each), and Keycloak's administrator changed each thing.
+
+**What was not measured.** A mail server (nothing proves an address is the person's, which is why
+an admin lets each in); a site's own Keycloak (only the kind realm and a standalone copy of it); a
+kept instance's realm (its `login.sh signup` and `domains` are tested against a stand-in for
+Keycloak's admin API only); Keycloak versions other than 26.8.2; more than a few sign-ups at once;
+how long the admin's count takes to show a new sign-up (the server reads it at most every 30 s;
+not timed).
+
+**Marks.** Agent-run, 21 December 2026, by the agent that wrote the change; the scratch scripts of
+the standalone runs are not in the repository. Not agent-checked. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -3480,7 +3552,7 @@ nothing about how accurate a model is.
 | Desktop: `.venv/bin/python -m pytest -m "not slow"` in `desktop/` | some 1,300 tests with a fake engine and stand-ins for the summary, speaker and voiceprint models and for the hybrid engine's parts | made by the tests |
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
-| Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
+| Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py`, `tools/signup_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in; people signing up and an admin letting one in and turning one away, against a cluster ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Sign-up at a deployment's domains, on Keycloak and a kind cluster](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)) | invented people, the JFK clip |
 | The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams and the rename of its realm (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in, people kept apart, teams and shared meetings through the whole stack, and Keycloak's admin API kept from the realm's people ([Teams kept in Keycloak, on a kind cluster](#teams-kept-in-keycloak-on-a-kind-cluster), [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster), [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)), the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 

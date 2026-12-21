@@ -509,6 +509,17 @@ class Teams:
     def mark(self, groups: Iterable[str]) -> list[dict[str, Any]]:
         return mark_groups(groups, self.settings.parent)
 
+    def forget_logins(self) -> None:
+        """The users group's members, as kept for the login search (LOGINS_FRESH), are read again
+        at the next search: somebody has been put in it (signups.py's Let in)."""
+        with self._guard:
+            self._logins = None
+
+    def forget_group(self, path: str) -> None:
+        """The id kept of the group of a full path (_id_of) is looked up again at its next use:
+        Keycloak no longer has a group by that id."""
+        self._ids.pop(path, None)
+
     # The routes' work.
 
     def list(self, identity: Identity) -> dict[str, Any]:

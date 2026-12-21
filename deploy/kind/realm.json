@@ -8,8 +8,10 @@
     {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000001", "name": "audiocool-users"},
     {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000002", "name": "audiocool-admins"},
     {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000003", "name": "audiocool-teams"},
-    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000004", "name": "other-team"}
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000004", "name": "other-team"},
+    {"id": "5d0a6e2c-1b7f-4e8a-9c3d-000000000005", "name": "audiocool-signups"}
   ],
+  "defaultGroups": ["/audiocool-signups"],
   "users": [
     {
       "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
@@ -32,7 +34,8 @@
       "credentials": [{"type": "password", "value": "__MALLORY_PASSWORD__", "temporary": false}],
       "groups": ["/other-team"]
     },
-    {"username": "service-account-audiocool-teams", "enabled": true, "serviceAccountClientId": "audiocool-teams"}
+    {"username": "service-account-audiocool-teams", "enabled": true, "serviceAccountClientId": "audiocool-teams"},
+    {"username": "service-account-admin-permissions", "enabled": true, "serviceAccountClientId": "admin-permissions"}
   ],
   "clients": [
     {
@@ -189,13 +192,53 @@
           },
           {
             "name": "teams: never the users group",
+            "description": "The users group is never renamed, moved or deleted. Who is in it the client may change (sign-up: who is in the users group): AudioCool only ever puts somebody waiting in it.",
             "type": "scope",
             "logic": "POSITIVE",
             "decisionStrategy": "UNANIMOUS",
             "config": {
               "defaultResourceType": "Groups",
               "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000001\"]",
-              "scopes": "[\"manage\", \"manage-membership\"]",
+              "scopes": "[\"manage\"]",
+              "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "sign-up: who is in the users group",
+            "description": "An admin's Let in puts a person waiting in the users group.",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000001\"]",
+              "scopes": "[\"manage-membership\"]",
+              "applyPolicies": "[\"AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "sign-up: the people waiting",
+            "description": "Everybody who signs up is in this group (the realm's default group). The client reads who waits and may change its people's groups: with manage-membership on the users group, that lets it put somebody waiting there, and nobody else.",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000005\"]",
+              "scopes": "[\"view\", \"view-members\", \"manage-membership\", \"manage-membership-of-members\"]",
+              "applyPolicies": "[\"AudioCool's teams client\"]"
+            }
+          },
+          {
+            "name": "sign-up: never the waiting group itself",
+            "description": "The waiting group is never renamed, moved or deleted by the client.",
+            "type": "scope",
+            "logic": "POSITIVE",
+            "decisionStrategy": "UNANIMOUS",
+            "config": {
+              "defaultResourceType": "Groups",
+              "resources": "[\"5d0a6e2c-1b7f-4e8a-9c3d-000000000005\"]",
+              "scopes": "[\"manage\"]",
               "applyPolicies": "[\"AudioCool's teams client\", \"never AudioCool's teams client\"]"
             }
           },

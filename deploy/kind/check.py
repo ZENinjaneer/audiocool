@@ -535,8 +535,9 @@ def teams(app: str, issuer: str, browsers: dict[str, "Browser"], cli: Callable[[
     it; grace sees it, and her next token names it; ada makes grace an owner; nobody takes off its
     last owner; a member who is no owner changes nobody; no group outside the parent is changed
     from AudioCool; mallory gets nothing; an admin deletes the team. Then Keycloak itself, asked
-    with the teams client's own secret, refuses that client the users and admins groups, the
-    parent's own members, other-team and anybody outside the users group."""
+    with the teams client's own secret, refuses that client the admins group, the parent's own
+    members, other-team, and anybody outside the users group, into it too (only somebody waiting
+    in /audiocool-signups goes into it, an admin's Let in)."""
     ui = {"X-AudioCool": "1", "Content-Type": "application/json"}
     ada, grace, mallory = PERSON["ada"], PERSON["grace"], PERSON["mallory"]
 
@@ -610,7 +611,7 @@ def teams(app: str, issuer: str, browsers: dict[str, "Browser"], cli: Callable[[
     status, said = call("grace", f"/ui/api/teams/{team}/members", "POST", {"user": mallory})
     check(status == 404 and said.get("error") == "no such login",
           f"grace can't put mallory on the team, and isn't told she is a login: she isn't in the users group ({status} {said.get('error', '')})")
-    for group in ("audiocool-admins", "audiocool-users", "audiocool-teams", "other-team"):
+    for group in ("audiocool-admins", "audiocool-users", "audiocool-teams", "other-team", "audiocool-signups"):
         status, _ = call("ada", f"/ui/api/teams/{GROUP[group]}/members", "POST", {"user": grace, "owner": True})
         gone, _ = call("ada", f"/ui/api/teams/{GROUP[group]}/members/{ada}", "DELETE")
         check(status == 404 and gone == 404, f"ada, an admin, can change nobody in /{group} from AudioCool ({status}, {gone})")
@@ -628,9 +629,15 @@ def teams(app: str, issuer: str, browsers: dict[str, "Browser"], cli: Callable[[
                                             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                                             body=json.dumps(body).encode() if body is not None else (b"" if method != "GET" else None))
             return status, text
-        for group in ("audiocool-admins", "audiocool-users", "audiocool-teams", "other-team"):
+        # (Not grace into /audiocool-users or /audiocool-signups: the client may change who is in
+        # each, for an admin's Let in, and so put the users group's people in either, which gives
+        # them nothing they hadn't. Mallory, in neither, it may not.)
+        for group in ("audiocool-admins", "audiocool-teams", "other-team"):
             status, _ = admin_api("PUT", f"/users/{grace}/groups/{GROUP[group]}")
             check(status == 403, f"Keycloak refuses the teams client grace into /{group} ({status})")
+        for group in ("audiocool-users", "audiocool-signups"):
+            status, _ = admin_api("PUT", f"/users/{mallory}/groups/{GROUP[group]}")
+            check(status == 403, f"... and mallory, who hasn't signed up, into /{group} ({status})")
         status, _ = admin_api("DELETE", f"/users/{ada}/groups/{GROUP['audiocool-admins']}")
         check(status == 403, f"... and ada out of /audiocool-admins ({status})")
         status, _ = admin_api("PUT", f"/users/{mallory}/groups/{team}")
@@ -659,11 +666,12 @@ def teams(app: str, issuer: str, browsers: dict[str, "Browser"], cli: Callable[[
     check(status == 204 and gone == 404, f"ada, an admin, deletes it, and grace has it no more ({status}, {gone})")
 
 
-#: The realm's groups that matter and the parent of teams (realm.json), each with the group the
-#: checks try to move it under: nobody of the realm changes them through Keycloak's admin API but
-#: Keycloak's own administrator, AudioCool's teams client included (teams()).
+#: The realm's groups that matter, the parent of teams and the waiting group of sign-ups
+#: (realm.json), each with the group the checks try to move it under: nobody of the realm changes
+#: them through Keycloak's admin API but Keycloak's own administrator, AudioCool's teams client
+#: included (teams()).
 GUARDED = {"audiocool-users": "audiocool-admins", "audiocool-admins": "audiocool-users",
-           "other-team": "audiocool-admins", "audiocool-teams": "audiocool-users"}
+           "other-team": "audiocool-admins", "audiocool-teams": "audiocool-users", "audiocool-signups": "audiocool-users"}
 
 
 def console_token(issuer: str, user: str, password: str) -> tuple[str | None, str]:
@@ -736,7 +744,9 @@ def guarded(issuer: str, password: dict[str, str], admin_password: str) -> None:
         return found[0] if found else None
 
     me = {user: person(user) for user in ("ada", "grace", "mallory")}
-    # A login of the check's own, switched off and without a password, to put in groups and take out.
+    # A login of the check's own, switched off and without a password, to put in groups and take out
+    # (made in the waiting group, the realm's default group; off, AudioCool's admins aren't asked
+    # to let it in).
     status, _, nobody = api(root, "POST", "/users", {"username": f"check-{run}", "enabled": False})
     check(all(ids.values()) and all(me.values()) and status == 201 and nobody,
           f"the realm has the groups {', '.join('/' + n for n in GUARDED)}, its people, and a login of the check's own ({status})")

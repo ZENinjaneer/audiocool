@@ -651,6 +651,104 @@ or admins group or above or under either, an issuer that isn't a Keycloak realm'
 `teams.keycloakUrl` is set, a `teams.keycloakUrl` with the realm in it, and `AUDIOCOOL_TEAMS_*` in
 `app.extraEnv`.
 
+## Sign-up
+
+With `signup.enabled` (and `teams.enabled`, and the proxy), people sign up for AudioCool
+themselves on Keycloak's sign-in page (*Register*), with a username and a password of their own
+and an address at the deployment's own domains, and each waits until an admin of AudioCool lets
+them in. Keycloak sends no mail here, so nothing proves that an address is the person's: the rule
+on the domain keeps out an address that plainly isn't the deployment's, and it is an admin who
+lets each person in, never their address.
+
+Until then the person's browser gets a page of AudioCool's (403) that says they have signed up and
+wait for an admin, with *Check again* and *Sign out*, and nothing of anybody's; turned away, the
+page says so. Their requests get 403 with the same words, and nothing is made for them: no space,
+no pairing code. *Check again* is a new sign-in at the provider (the proxy's `/oauth2/start`),
+which asks for no password while their session there lasts and gives a token that names their
+groups as they are then: let in, they are in at once.
+
+An admin sees who waits in Settings, *People* (each person's name, address and when they signed
+up), with *Let in* and *Turn away*, and those turned away (when, and by whom); and, beside the menu
+of their account at the end of the top bar, how many wait (admins only; read from Keycloak at most
+every 30 seconds). *Let in* puts the person in `auth.oidc.usersGroup` through the teams client and
+takes them out of `signup.group`. *Turn away* changes nothing at Keycloak: the server keeps it in
+its settings folder (`signups.json`, by the login's id), the person stays in the waiting group and
+is told they were turned away, and an admin can still let them in. To be rid of a login, an admin
+deletes it in Keycloak's console. Somebody who used AudioCool and has left the users group since
+is no sign-up: they are refused as before, whatever groups they are in, and aren't listed, since
+putting them back is an admin's choice at Keycloak. Nor are a login switched off, a client's
+service account (`service-account-*`), or anybody in the users or admins group.
+
+**At Keycloak** (26.8; the kind realm has the group, the default group and the permissions, and
+`deploy/kind/login.sh signup` sets the rest, in a test cluster's realm and a kept one's alike):
+
+1. The waiting group (`signup.group`, `/audiocool-signups`), at the top of the realm, with no
+   role, and the realm's **default group** (*Realm settings*, *User registration*, *Default
+   groups*): Keycloak puts every login made after that in it. That is each sign-up, and also a
+   login an admin makes (take it out again; `login.sh add` does) and the service account of a
+   client made later (take it out; the server never counts a `service-account-*` login).
+2. *Realm settings*, *Login*: *User registration* on.
+3. *Realm settings*, *User profile*, the attribute `email`:
+   - a validator **pattern**, with the pattern `^[^@\s]+@(example\.com|example\.org)$` (the
+     domains, their dots escaped) and as its error message the words a refused address is shown,
+     such as `This AudioCool takes addresses at example.com or example.org only.` (Keycloak lowers
+     an address before it checks it);
+   - the annotation `inputHelperTextAfter`, such as `Use your address at example.com or
+     example.org.`, which the sign-up form shows under the address field (Keycloak puts nothing of
+     the pattern in the form itself);
+   - *Who can edit*: the user only, not admin.
+4. *Authentication*, *Required actions*: *Update Email* enabled (not a default action).
+
+Why 3's *Who can edit* and 4: with the pattern alone, Keycloak 26.8 checks every login's address
+against it, at sign-in and at each change through the admin API, so a login whose address is at
+another domain is stopped at sign-in ("Account is not fully set up") and can't be switched off or
+on (each tried on Keycloak 26.8.2). It skips the check where the address can't be changed and
+wasn't: with *Update Email* enabled the profile pages show the address read-only (it changes only
+on Update Email's own page, held to the rule), and without admin in *Who can edit* the admin API
+can't change it. So logins at other domains keep their addresses and sign in as before. The costs:
+an admin can't set or change anybody's address in Keycloak's console (the person changes their
+own), and a login made without an address, as `login.sh add` makes them, has to give one at the
+deployment's domains at its first sign-in.
+
+5. The teams client's permissions ("Teams", above), changed and added to:
+
+   | | Groups | Scopes | Policies | For |
+   |---|---|---|---|---|
+   | deny | the users group | manage (no longer manage-membership) | both | the group itself is never renamed, moved or deleted |
+   | allow | the users group | manage-membership | the client's | *Let in* puts a person in it |
+   | allow | the waiting group | view, view-members, manage-membership, manage-membership-of-members | the client's | the list of who waits; taking somebody let in out of it; and changing the groups of its people, which with the row above is what lets the client put a person waiting in the users group, and nobody else |
+   | deny | the waiting group | manage | both | the group itself is never renamed, moved or deleted |
+
+**What the secret can do besides** what "Teams" says (each tried with the client's token on
+Keycloak 26.8.2): take anybody out of the users group (Keycloak's manage-membership on a group
+goes both ways), which shuts them out of AudioCool until an admin puts them back; put anybody
+waiting in the users group, as *Let in* does; put anybody waiting in a group that isn't denied,
+as it could the users group's people before; and put the users group's people in the waiting
+group, which gives them nothing (the server goes by the users group). The server only ever does
+the second: *Let
+in* puts a person waiting in the users group and takes them out of the waiting group, and only
+somebody directly in the users group goes on a team. Deny the client every group that carries a
+role, as for teams.
+
+**The proxy.** A sign-up's address is unverified, which oauth2-proxy turns away by default: with
+`signup.enabled` the chart gives it `--insecure-oidc-allow-unverified-email=true` (unless
+`oauth2Proxy.extraArgs` has it already). Nothing here goes by address: the proxy takes any
+(`--email-domain=*`), and the server checks the groups and keys each space by the subject.
+
+The domains are Keycloak's alone: changed in the user profile (3) they count at once, and the
+server needn't start again. With none, turn *User registration* off. In the kind cluster,
+`deploy/kind/login.sh domains` says them, and `login.sh domains add|remove|set DOMAIN...` changes
+them, registration with them.
+
+| Server setting | From |
+|---|---|
+| `AUDIOCOOL_SIGNUP_GROUP` | `signup.group`, with `signup.enabled` |
+
+The chart refuses sign-up without teams or without the proxy, a waiting group that isn't a full
+path or that is the users group, the admins group or the teams' parent or above or under one,
+and `AUDIOCOOL_SIGNUP_*` in `app.extraEnv`. The server refuses to start with
+`AUDIOCOOL_SIGNUP_GROUP` and without sign-in or the teams client.
+
 ## Moving a library in
 
 One person's library from the single-user app (its sessions, voice library and own settings) is
@@ -1125,6 +1223,13 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   again with the same arguments and goes on from there; until the realm is renamed, a run that
   fails starts the proxy and the server again as they were, and after it they stay stopped until
   a run gets to the end.
+- **Sign-up.** `up.sh` puts sign-up's settings into the realm on every run (`login.sh signup`;
+  "Sign-up", above): a test cluster's realm takes sign-ups at the kind realm's invented domain
+  `audiocool.test`, a kept instance's at the domains it has, none at first, so that nobody signs
+  up there until `login.sh domains add DOMAIN` names one (`AUDIOCOOL_KIND_SIGNUP_DOMAINS=a,b` puts
+  others in their place on a run). `login.sh domains` changes them while it runs, and AudioCool
+  needn't start again. Who signs up waits until an admin lets them in, in Settings, *People*;
+  `login.sh list` says who signed up and isn't let in.
 - **`down.sh`** deletes the cluster and its network and leaves the folder and the state folder as
   they are; `up.sh` with the same two makes the same instance again (with the GPUs it is given
   then, which is also how it gets more of them). To delete such an instance on purpose, after

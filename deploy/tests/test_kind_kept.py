@@ -409,11 +409,24 @@ class FakeKeycloak:
     client's service account see it (``refuses_teams_token``: never). Like every realm, it has
     Keycloak's own command-line client, admin-cli, which takes passwords. The realm is found by
     its name (``realm["realm"]``), which a PUT of the realm changes, as Keycloak's rename does;
-    ``other_realms`` are more realms by name, only to be looked at."""
+    ``other_realms`` are more realms by name, only to be looked at. For ``signup``: the
+    realm's default groups (``default_groups``, by id), which every login made after them is put
+    in, a client's service account too (it is a login of ``users`` then, ``sa-<client's id>``);
+    its required actions (``required``, update-email among them, off); its declarative user
+    profile (``profile``), and its attributes, which a PUT of the realm merges as Keycloak does."""
 
     def __init__(self, admin_password: str):
         self.admin_password = admin_password
-        self.groups = {"/audiocool-users": "g-users", "/audiocool-admins": "g-admins", "/other-team": "g-other"}
+        # (The waiting group as login.sh signup makes it, which up.sh runs before teams.)
+        self.groups = {"/audiocool-users": "g-users", "/audiocool-admins": "g-admins", "/other-team": "g-other",
+                       "/audiocool-signups": "g-signups"}
+        self.default_groups: list[str] = []
+        self.required = {"UPDATE_EMAIL": {"alias": "UPDATE_EMAIL", "name": "Update Email", "providerId": "UPDATE_EMAIL",
+                                          "enabled": False, "defaultAction": False, "priority": 70, "config": {}}}
+        self.profile = {"attributes": [
+            {"name": "username", "validations": {"length": {"min": 3, "max": 255}}, "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}},
+            {"name": "email", "validations": {"email": {}, "length": {"max": 255}}, "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}},
+            {"name": "firstName", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}], "groups": []}
         self.users: dict[str, dict] = {}
         self.member: dict[str, set[str]] = {}
         self.passwords: dict[str, tuple[str, bool]] = {}
@@ -490,7 +503,11 @@ class FakeKeycloak:
                     rep = json.loads(self.body())
                     fake.realm_puts.append(rep)
                     if fake.keeps_realm_puts:
+                        # (Keycloak keeps the attributes a PUT doesn't name.)
+                        attributes = {**fake.realm.get("attributes", {}), **rep.get("attributes", {})}
                         fake.realm.update(rep)
+                        if attributes:
+                            fake.realm["attributes"] = attributes
                     if fake.realm.get("adminPermissionsEnabled") and fake.client_named("admin-permissions") is None:
                         fake.clients["c-admin-permissions"] = {"id": "c-admin-permissions", "clientId": "admin-permissions"}
                     return self.reply(204)
@@ -507,7 +524,27 @@ class FakeKeycloak:
                     return self.reply(201)
                 if parts == ["client-scopes"] and method == "GET":
                     return self.reply(200, fake.client_scopes)
+                if parts == ["default-groups"] and method == "GET":
+                    return self.reply(200, [{"id": g, "path": p} for p, g in fake.groups.items() if g in fake.default_groups])
+                if parts[0] == "default-groups" and len(parts) == 2 and method == "PUT":
+                    fake.default_groups.append(parts[1])
+                    return self.reply(204)
+                if parts[:2] == ["authentication", "required-actions"] and len(parts) == 3:
+                    if parts[2] not in fake.required:
+                        return self.reply(404, {"error": "Failed to find required action"})
+                    if method == "PUT":
+                        fake.required[parts[2]].update(json.loads(self.body()))
+                        return self.reply(204)
+                    return self.reply(200, fake.required[parts[2]])
+                if parts == ["users", "profile"]:
+                    if method == "PUT":
+                        fake.profile = json.loads(self.body())
+                    return self.reply(200, fake.profile)
+                if parts[0] == "groups" and len(parts) == 3 and parts[2] == "members" and method == "GET":
+                    return self.reply(200, [u for uid, u in fake.users.items() if parts[1] in fake.member.get(uid, set())])
                 if parts == ["clients"] and method == "GET":
+                    if "clientId" not in query:
+                        return self.reply(200, list(fake.clients.values()))
                     return self.reply(200, [c for c in fake.clients.values() if c["clientId"] == query.get("clientId", [""])[0]])
                 if parts == ["clients"] and method == "POST":
                     rep = json.loads(self.body())
@@ -517,6 +554,11 @@ class FakeKeycloak:
                     cid = f"c-{rep['clientId']}"
                     fake.clients[cid] = dict(rep, id=cid)
                     fake.default_scopes[cid] = set()
+                    if rep.get("serviceAccountsEnabled"):
+                        # Its service account is a login made now, and so in the realm's default groups.
+                        fake.users[f"sa-{cid}"] = {"id": f"sa-{cid}", "username": f"service-account-{rep['clientId']}", "enabled": True,
+                                                   "requiredActions": []}
+                        fake.member[f"sa-{cid}"] = set(fake.default_groups)
                     return self.reply(201)
                 if parts[0] == "clients" and len(parts) >= 2 and parts[1] in fake.clients:
                     cid, rest = parts[1], parts[2:]
@@ -561,7 +603,7 @@ class FakeKeycloak:
                     uid = str(uuid.uuid4())
                     fake.users[uid] = {"id": uid, "username": rep["username"], "enabled": rep.get("enabled", False),
                                        "requiredActions": rep.get("requiredActions", [])}
-                    fake.member[uid] = set()
+                    fake.member[uid] = set(fake.default_groups)
                     return self.reply(201)
                 if parts == ["groups"]:
                     name = query["search"][0]
@@ -576,6 +618,9 @@ class FakeKeycloak:
                         return self.reply(204)
                     if parts[2:3] == ["groups"] and method == "PUT":
                         fake.member[parts[1]].add(parts[3])
+                        return self.reply(204)
+                    if parts[2:3] == ["groups"] and len(parts) == 4 and method == "DELETE":
+                        fake.member[parts[1]].discard(parts[3])
                         return self.reply(204)
                     if parts[2:] == ["groups"]:
                         return self.reply(200, [{"id": g, "path": p} for p, g in fake.groups.items() if g in fake.member[parts[1]]])
@@ -640,7 +685,8 @@ class FakeKeycloak:
 ACCOUNT, PERSON = "sa-c-audiocool-teams", "0f8fad5b-d9cb-469f-a165-70867728950e"
 #: realm.json's denies, each with the group it is on (in FakeKeycloak; the parent: None).
 DENIES = {"teams: never the users group": "g-users", "teams: never the admins group": "g-admins",
-          "teams: never the parent's own members": None, "teams: never other-team (a group that matters)": "g-other"}
+          "teams: never the parent's own members": None, "teams: never other-team (a group that matters)": "g-other",
+          "sign-up: never the waiting group itself": "g-signups"}
 
 
 @pytest.fixture
@@ -901,7 +947,16 @@ def test_teams_gives_a_realm_made_before_them_what_realm_json_has(tmp_path, kc, 
     # What grants anything grants it to the client alone.
     for grant in (p for p in kc.authz.values() if p["type"] == "scope" and p["name"] not in DENIES):
         assert kc.permits(grant, ACCOUNT) and not kc.permits(grant, PERSON), grant["name"]
-    assert len(kc.authz) == 9
+    # Sign-up's: the users group's members changed (Let in), the people waiting seen and their
+    # memberships changed, and the users group and the waiting group themselves never.
+    who_is_in = kc.named("sign-up: who is in the users group")
+    assert who_is_in["resources"] == ["g-users"] and who_is_in["scopes"] == ["manage-membership"]
+    waiting = kc.named("sign-up: the people waiting")
+    assert waiting["resources"] == ["g-signups"]
+    assert sorted(waiting["scopes"]) == ["manage-membership", "manage-membership-of-members", "view", "view-members"]
+    assert kc.named("teams: never the users group")["scopes"] == ["manage"]
+    assert kc.named("sign-up: never the waiting group itself")["scopes"] == ["manage"]
+    assert len(kc.authz) == 12
     # The realm's own command-line client takes no password any more, and no other way in.
     cli = kc.client_named("admin-cli")
     assert not any(cli[k] for k in ("directAccessGrantsEnabled", "standardFlowEnabled", "implicitFlowEnabled", "serviceAccountsEnabled"))
@@ -915,7 +970,7 @@ def test_teams_gives_a_realm_made_before_them_what_realm_json_has(tmp_path, kc, 
     again = login(tmp_path, kc, "teams", python=python)
     assert again.returncode == 0, again.stderr
     assert {p["name"]: p["id"] for p in kc.authz.values()} == ids and len(kc.clients) == 3
-    assert "Made: nothing. Set again as realm.json has them: 10." in again.stdout
+    assert "Made: nothing. Set again as realm.json has them: 13." in again.stdout
     assert kc.named("teams: the parent of teams")["resources"] == [parent]
 
 
@@ -969,7 +1024,7 @@ def test_realm_json_lets_nobody_through_its_permissions_but_the_teams_client():
         return bool(votes) and (all(votes) if permission["decisionStrategy"] == "UNANIMOUS" else any(votes))
 
     scoped = [p for p in policies if p["type"] == "scope"]
-    assert {p["name"] for p in scoped if p["name"].startswith("teams: never")} == set(DENIES)
+    assert {p["name"] for p in scoped if "never AudioCool's teams client" in p["config"]["applyPolicies"]} == set(DENIES)
     for permission in scoped:
         assert not permits(permission, "grace") and not permits(permission, "ada"), permission["name"]
         assert permits(permission, "service-account-audiocool-teams") == (permission["name"] not in DENIES), permission["name"]
@@ -986,7 +1041,7 @@ def test_teams_leaves_out_a_permission_whose_groups_the_realm_hasnt(tmp_path, kc
     teams_state(tmp_path)
     done = login(tmp_path, kc, "teams")
     assert done.returncode == 0, done.stderr
-    assert not [p for p in kc.authz.values() if "other-team" in p["name"]] and len(kc.authz) == 8
+    assert not [p for p in kc.authz.values() if "other-team" in p["name"]] and len(kc.authz) == 11
     assert "Left out, as the realm has none of their groups: 'teams: never other-team (a group that matters)'" in done.stdout
 
 
@@ -1022,3 +1077,243 @@ def test_up_clears_server_pods_left_failed():
     gone = 'k -n "$NAMESPACE" delete pod -l app.kubernetes.io/component=server --field-selector=status.phase=Failed --ignore-not-found'
     assert gone in up and up.index('h upgrade --install') < up.index(gone) < up.index('rollout status deployment/"$RELEASE" ')
     assert not re.search(r"delete pod -l app.kubernetes.io/component=server(?! --field-selector=status.phase=Failed)", up)
+
+
+# ---------------------------------------------------------------------------------------------
+# Sign-up: people sign up themselves with an address at the realm's domains, and wait in
+# /audiocool-signups until an admin of AudioCool lets them in
+
+
+def email_of(kc: FakeKeycloak) -> dict:
+    (email,) = [a for a in kc.profile["attributes"] if a["name"] == "email"]
+    return email
+
+
+@pytest.mark.parametrize("python", PYTHONS)
+def test_signup_gives_a_realm_made_before_it_the_waiting_group_and_the_address_rule(tmp_path, kc, python):
+    del kc.groups["/audiocool-signups"]
+    kc.realm["attributes"] = {"another": "as it was"}
+    kim = kc.add("kim")
+    done = login(tmp_path, kc, "signup", "--domains", "Audiocool.test, example.test", python=python)
+    assert done.returncode == 0, done.stderr
+    # The waiting group, made, and the realm's default group: whoever signs up is put there.
+    waiting = kc.groups["/audiocool-signups"]
+    assert kc.default_groups == [waiting]
+    # Keycloak's update-email action on, as it was otherwise.
+    assert kc.required["UPDATE_EMAIL"]["enabled"] is True and kc.required["UPDATE_EMAIL"]["defaultAction"] is False
+    # The rule on the address, its message naming the domains; the words under the sign-up form's
+    # address field; and the address editable by the person, not through the admin API.
+    email = email_of(kc)
+    assert email["validations"]["pattern"]["error-message"] == "This AudioCool takes addresses at audiocool.test or example.test only."
+    assert email["annotations"] == {"inputHelperTextAfter": "Use your address at audiocool.test or example.test."}
+    assert email["permissions"] == {"view": ["admin", "user"], "edit": ["user"]}
+    # The rest of the profile as it was.
+    assert email["validations"]["email"] == {} and email["validations"]["length"] == {"max": 255}
+    assert [a["name"] for a in kc.profile["attributes"]] == ["username", "email", "firstName"]
+    assert kc.profile["attributes"][0]["permissions"]["edit"] == ["admin", "user"]
+    # Registration on, and the domains in the realm's attribute, beside the attributes it had.
+    assert kc.realm["registrationAllowed"] is True
+    assert kc.realm["attributes"] == {"another": "as it was", "audiocool.signupDomains": "audiocool.test example.test"}
+    # A login made before is where it was.
+    assert kc.member[kim] == {"g-users"}
+    assert "takes sign-ups with an address at audiocool.test or example.test" in done.stdout
+    assert ("Made: the group /audiocool-signups, /audiocool-signups the realm's default group, the update-email action on."
+            in done.stdout)
+    assert "t0ken" not in done.stdout + done.stderr and "the-admins-password" not in done.stdout + done.stderr
+    # Again, as each up.sh run does: nothing more is made, and the rule is the same.
+    again = login(tmp_path, kc, "signup", "--domains", "audiocool.test,example.test", python=python)
+    assert again.returncode == 0, again.stderr
+    assert "Made: nothing." in again.stdout and kc.default_groups == [waiting] and email_of(kc) == email
+
+
+def test_the_address_rule_takes_an_address_at_the_domains_given_and_nowhere_else(tmp_path, kc):
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test,example.test").returncode == 0
+    # Keycloak's pattern validator matches the whole address (Java's Matcher.matches), which
+    # Python's fullmatch does for a pattern of this kind; Keycloak lowers the address first.
+    rule = re.compile(email_of(kc)["validations"]["pattern"]["pattern"])
+    for address in ("pat@audiocool.test", "quinn.o-neil@example.test", "a+b@audiocool.test"):
+        assert rule.fullmatch(address), address
+    for address in ("pat@other.test", "pat@audiocoolxtest", "pat@sub.audiocool.test", "pat@audiocool.test.other",
+                    "pat@example.test@other.test", "@audiocool.test", "pat audiocool.test", "pat@audiocool.test\n",
+                    "pat @audiocool.test", "pat@exampleatest"):
+        assert not rule.fullmatch(address), address
+
+
+def test_signup_without_domains_keeps_the_realms_own_and_with_none_nobody_signs_up(tmp_path, kc):
+    # A kept instance's run of up.sh names no domains: those it has stay.
+    assert login(tmp_path, kc, "signup", "--domains", "example.test").returncode == 0
+    done = login(tmp_path, kc, "signup")
+    assert done.returncode == 0, done.stderr
+    assert kc.realm["attributes"]["audiocool.signupDomains"] == "example.test" and kc.realm["registrationAllowed"] is True
+    assert "with an address at example.test" in done.stdout
+    # A realm that takes no domain: no registration, no rule, no words under the field, and the
+    # waiting group and default group there all the same (a domain added later needs nothing more).
+    del kc.realm["attributes"]
+    done = login(tmp_path, kc, "signup")
+    assert done.returncode == 0, done.stderr
+    assert kc.realm["registrationAllowed"] is False and kc.realm["attributes"]["audiocool.signupDomains"] == ""
+    assert "pattern" not in email_of(kc)["validations"] and "inputHelperTextAfter" not in email_of(kc)["annotations"]
+    assert kc.default_groups == ["g-signups"]
+    assert "takes sign-ups from nobody: it takes no domain (login.sh domains add DOMAIN)" in done.stdout
+
+
+@pytest.mark.parametrize("python", PYTHONS)
+def test_domains_are_said_added_removed_and_set_in_the_running_realm(tmp_path, kc, python):
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test", python=python).returncode == 0
+
+    def rule() -> tuple:
+        email = email_of(kc)
+        return (kc.realm["attributes"]["audiocool.signupDomains"], kc.realm["registrationAllowed"],
+                email["validations"].get("pattern", {}).get("error-message"), email["annotations"].get("inputHelperTextAfter"))
+
+    said = login(tmp_path, kc, "domains", python=python)
+    assert said.returncode == 0 and "The realm audiocool takes sign-ups with an address at audiocool.test." in said.stdout
+    done = login(tmp_path, kc, "domains", "add", "Example.test", "audiocool.test", python=python)
+    assert done.returncode == 0, done.stderr
+    assert rule() == ("audiocool.test example.test", True, "This AudioCool takes addresses at audiocool.test or example.test only.",
+                      "Use your address at audiocool.test or example.test.")
+    assert "at audiocool.test or example.test from now on" in done.stdout
+    assert login(tmp_path, kc, "domains", "remove", "audiocool.test", python=python).returncode == 0
+    assert rule() == ("example.test", True, "This AudioCool takes addresses at example.test only.", "Use your address at example.test.")
+    assert login(tmp_path, kc, "domains", "set", "a.example,b.example", "c.example", python=python).returncode == 0
+    assert rule()[0] == "a.example b.example c.example"
+    assert rule()[2] == "This AudioCool takes addresses at a.example, b.example or c.example only."
+    done = login(tmp_path, kc, "domains", "remove", "a.example", "b.example", "c.example", python=python)
+    assert done.returncode == 0, done.stderr
+    assert rule() == ("", False, None, None) and "nobody can sign up" in done.stdout
+    assert "at no domain: nobody can sign up" in login(tmp_path, kc, "domains", python=python).stdout
+    # The address stays the person's own to change, with or without a domain.
+    assert email_of(kc)["permissions"]["edit"] == ["user"]
+
+
+@pytest.mark.parametrize("given", ["*.example.com", "example", "a-.example", "a_b.example", "example.com/x", "pat@example.com",
+                                   "example..com", "exa mple.com"])
+def test_a_domain_that_isnt_one_is_refused_and_nothing_changes(tmp_path, kc, given):
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test").returncode == 0
+    puts = len(kc.realm_puts)
+    done = login(tmp_path, kc, "domains", "set", given)
+    assert done.returncode == 1 and "isn't a domain" in done.stderr
+    done = login(tmp_path, kc, "signup", "--domains", given)
+    assert done.returncode == 1 and "isn't a domain" in done.stderr
+    assert len(kc.realm_puts) == puts and kc.realm["attributes"]["audiocool.signupDomains"] == "audiocool.test"
+
+
+def test_domains_wants_signup_first_and_says_what_to_change(tmp_path, kc):
+    del kc.groups["/audiocool-signups"]
+    done = login(tmp_path, kc, "domains", "add", "example.test")
+    assert done.returncode == 1 and "has no sign-up yet: login.sh signup puts it in" in done.stderr
+    assert login(tmp_path, kc, "domains", "add").returncode == 1
+    done = login(tmp_path, kc, "domains", "example.test")
+    assert done.returncode == 2 and "choose from add, remove, set" in done.stderr
+    assert not kc.realm_puts
+
+
+def test_signup_says_so_when_keycloak_doesnt_keep_it(tmp_path, kc):
+    kc.keeps_realm_puts = False
+    done = login(tmp_path, kc, "signup", "--domains", "example.test")
+    assert done.returncode == 1 and "didn't keep its sign-up domains as given (example.test)" in done.stderr
+
+
+def test_a_login_made_by_add_isnt_left_waiting(tmp_path, kc):
+    # The realm's default group puts a login made through the admin API in the waiting group too.
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test").returncode == 0
+    assert login(tmp_path, kc, "add", "kim").returncode == 0
+    assert login(tmp_path, kc, "add", "lee", "--admin").returncode == 0
+    assert kc.member[kc.users[next(u for u, r in kc.users.items() if r["username"] == "kim")]["id"]] == {"g-users"}
+    assert kc.member[next(u for u, r in kc.users.items() if r["username"] == "lee")] == {"g-users", "g-admins"}
+
+
+def test_teams_takes_its_clients_service_account_out_of_the_waiting_group(tmp_path, kc):
+    # up.sh runs signup before teams: the client made then has a service account, a login made
+    # after the default group was.
+    teams_state(tmp_path)
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test").returncode == 0
+    done = login(tmp_path, kc, "teams")
+    assert done.returncode == 0, done.stderr
+    assert "g-signups" not in kc.member[ACCOUNT]
+
+
+def test_signup_takes_service_accounts_out_of_the_waiting_group_and_leaves_the_people(tmp_path, kc):
+    assert login(tmp_path, kc, "signup", "--domains", "audiocool.test").returncode == 0
+    # A client made later in Keycloak's console, with a service account; and a person who signed up.
+    kc.clients["c-reports"] = {"id": "c-reports", "clientId": "reports", "serviceAccountsEnabled": True}
+    kc.users["sa-c-reports"] = {"id": "sa-c-reports", "username": "service-account-reports", "enabled": True, "requiredActions": []}
+    kc.member["sa-c-reports"] = {"g-signups"}
+    pat = kc.add("pat")
+    kc.member[pat] = {"g-signups"}
+    done = login(tmp_path, kc, "signup")
+    assert done.returncode == 0, done.stderr
+    assert kc.member["sa-c-reports"] == set() and kc.member[pat] == {"g-signups"}
+    assert "Service accounts taken out of /audiocool-signups: service-account-reports." in done.stdout
+    assert "Service accounts" not in login(tmp_path, kc, "signup").stdout
+
+
+def test_list_says_who_signed_up_and_isnt_let_in(tmp_path, kc):
+    pat = kc.add("pat")
+    kc.member[pat] = {"g-signups"}
+    kc.add("kim")
+    listed = login(tmp_path, kc, "list").stdout
+    assert f"pat  {pat}  on, signed up, not let in (waiting, or turned away in AudioCool)" in listed
+    assert "kim  " in listed and "kim  " + next(u for u, r in kc.users.items() if r["username"] == "kim") + "  on, user" in listed
+
+
+def test_realm_json_fits_keycloaks_columns():
+    # Keycloak keeps a policy's name and description in columns of 255 characters: a longer one
+    # stops its start, as the realm is imported ("Value too long for column").
+    realm = json.loads((KIND / "realm.json").read_text())
+    for client in realm["clients"]:
+        for policy in (client.get("authorizationSettings") or {}).get("policies", []):
+            for key in ("name", "description"):
+                assert len(policy.get(key) or "") <= 255, (policy["name"], key)
+    for group in realm["groups"]:
+        assert len(group["name"]) <= 255
+
+
+def test_realm_json_puts_whoever_signs_up_in_the_waiting_group_and_imports_its_service_accounts():
+    realm = json.loads((KIND / "realm.json").read_text())
+    groups = {g["name"]: g["id"] for g in realm["groups"]}
+    assert realm["defaultGroups"] == ["/audiocool-signups"] and "audiocool-signups" in groups
+    # The permissions on the waiting group name it by realm.json's id.
+    (holder,) = [c for c in realm["clients"] if c["clientId"] == "admin-permissions"]
+    waiting = [p for p in holder["authorizationSettings"]["policies"]
+               if groups["audiocool-signups"] in json.loads(p.get("config", {}).get("resources", "[]"))]
+    assert {p["name"] for p in waiting} == {"sign-up: the people waiting", "sign-up: never the waiting group itself"}
+    # A login imported with the realm gets no default group, a service account Keycloak makes for
+    # a client does: each client's is imported, so that none waits to be let in.
+    accounts = {u["serviceAccountClientId"] for u in realm["users"] if u.get("serviceAccountClientId")}
+    assert accounts == {c["clientId"] for c in realm["clients"] if c.get("serviceAccountsEnabled")
+                        or c.get("authorizationServicesEnabled")}
+    # And the realm.json's sign-up is through login.py, on every run: no registration of its own,
+    # whose domains would be nobody's.
+    assert "registrationAllowed" not in realm
+
+
+@pytest.mark.parametrize("keep, given, wanted", [
+    ("", "", ["--domains", "audiocool.test"]),
+    ("", "example.test", ["--domains", "example.test"]),
+    ("/a/kept/folder", "", []),
+    ("/a/kept/folder", "a.example,b.example", ["--domains", "a.example,b.example"]),
+])
+def test_up_sets_sign_up_on_every_run_a_test_clusters_at_the_kind_realms_domain(tmp_path, keep, given, wanted):
+    up = (KIND / "up.sh").read_text()
+    call = '"$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" signup'
+    assert up.count(call) == 1
+    at = up.index(call)
+    # After Remember me (Keycloak's port answers by then), before the kept instance's block, so on
+    # every run of either, and so before teams, whose permissions name the waiting group.
+    assert up.index('--realm "$REALM" remember') < at < up.index('if [ -n "$KEEP" ]; then', at) < up.index('--realm "$REALM" teams')
+    start, end = up.rindex('signup_domains="$SIGNUP_DOMAINS"', 0, at), up.index("exit 1; }\n", at) + len("exit 1; }\n")
+    # Run as up.sh runs it, with a python3 that writes down what it was given.
+    bin_ = fakes(tmp_path)
+    (bin_ / "python3").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/args"\nexit "${{FAIL:-0}}"\n')
+    (bin_ / "python3").chmod(0o755)
+    script = f'KEEP="{keep}"\n{up[start:end]}\necho done\n'
+    done = bash(script, tmp_path, bin_, AUDIOCOOL_KIND_SIGNUP_DOMAINS=given)
+    assert done.returncode == 0 and done.stdout.strip().endswith("done"), done.stderr
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[0] == "-I" and Path(args[1]).resolve() == (KIND / "login.py").resolve() and args[args.index("signup") - 2] == "--realm"
+    assert args[args.index("signup") + 1:] == wanted
+    # And it stops up.sh if it can't.
+    done = bash(script, tmp_path, bin_, AUDIOCOOL_KIND_SIGNUP_DOMAINS=given, FAIL="1")
+    assert done.returncode == 1 and "deploy/kind/login.sh signup says why" in done.stderr
+    assert "signup" in (KIND / "login.sh").read_text().split("source", 1)[0]

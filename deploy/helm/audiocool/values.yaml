@@ -241,6 +241,18 @@ teams:
   # say). Empty: the issuer's.
   keycloakUrl: ""
 
+# Sign-up: people sign up themselves on the provider's sign-in page, with an address at the
+# deployment's domains (a rule kept at Keycloak, not here), and wait in group until an admin of
+# AudioCool lets them in (Settings, People), which puts them in auth.oidc.usersGroup through the
+# teams client. Until then their browser is shown a page that says so. The README's "Sign-up"
+# says what to set at Keycloak. Off unless enabled, and only with teams (teams.enabled) and the
+# proxy (oauth2Proxy.enabled), which then takes an address nothing has verified.
+signup:
+  enabled: false
+  # The group the realm puts each sign-up in (its default group), as its full path. It has to be
+  # there at Keycloak already.
+  group: /audiocool-signups
+
 # oauth2-proxy signs people in through the provider and forwards each request with its token.
 oauth2Proxy:
   enabled: true

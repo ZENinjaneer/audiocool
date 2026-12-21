@@ -37,6 +37,10 @@ teams:
   enabled: true
   existingSecret: audiocool-teams
   keycloakUrl: http://keycloak.keycloak.svc.cluster.local:28481
+# Sign-up: whoever signs up on the realm's sign-in page (at the domains login.sh signup and
+# domains give it) waits in /audiocool-signups until an admin lets them in.
+signup:
+  enabled: true
 oauth2Proxy:
   existingSecret: audiocool-oauth2-proxy
   # The test realm's client has the groups mapper itself: no "groups" scope to ask for.

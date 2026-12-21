@@ -16,6 +16,13 @@
 #   deploy/kind/login.sh remember      a Remember me box on the realm's sign-in page (up.sh runs it
 #                                      on every run): ticked, a sign-in lasts through 12 hours away
 #                                      and 7 days at most; unticked, 30 minutes and 10 hours
+#   deploy/kind/login.sh signup [--domains D,...]   sign-up's settings in the realm (up.sh runs it on
+#                                      every run): people sign up on the sign-in page with an address
+#                                      at a domain the realm takes, and wait in /audiocool-signups
+#                                      until an admin lets them in (Settings › People in AudioCool)
+#   deploy/kind/login.sh domains [add|remove|set D...]   the domains it takes sign-ups at, said or
+#                                      changed at once (AudioCool needn't start again); none: nobody
+#                                      can sign up
 #   deploy/kind/login.sh teams         the realm's teams as realm.json has them: the parent group,
 #                                      AudioCool's client for Keycloak's admin API and its
 #                                      permissions (up.sh runs it in a kept instance, whose database

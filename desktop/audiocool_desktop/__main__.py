@@ -155,6 +155,24 @@ def main(argv: list[str] | None = None) -> int:
         teams.audit_soon()  # a warning in the log for each group outside the parent with roles the client could hand out
         signin += f"; teams under {team_settings.parent}"
 
+    # Sign-up (signups.py): people who signed up at the provider wait in a group of their own
+    # until an admin lets them in, through the teams client. Settings that are there but wrong, or
+    # without sign-in or teams, stop the server too.
+    signup_settings = None
+    if any(name.startswith("AUDIOCOOL_SIGNUP_") for name in os.environ):
+        if verifier is None or teams is None:
+            print("\nSign-up (AUDIOCOOL_SIGNUP_*) needs sign-in through a provider (AUDIOCOOL_OIDC_*) and the teams client "
+                  "(AUDIOCOOL_TEAMS_*), through which an admin lets people in", file=sys.stderr)
+            return 2
+        from . import signups as sign_up
+
+        try:
+            signup_settings = sign_up.Settings.from_env(os.environ, verifier.settings, teams.settings)
+        except auth.SettingsError as e:
+            print(f"\nCan't take sign-ups: {e}", file=sys.stderr)
+            return 2
+        signin += f"; sign-ups wait in {signup_settings.group}"
+
     # Behind a proxy, with sign-in: the proxies whose X-Forwarded-For is believed (for throttling
     # wrong codes by where they really come from), the address the Pair page gives, where the
     # page's Sign out goes, and how long a person's codes work after a browser sign-in.
@@ -218,13 +236,17 @@ def main(argv: list[str] | None = None) -> int:
     gpuhold.start()
     # Signed in, the server's own library is nobody's: each space picks up its own streams.
     app = App(config, registry, start_worker=verifier is None, recover_streams=verifier is None)
+    signups = None
     if verifier is not None:
         # Everybody's space is opened before the worker starts, so that the jobs queued in each
         # (and the streams it had going) carry on in it (spaces.py).
         from .spaces import Spaces
 
-        Spaces.of_app(app)
+        everybody = Spaces.of_app(app)
         app.jobs.start()
+        if signup_settings is not None:
+            # (Who was turned away is kept in the settings folder, beside the spaces.)
+            signups = sign_up.Signups(signup_settings, teams, everybody, config.home)
     default = registry.get(registry.default_id)
     logging.getLogger("audiocool_desktop.engines").info("Models on offer, from %s: %s", registry.there.describe(),
                                                         ", ".join(registry.offered) or "none")
@@ -250,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
             create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
                        certificate=cert if args.https_self_signed else None, verifier=verifier,
                        **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
-                           "tokens_lapse_days": lapse, "teams": teams} if verifier is not None else {})),
+                           "tokens_lapse_days": lapse, "teams": teams, "signups": signups} if verifier is not None else {})),
             host=args.host, port=args.port, log_level="warning", access_log=False,
             # Signed in, what a proxy says of where a request came from is believed only as
             # AUDIOCOOL_TRUSTED_PROXIES says (server.py), not as uvicorn would on its own.

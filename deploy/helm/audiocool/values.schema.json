@@ -209,6 +209,14 @@
         "keycloakUrl": {"type": "string", "pattern": "^(https?://[^/?#@:\\s][^/?#@\\s]*(/[^?#\\s]*)?)?$", "description": "Keycloak's address as the server reaches it, before /realms. Empty: the issuer's."}
       }
     },
+    "signup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "group": {"type": "string", "pattern": "^(/[^/\\s][^/]*)+/?$", "description": "Keycloak's full group path of the group each sign-up waits in: /audiocool-signups."}
+      }
+    },
     "oauth2Proxy": {
       "type": "object",
       "additionalProperties": false,

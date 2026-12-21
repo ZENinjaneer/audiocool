@@ -205,6 +205,14 @@ svg { flex: none; }
 .account-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .account-btn:focus-visible { border-radius: 50%; }
 .account-btn svg, .account-face svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* For an admin, how many people wait to be let in, on the corner of their initials: it takes no
+   room of the bar's, and goes to the list of them in Settings, People. */
+.account-count {
+  position: absolute; top: -6px; right: -7px; z-index: 1; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; line-height: 1; text-decoration: none;
+  background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--bg);
+}
+.account-count:hover { text-decoration: none; filter: brightness(1.08); }
 .account-pop {
   position: absolute; right: 0; top: calc(100% + 8px); width: min(290px, calc(100vw - 24px)); z-index: 30; padding: 6px;
   background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg);
@@ -1096,6 +1104,8 @@ details[open] > .model-line > svg, details[open] > .person-line > svg { transfor
 .account-top { display: flex; align-items: flex-start; gap: 8px 14px; flex-wrap: wrap; }
 .account-top > .grow { min-width: 200px; }
 .account-acts { gap: 6px; }
+/* Somebody who signed up: their address, which may be long, wraps where it has to. */
+.signup-address { overflow-wrap: anywhere; }
 
 /* ---- teams and sharing (only on a server people sign in to) ----------------------------- */
 

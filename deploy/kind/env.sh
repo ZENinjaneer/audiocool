@@ -74,6 +74,14 @@ ISSUER="http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM"
 # Who may sign in to the realm besides the checks' invented people: logins.json (admin, with the
 # password "password"), or a file of the same shape of one's own (fill-realm.py says what's in it).
 LOGINS="${AUDIOCOOL_KIND_LOGINS:-$KIND_DIR/logins.json}"
+# Sign-up (values.yaml's signup.*; login.sh signup and domains): the domains whose addresses may
+# sign up on the sign-in page, separated by commas, each sign-up then waiting for an admin of
+# AudioCool to let them in. A test cluster's realm takes the kind realm's own invented domain
+# unless this names others; a kept instance's keeps the domains it has (none at first: nobody
+# signs up there until login.sh domains add names one) unless this names some, which up.sh then
+# puts in their place.
+SIGNUP_DOMAINS="${AUDIOCOOL_KIND_SIGNUP_DOMAINS:-}"
+TEST_SIGNUP_DOMAINS=audiocool.test
 # An instance people keep, rather than a test cluster: AUDIOCOOL_KIND_KEEP=/a/folder, chosen when
 # the cluster is made. The library, the settings, the models and Keycloak's own data (its file
 # database, every login and password in it) are then folders there (KEPT, below), which the

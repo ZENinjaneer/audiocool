@@ -26,7 +26,10 @@ below, made for its own App (App.for_person), and the guard hands the request to
 (``request.state.space``). A phone and an agent are let in by their owner's own pairing code or
 agent token too, which takes them to that person's space. What is the server's (its name, the
 model for live text, the summary model) only an admin changes, and the admin's routes
-(``/ui/api/admin/...``) say whose each space is and take a code or a token back.
+(``/ui/api/admin/...``) say whose each space is and take a code or a token back. Where people
+sign up themselves at the provider (signups.py), each waits for an admin, who lets them in or
+turns them away there too; until then their browser is shown a page that says so
+(``waiting_page``), and nothing else.
 
 A meeting its owner shares (sharing.py) is reached by the others at
 ``/ui/api/shared/{space}/{id}``, followed by what follows ``/ui/api/sessions/{id}`` on its
@@ -588,6 +591,38 @@ def refusal_page(message: str, signout: str, status: int = 403, headers: dict | 
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
 
 
+#: The waiting page's style (waiting_page): the refusal's, and its second link plainer than the first.
+_WAITING_STYLE = (_REFUSAL_STYLE + "a+a{margin-left:.5rem;background:none;color:#0969da;box-shadow:inset 0 0 0 1px #d0d7de}"
+                  "@media (prefers-color-scheme:dark){a+a{background:none;color:#58a6ff;box-shadow:inset 0 0 0 1px #30363d}}")
+_WAITING_CSP = (f"default-src 'none'; style-src 'sha256-{base64.b64encode(hashlib.sha256(_WAITING_STYLE.encode()).digest()).decode()}'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def waiting_page(standing: str, signout: str, check_again: str, status: int = 403) -> Response:
+    """The page a browser of somebody who signed up is shown until an admin lets them in
+    (signups.py; ``standing`` is Signups.standing's): that they have signed up and wait, or that an
+    admin has turned them away, with a way to check again (``check_again``: a new sign-in at the
+    provider, which gives a token that names their groups as they are then, and so the app once
+    they are let in) and a way to sign out (as refusal_page's). Like that page, nothing of the
+    app's and nothing of anybody's: no script, no picture, nothing fetched, kept by no cache."""
+    if standing == "turned-away":
+        title, said = ("An admin has turned your sign-up away",
+                       "You can't use this AudioCool. If you think that is a mistake, ask one of its admins: they can still "
+                       "let you in, and Check again then takes you in.")
+    else:
+        title, said = ("You have signed up for AudioCool",
+                       "An admin of this AudioCool has still to let you in. Until one does, nothing of it is shown to you here. "
+                       "Once an admin has let you in, Check again takes you in.")
+    body = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>AudioCool</title><style>{_WAITING_STYLE}</style></head><body><main id="{html.escape(standing, quote=True)}">'
+            f'<h1>{html.escape(title)}</h1><p>{html.escape(said)}</p>'
+            f'<p><a id="check-again" href="{html.escape(check_again, quote=True)}">Check again</a>'
+            f'<a id="sign-out" href="{html.escape(signout, quote=True)}">Sign out</a></p></main></body></html>\n')
+    return Response(body.encode(), status_code=status, media_type="text/html; charset=utf-8", headers={
+        "Cache-Control": "no-store", "Content-Security-Policy": _WAITING_CSP, "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+
 # ---------------------------------------------------------------------------------------------
 
 
@@ -595,7 +630,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                certificate: Path | None = None, verifier: Verifier | None = None, spaces: Spaces | None = None,
                space: Space | None = None, trusted_proxies: str | Iterable[str] = (), public_address: str | None = None,
                signout: str | None = None, tokens_lapse_days: float | None = None, teams: Any = None,
-               peers: Callable[[Space], FastAPI] | None = None) -> FastAPI:
+               peers: Callable[[Space], FastAPI] | None = None, signups: Any = None) -> FastAPI:
     """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
     server is reached by; ``https`` says the server is started with a certificate, and
     ``certificate`` is that certificate's file where it was made here (self-signed), for an
@@ -612,7 +647,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     ``teams`` the teams kept in the provider's groups (teams.Teams, None while they are off),
     whose routes the signed-in server has, and which each space's routes are given too. ``peers``,
     for a space's routes, gives the routes of another space, whose meetings shared with this one's
-    person its agents read (sharing.py)."""
+    person its agents read (sharing.py). ``signups`` are the people who signed up at the provider
+    and wait for an admin (signups.Signups, None while sign-up is off): the guard shows them the
+    waiting page, the signed-in server has the admins' routes, and each space's routes tell an
+    admin's page how many wait."""
     trusted = trusted_networks(trusted_proxies)
     public_address = fixed_address(public_address)
     signout = signout_address(signout)
@@ -785,13 +823,25 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # The provider says they are no longer in the users group: their phone's code and
                 # their agents' token stop now, not when the days run out (spaces.py).
                 await run_in_threadpool(spaces.refused, e.identity)
+            # Somebody who signed up and waits for an admin, or was turned away (signups.py), is
+            # refused as anybody in neither group is, in words of their own.
+            standing = await run_in_threadpool(signups.standing, e.identity) \
+                if isinstance(e, auth.NotAllowed) and signups is not None else None
             if isinstance(e, auth.NotAllowed) and not machine and not path.startswith(("/ui/api/", "/static/")) \
                     and request.method in ("GET", "HEAD") and wants_page(request.headers):
                 # A browser's page: the refusal says the same, and gives a way to sign out (with
                 # it, the sessions the refused person holds at the proxy and the provider end, so
                 # that the next person on that browser can sign in). Everything else, the static
                 # files among them, keeps its answer.
+                if standing is not None:
+                    from .signups import CHECK_AGAIN
+
+                    return waiting_page(standing, signout, CHECK_AGAIN, e.status)
                 return refusal_page(e.public, signout, e.status)
+            if standing is not None:
+                from .signups import TURNED_AWAY, WAITING
+
+                return refuse(path, e.status, TURNED_AWAY if standing == "turned-away" else WAITING)
             return refuse(path, e.status, e.public, {"WWW-Authenticate": 'Bearer error="invalid_token"'} if e.status == 401 else None)
         except Exception as e:  # noqa: BLE001 (a surprise is a refusal, in one line, never a 500 with a traceback)
             log.warning("Refused %s %s: checking its token failed (%s: %s)", request.method, path[:200], type(e).__name__, str(e)[:80])
@@ -921,8 +971,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         signed_in_routes(api, spaces, lambda each, peers: create_app(each.app, port=port, remote_ui=remote_ui, hosts=hosts, https=https,
                                                                       certificate=certificate, space=each, spaces=spaces,
                                                                       public_address=public_address, signout=signout, teams=teams,
-                                                                      peers=peers),
-                         teams)
+                                                                      peers=peers, signups=signups),
+                         teams, signups)
         return api
 
     def entry_or_404(sid: str) -> Entry:
@@ -1304,7 +1354,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 "codesLapseAt": spaces.lapses_at(space) if spaces is not None else None,
                 # Their groups, as their token names them, which a meeting may be shared with:
                 # [{"path", "name", "team", "owner", "users", "admins"}] (sharing.groups_shown).
-                "groups": groups}
+                "groups": groups,
+                # For an admin, with sign-up on: how many people signed up and wait for an admin to
+                # let them in (None until Keycloak has been asked; signups.Signups.count).
+                **({"signUps": signups.count()} if signups is not None and who.admin else {})}
 
     def public_url(request: Request) -> str:
         """The address a request reached the server by: its Host, and https where the proxy in
@@ -2518,12 +2571,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     return api
 
 
-def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None) -> None:
+def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=None) -> None:
     """The routes of a server people sign in to, behind its guard: what is shared with the person
     a request is from; an admin's, which say whose each space is and take its pairing code or
-    agent token back (never showing either, nor what is in the space); the teams' when there are
-    ``teams`` (teams.py); and then everything else, which is answered by the routes of the space
-    of whoever the request is from, or of a meeting's owner for those it is shared with
+    agent token back (never showing either, nor what is in the space), and with ``signups``
+    (signups.py) list the people who signed up and let them in or turn them away; the teams' when
+    there are ``teams`` (teams.py); and then everything else, which is answered by the routes of
+    the space of whoever the request is from, or of a meeting's owner for those it is shared with
     (``build(space, peers)`` makes a space's, once for each, ``peers`` giving the others';
     _SpaceRoutes)."""
 
@@ -2580,6 +2634,10 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None) -> None:
             raise NotFound("no such account")
         return {"accounts": spaces.accounts()}
 
+    if signups is not None:
+        from .signups import routes as signups_routes
+
+        signups_routes(api, signups, refused)
     if teams is not None:
         from .teams import routes as teams_routes
 

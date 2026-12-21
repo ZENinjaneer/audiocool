@@ -131,6 +131,11 @@ spec:
             {{- with $v.teams.keycloakUrl }}
             - {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL, value: {{ . | quote }}}
             {{- end }}
+            {{- if $v.signup.enabled }}
+            # Sign-up: who signs up waits in this group until an admin lets them in, through the
+            # teams client (the README's "Sign-up").
+            - {name: AUDIOCOOL_SIGNUP_GROUP, value: {{ required "signup.group is required" $v.signup.group | quote }}}
+            {{- end }}
             {{- end }}
             {{- end }}
             # The address the Pair page shows the phone.

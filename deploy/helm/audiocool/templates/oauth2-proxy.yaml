@@ -65,6 +65,18 @@ spec:
             # the users group reaches the server, which stops their phone's code and agents' token
             # at once (app.tokensLapseDays); refused at the proxy, it never would.
             - --email-domain=*
+            {{- if $v.signup.enabled }}
+            {{- $unverified := false }}
+            {{- range $p.extraArgs }}
+            {{- if hasPrefix "--insecure-oidc-allow-unverified-email" (toString .) }}{{ $unverified = true }}{{ end }}
+            {{- end }}
+            {{- if not $unverified }}
+            # Nothing mails a sign-up, so their address is unverified, which the proxy turns away by
+            # default: nothing here goes by address (the server checks the groups, and an admin lets
+            # each sign-up in), so it takes one.
+            - --insecure-oidc-allow-unverified-email=true
+            {{- end }}
+            {{- end }}
             - {{ printf "--redirect-url=%s" (default (printf "%s://%s/oauth2/callback" $scheme $v.host) $p.redirectUrl) | quote }}
             - {{ printf "--whitelist-domain=%s" $v.host | quote }}
             - --cookie-secure={{ $v.https }}

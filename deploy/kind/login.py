@@ -9,6 +9,8 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... unlock NAME [NAME ...]
     python3 -I login.py ... guard
     python3 -I login.py ... remember
+    python3 -I login.py ... signup [--domains DOMAIN[,DOMAIN...]]
+    python3 -I login.py ... domains [add|remove|set DOMAIN ...]
     python3 -I login.py ... teams [--realm-file FILE]
     python3 -I login.py ... rename --from OLD [--check]
 
@@ -37,6 +39,31 @@ have it, through 30 minutes away (no AudioCool page open, or the computer asleep
 hours at most, which it leaves as they are. up.sh runs it on every run, of a test cluster as of a
 kept instance: through the admin API, as for ``guard``, so that a database made before it has it
 too, and so that realm.json, whose sum starts Keycloak again when it changes, stays as it was.
+
+``signup`` puts sign-up's settings into the realm (the chart's ``signup.*``; its README,
+"Sign-up"): people sign up themselves on the sign-in page with an address at one of the domains
+the realm takes, and wait in the group /audiocool-signups until an admin of AudioCool lets them in
+(AudioCool puts them in the users group then, through its teams client). So: that group, made if
+the realm hasn't it, and the realm's default group, which every login made after it is put in (a
+sign-up, and a login made through the admin API: ``add`` takes its own out again); the address
+rule, a pattern of the declarative user profile on the address, with a message that names the
+domains, and words under the sign-up form's address field that name them before anybody is
+refused; the address editable by the person only, not through the admin API (so the rule never
+stops ``off`` or ``on`` for a login whose address is at another domain), and Keycloak's update-email
+action on (so that a login's address is theirs to change only through it, and the rule never asks
+a login made before it to change one at sign-in: Keycloak 26.8 doesn't check an address that
+can't be changed where it is shown); registration on while the realm takes some domain, and off
+while it takes none; and the service accounts of the realm's clients taken out of the waiting
+group, which a client made after it would otherwise be in. The domains are kept in a realm
+attribute (audiocool.signupDomains); ``--domains`` replaces them, and without it the realm's own
+stay. up.sh runs it on every run, as for ``remember``: a test cluster's with the kind realm's
+domain (audiocool.test), a kept instance's with what AUDIOCOOL_KIND_SIGNUP_DOMAINS names, or none
+(its realm's stay). The permissions that let the teams client let people in are realm.json's,
+which a kept instance gets from ``teams``.
+
+``domains`` says which domains the realm takes sign-ups at, and with ``add``, ``remove`` or
+``set`` changes them at once, in the realm's running Keycloak: AudioCool is told of none of them,
+so it needn't start again. With none left, nobody can sign up.
 
 ``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``; its README,
 "Teams"): the realm's fine-grained admin permissions on, the parent group /audiocool-teams,
@@ -97,6 +124,15 @@ USERS_GROUP, ADMINS_GROUP = "/audiocool-users", "/audiocool-admins"
 #: client for Keycloak's admin API (the chart's teams.clientId); and Keycloak's own client of the
 #: realm's fine-grained admin permissions, which holds them.
 TEAMS_GROUP, TEAMS_CLIENT, PERMISSIONS_CLIENT = "/audiocool-teams", "audiocool-teams", "admin-permissions"
+#: Sign-up (``signup``, ``domains``): the group of the people who signed up and wait for an admin of
+#: AudioCool (realm.json's, and the chart's signup.group by default), the realm attribute that keeps
+#: the domains whose addresses may sign up, Keycloak's update-email action, and the annotation of
+#: the user profile whose words the sign-up form shows under the address field.
+SIGNUP_GROUP, DOMAINS_ATTRIBUTE, UPDATE_EMAIL = "/audiocool-signups", "audiocool.signupDomains", "UPDATE_EMAIL"
+HINT = "inputHelperTextAfter"
+#: A domain as ``domains`` takes it: a name of letters, digits and hyphens in two parts or more,
+#: lower case (Keycloak keeps addresses so), with no wildcard.
+DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 #: The realm's own command-line client, and what of it realm.json sets so that nobody signs in at it.
 ADMIN_CLI = "admin-cli"
 CLOSED = ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled")
@@ -218,6 +254,9 @@ def add(kc: Keycloak, username: str, admin: bool, out: Path) -> None:
     try:
         for gid in ids:
             kc.call("PUT", f"/users/{made['id']}/groups/{gid}")
+        # A realm with sign-up puts every new login in the waiting group (its default group): a
+        # login made here is let in already, and isn't one that signed up.
+        out_of_waiting(kc, made["id"])
         give_password(kc, made, out)
     except BaseException:
         kc.call("DELETE", f"/users/{made['id']}", want=(204, 404))
@@ -300,6 +339,151 @@ def remember(kc: Keycloak) -> None:
           f"unticked, through {span(idle)} away and {span(most)} at most.")
 
 
+def domain_list(text: str) -> list[str]:
+    """Domains given as one argument or several (``a.test,b.test`` or ``a.test b.test``), each
+    checked (DOMAIN) and in lower case, each once, in the order given. Raises Failed for one that
+    isn't a domain."""
+    found: list[str] = []
+    for part in re.split(r"[,\s]+", text.strip().lower()):
+        if not part:
+            continue
+        if not DOMAIN.fullmatch(part):
+            raise Failed(f"{part!r} isn't a domain (such as example.com: letters, digits and hyphens, and a dot between parts)")
+        if part not in found:
+            found.append(part)
+    return found
+
+
+def domains_in_words(domains: list[str]) -> str:
+    """'a.test', 'a.test or b.test', 'a.test, b.test or c.test'."""
+    return domains[0] if len(domains) == 1 else ", ".join(domains[:-1]) + " or " + domains[-1]
+
+
+def address_rule(domains: list[str]) -> dict:
+    """The user profile's pattern for an address at one of ``domains``, with the words a refused
+    address is shown. A domain is letters, digits, hyphens and dots (``DOMAIN``), so escaping its
+    dots is enough; Keycloak lowers an address before it checks it (Pat@AudioCool.TEST is taken as
+    pat@audiocool.test). The words are the message itself, not a key of the theme's, as they name
+    the deployment's own domains."""
+    return {"pattern": r"^[^@\s]+@(" + "|".join(d.replace(".", r"\.") for d in domains) + r")$",
+            "error-message": f"This AudioCool takes addresses at {domains_in_words(domains)} only."}
+
+
+def address_hint(domains: list[str]) -> str:
+    """The words under the address field of the sign-up form (the email attribute's
+    ``inputHelperTextAfter`` annotation), naming the domains before anybody is refused."""
+    return f"Use your address at {domains_in_words(domains)}."
+
+
+def signup_domains(kc: Keycloak) -> list[str]:
+    """The domains the realm takes sign-ups at, as its attribute keeps them."""
+    text = (kc.call("GET", "").get("attributes") or {}).get(DOMAINS_ATTRIBUTE) or ""
+    return [d for d in text.split() if DOMAIN.fullmatch(d)]
+
+
+def put_domains(kc: Keycloak, domains: list[str]) -> None:
+    """The address rule and registration as ``domains`` say (the module's docstring, ``signup``),
+    and the domains kept in the realm's attribute; checked as the realm then has them."""
+    profile = kc.call("GET", "/users/profile")
+    email = next((a for a in profile.get("attributes", []) if a.get("name") == "email"), None)
+    if email is None:
+        raise Failed(f"the realm {kc.realm}'s user profile has no email attribute")
+    # The person may change their own address (through the update-email page, held to the rule);
+    # the admin API may not, so that it never checks the address of a login it switches on or off.
+    email.setdefault("permissions", {}).update(edit=["user"])
+    validations = email.setdefault("validations", {})
+    annotations = email.setdefault("annotations", {})
+    if domains:
+        validations["pattern"] = address_rule(domains)
+        annotations[HINT] = address_hint(domains)
+    else:
+        validations.pop("pattern", None)
+        annotations.pop(HINT, None)
+    kc.call("PUT", "/users/profile", profile)
+    kc.call("PUT", "", {"registrationAllowed": bool(domains), "attributes": {DOMAINS_ATTRIBUTE: " ".join(domains)}})
+    realm = kc.call("GET", "")
+    shown = next((a for a in kc.call("GET", "/users/profile").get("attributes", []) if a.get("name") == "email"), {})
+    rule = (shown.get("validations") or {}).get("pattern")
+    hint = (shown.get("annotations") or {}).get(HINT)
+    if realm.get("registrationAllowed") != bool(domains) or signup_domains(kc) != domains \
+            or (rule, hint) != ((address_rule(domains), address_hint(domains)) if domains else (None, None)):
+        raise Failed(f"the realm {kc.realm} didn't keep its sign-up domains as given ({', '.join(domains) or 'none'})")
+
+
+def out_of_waiting(kc: Keycloak, user: str) -> None:
+    """A login taken out of the waiting group, where the realm has it: its default group puts
+    every login made after it there, a login made here and a client's service account too."""
+    waiting = kc.group(SIGNUP_GROUP)
+    if waiting is not None:
+        kc.call("DELETE", f"/users/{user}/groups/{waiting['id']}", want=(204, 404))
+
+
+def service_accounts(kc: Keycloak) -> set[str]:
+    """The ids of the service accounts of the realm's clients (their users)."""
+    found = set()
+    for client in kc.call("GET", "/clients?max=1000"):
+        if client.get("serviceAccountsEnabled"):
+            user = kc.call("GET", f"/clients/{client['id']}/service-account-user", want=(200, 404))
+            if isinstance(user, dict) and user.get("id"):
+                found.add(user["id"])
+    return found
+
+
+def signup(kc: Keycloak, domains: list[str] | None) -> None:
+    """Sign-up's settings in the realm ``kc`` keeps, with ``domains`` (None: the realm's own): see
+    the module's docstring. What is there already is left as it is, so a second run changes
+    nothing."""
+    made = []
+    group = kc.group(SIGNUP_GROUP)
+    if group is None:
+        kc.call("POST", "/groups", {"name": SIGNUP_GROUP.lstrip("/")})
+        group = kc.group(SIGNUP_GROUP)
+        if group is None:
+            raise Failed(f"the realm {kc.realm} didn't keep the group {SIGNUP_GROUP}")
+        made.append(f"the group {SIGNUP_GROUP}")
+    if SIGNUP_GROUP not in {g.get("path") for g in kc.call("GET", "/default-groups")}:
+        kc.call("PUT", f"/default-groups/{group['id']}")
+        made.append(f"{SIGNUP_GROUP} the realm's default group")
+    action = kc.call("GET", f"/authentication/required-actions/{UPDATE_EMAIL}", want=(200, 404))
+    if not isinstance(action, dict):
+        raise Failed(f"the realm {kc.realm}'s Keycloak has no update-email action ({UPDATE_EMAIL}): the address rule needs it")
+    if not action.get("enabled"):
+        kc.call("PUT", f"/authentication/required-actions/{UPDATE_EMAIL}", dict(action, enabled=True))
+        made.append("the update-email action on")
+    domains = signup_domains(kc) if domains is None else domains
+    put_domains(kc, domains)
+    # Every login made after the waiting group became the default one is in it, a client's service
+    # account too; nobody signs in as one, and AudioCool's admins aren't to be asked to let one in.
+    accounts, out = service_accounts(kc), []
+    for member in kc.call("GET", f"/groups/{group['id']}/members?max=1000"):
+        if member.get("id") in accounts:
+            kc.call("DELETE", f"/users/{member['id']}/groups/{group['id']}")
+            out.append(member.get("username") or member["id"])
+    print(f"The realm {kc.realm} takes sign-ups "
+          + (f"with an address at {domains_in_words(domains)}" if domains else "from nobody: it takes no domain (login.sh domains add DOMAIN)")
+          + f"; people who sign up wait in {SIGNUP_GROUP} for an admin of AudioCool to let them in. "
+          f"Made: {', '.join(made) or 'nothing'}." + (f" Service accounts taken out of {SIGNUP_GROUP}: {', '.join(out)}." if out else ""))
+
+
+def domains(kc: Keycloak, how: str | None, given: list[str]) -> None:
+    """The domains the realm takes sign-ups at: said, or with ``how`` (add, remove, set) changed."""
+    now = signup_domains(kc)
+    if how is None:
+        print(f"The realm {kc.realm} takes sign-ups with an address at {domains_in_words(now)}." if now else
+              f"The realm {kc.realm} takes sign-ups at no domain: nobody can sign up (login.sh domains add DOMAIN).")
+        return
+    if kc.group(SIGNUP_GROUP) is None:
+        raise Failed(f"the realm {kc.realm} has no sign-up yet: login.sh signup puts it in (up.sh runs it)")
+    wanted = domain_list(" ".join(given))
+    if how == "add":
+        wanted = now + [d for d in wanted if d not in now]
+    elif how == "remove":
+        wanted = [d for d in now if d not in wanted]
+    put_domains(kc, wanted)
+    print(f"The realm {kc.realm} takes sign-ups with an address at {domains_in_words(wanted)} from now on." if wanted else
+          f"The realm {kc.realm} takes sign-ups at no domain from now on: nobody can sign up.")
+
+
 def locked(kc: Keycloak, uid: str) -> bool:
     status = kc.call("GET", f"/attack-detection/brute-force/users/{uid}", want=(200, 404)) or {}
     return bool(status.get("disabled"))
@@ -317,7 +501,8 @@ def listed(kc: Keycloak) -> None:
     for user in sorted(kc.call("GET", "/users?max=1000"), key=lambda u: u.get("username", "")):
         groups = kc.groups_of(user["id"])
         flags = ["on" if user.get("enabled") else "off",
-                 "admin" if ADMINS_GROUP in groups else "user" if USERS_GROUP in groups else "not a user of AudioCool"]
+                 "admin" if ADMINS_GROUP in groups else "user" if USERS_GROUP in groups else
+                 "signed up, not let in (waiting, or turned away in AudioCool)" if SIGNUP_GROUP in groups else "not a user of AudioCool"]
         if user.get("requiredActions"):
             flags.append("first sign-in to come" if "UPDATE_PASSWORD" in user["requiredActions"] else "asked at next sign-in: " + ",".join(user["requiredActions"]))
         if locked(kc, user["id"]):
@@ -365,6 +550,9 @@ def teams(kc: Keycloak, realm: dict, secret: str) -> None:
     else:
         kc.call("PUT", f"/clients/{client['id']}", dict(rep, id=client["id"]))
         again.append(f"the client {TEAMS_CLIENT}")
+    # Its service account, made with it, is in the waiting group where sign-up's default group was
+    # there first (login.sh signup): it signs nobody up.
+    out_of_waiting(kc, kc.call("GET", f"/clients/{client['id']}/service-account-user")["id"])
     # Its tokens need the scopes realm.json gives it (kc-admin-api: Keycloak's admin API takes no
     # token without that audience), which a client made through the admin API may not get.
     have = {s.get("name") for s in kc.call("GET", f"/clients/{client['id']}/default-client-scopes")}
@@ -518,6 +706,11 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("usernames", nargs="+")
     sub.add_parser("guard", help="the realm's brute-force detection on (up.sh, in a kept instance)")
     sub.add_parser("remember", help="a Remember me box on the realm's sign-in page (up.sh, on every run)")
+    g = sub.add_parser("signup", help="sign-up's settings in the realm (up.sh, on every run)")
+    g.add_argument("--domains", help="the domains whose addresses may sign up, comma-separated (none given: the realm's own stay; '' for none)")
+    d = sub.add_parser("domains", help="the domains the realm takes sign-ups at: said, added, removed or set")
+    d.add_argument("how", nargs="?", choices=("add", "remove", "set"))
+    d.add_argument("given", nargs="*", metavar="DOMAIN")
     t = sub.add_parser("teams", help="the realm's teams as realm.json has them (up.sh, in a kept instance)")
     t.add_argument("--realm-file", type=Path, help="the realm as fill-realm.py filled it (STATE/realm.json)")
     n = sub.add_parser("rename", help="the realm called --from given the name --realm (rename-realm.sh)")
@@ -548,6 +741,12 @@ def main(argv: list[str] | None = None) -> int:
             guard(kc)
         elif args.what == "remember":
             remember(kc)
+        elif args.what == "signup":
+            signup(kc, None if args.domains is None else domain_list(args.domains))
+        elif args.what == "domains":
+            if args.how in ("add", "remove") and not args.given:
+                raise Failed(f"say which domains to {args.how}")
+            domains(kc, args.how, args.given)
         elif args.what == "teams":
             try:
                 realm = json.loads((args.realm_file or args.state / "realm.json").read_text(encoding="utf-8"))

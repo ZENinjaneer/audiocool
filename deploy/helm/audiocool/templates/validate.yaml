@@ -124,6 +124,30 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- if hasPrefix "AUDIOCOOL_TEAMS_" (toString .name) -}}
 {{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (set teams.*: the server keeps teams with every one of them, or none)" (toString .name)) -}}
 {{- end -}}
+{{- if hasPrefix "AUDIOCOOL_SIGNUP_" (toString .name) -}}
+{{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (set signup.*)" (toString .name)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Sign-up: an admin's Let in puts a person waiting in the users group through the teams
+     client, and the waiting page's Check again is a new sign-in at the proxy. The waiting group
+     is none of the groups that let people in or that teams are made in. */ -}}
+{{- if $v.signup.enabled -}}
+{{- if not $v.teams.enabled -}}
+{{- $errors = append $errors "signup.enabled needs teams (teams.enabled): an admin's Let in puts the person in the users group through the teams client" -}}
+{{- end -}}
+{{- if not $v.oauth2Proxy.enabled -}}
+{{- $errors = append $errors "signup.enabled needs the proxy (oauth2Proxy.enabled): the waiting page's Check again is a new sign-in there" -}}
+{{- end -}}
+{{- $waiting := trimSuffix "/" (toString $v.signup.group) -}}
+{{- if not $waiting -}}
+{{- $errors = append $errors "signup.group is required: the group the realm puts each sign-up in, as its full path" -}}
+{{- end -}}
+{{- range $name, $group := dict "auth.oidc.usersGroup" $v.auth.oidc.usersGroup "auth.oidc.adminsGroup" $v.auth.oidc.adminsGroup "teams.parentGroup" $v.teams.parentGroup -}}
+{{- $group = trimSuffix "/" (toString $group) -}}
+{{- if and $group $waiting (or (eq $group $waiting) (hasPrefix (printf "%s/" $waiting) $group) (hasPrefix (printf "%s/" $group) $waiting)) -}}
+{{- $errors = append $errors (printf "signup.group %s can't be %s (%s), nor be above or under it: a sign-up would be let in, an admin, or on a team at once" $waiting $name $group) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* Teams are groups at the provider, which the server changes through Keycloak's admin API
      with a client of its own: never the users or admins group, nor one above or under them. */ -}}

@@ -259,6 +259,17 @@ for try in $(seq 30); do
   [ "$try" -lt 30 ] || { echo "The realm's Remember me couldn't be set: deploy/kind/login.sh remember says why." >&2; exit 1; }
   sleep 2
 done
+# Sign-up (values.yaml's signup.*): people sign up on the sign-in page with an address at one of
+# the realm's domains, and wait in /audiocool-signups until an admin of AudioCool lets them in.
+# Set on every run through the admin API, as Remember me is, and before teams below, whose
+# permissions name the waiting group: a test cluster's realm with the kind realm's domain, a kept
+# instance's with its own unless AUDIOCOOL_KIND_SIGNUP_DOMAINS names some (env.sh). login.sh
+# domains changes them while it runs. (Keycloak's port answers by now: Remember me was set.)
+signup_domains="$SIGNUP_DOMAINS"
+[ -n "$signup_domains" ] || [ -n "$KEEP" ] || signup_domains="$TEST_SIGNUP_DOMAINS"
+python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" signup \
+  ${signup_domains:+--domains "$signup_domains"} \
+  || { echo "The realm's sign-up couldn't be set: deploy/kind/login.sh signup says why." >&2; exit 1; }
 if [ -n "$KEEP" ]; then
   # A kept instance is reached over a network: its realm locks a login out for a while after
   # repeated wrong passwords (Keycloak's brute-force detection, at its default thresholds, never

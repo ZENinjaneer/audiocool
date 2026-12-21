@@ -375,6 +375,7 @@
     // (Teams are only on a server people sign in to, and so is the menu of a person's account.)
     $('#teams-nav').hidden = !INFO.signedIn;
     drawAccount(INFO.signedIn);
+    drawSignupCount(INFO.signedIn);
     return INFO;
   }
   // (Once at the start as well: signed in, what anybody else kept in this browser goes as soon
@@ -769,7 +770,31 @@
       </div>`;
   }
 
+  /** How many people the count beside the menu of an admin's account shows (``me``: ``signedIn``
+   * of /info): those who signed up themselves and wait for an admin to let them in, where the
+   * server takes sign-ups (Settings › People lists them). 0, and no count, for anybody who isn't
+   * an admin, where nobody waits, and while the server hasn't the number yet (null). */
+  function signupCount(me) {
+    return me && me.admin && Number.isInteger(me.signUps) && me.signUps > 0 ? me.signUps : 0;
+  }
+  /** The count's words, for its label and its title: "1 person waits to be let in". */
+  function signupCountWords(n) {
+    return `${n} ${n === 1 ? 'person waits' : 'people wait'} to be let in`;
+  }
+
   const accountBox = $('#account-box'), accountBtn = $('#account-btn'), accountPop = $('#account-pop');
+  const signupBadge = $('#signup-count');
+  /** Draws the count beside the account's button (signupCount), a way to Settings › People, or
+   * hides it. It is apart from the menu, which isn't drawn again for it. */
+  function drawSignupCount(me) {
+    const n = signupCount(me);
+    signupBadge.hidden = !n;
+    signupBadge.textContent = n > 99 ? '99+' : n ? String(n) : '';
+    if (n) {
+      signupBadge.setAttribute('aria-label', `${signupCountWords(n)}: Settings, People`);
+      signupBadge.title = signupCountWords(n);
+    }
+  }
   /** What the account's menu was last drawn from. It is drawn again only when that changes: the
    * server is asked every few seconds, and the keyboard's place in the menu would go each time. */
   let accountDrawn = '';
@@ -851,6 +876,7 @@
     if (inside) accountBtn.focus();
   }, true);
   document.addEventListener('click', (e) => { if (!accountPop.hidden && !accountBox.contains(e.target)) openAccount(false); });
+  signupBadge.addEventListener('click', () => openAccount(false));
   accountBox.addEventListener('focusout', (e) => { if (!accountPop.hidden && e.relatedTarget && !accountBox.contains(e.relatedTarget)) openAccount(false); });
 
   // ---------------------------------------------------------------------------------------
@@ -4430,6 +4456,27 @@
       `Last signed in through the browser: ${typeof a.browserAt === 'number' ? fmtDate(a.browserAt) : 'never; counted from when their space was made'}. Each sign-in through the browser puts that off.`];
   }
 
+  /** The card of Settings › People that lists the people who signed up themselves (``list``: of
+   * /ui/api/admin/signups), for an admin: who waits to be let in, oldest first, each with their
+   * name, address and when they signed up, and Let in and Turn away; then who was turned away,
+   * with when and by whom, and Let in. ``opened``: the ids of the folds that are open (foldHint's). */
+  function signupsCard(list, opened = []) {
+    const waiting = (list && Array.isArray(list.waiting) && list.waiting) || [], away = (list && Array.isArray(list.turnedAway) && list.turnedAway) || [];
+    const line = (p, turned) => html`<div class="account signup" data-signup-of="${p.id}">
+        <div class="account-top"><div class="grow"><div><strong>${p.name || p.username}</strong>${p.name ? html` <span class="muted small">${p.username}</span>` : ''}</div>
+            <div class="muted small">${p.email ? html`<span class="signup-address">${p.email}</span> · ` : ''}${turned
+              ? `Turned away${typeof p.at === 'number' ? ` on ${fmtDateTime(p.at)}` : ''}${p.by ? ` by ${p.by}` : ''}`
+              : `Signed up${typeof p.createdAt === 'number' ? ` on ${fmtDateTime(p.createdAt)}` : ''}`}</div></div>
+          <div class="row wrap account-acts"><button class="btn sm primary" type="button" data-let-in="${p.id}">Let in…</button>
+            ${turned ? '' : html`<button class="btn sm danger" type="button" data-turn-away="${p.id}">Turn away…</button>`}</div></div></div>`;
+    return html`<div><h2>Waiting to be let in</h2>
+        ${foldHint('signups', 'People who sign up themselves wait here until an admin lets them in.',
+          'Nothing has checked that an address is theirs, so let in only somebody you know. Let in puts them in the users group: they are in at their next sign-in, which the page they wait on has a way to (Check again). Turn away keeps them out and tells them so; they are listed under Turned away, and can still be let in from there.',
+          opened.includes('signups'))}</div>
+      ${waiting.length ? html`<div class="accounts" id="signups-waiting">${waiting.map((p) => line(p, false))}</div>` : html`<p class="muted small" id="signups-waiting">Nobody is waiting.</p>`}
+      ${away.length ? html`<div><h3>Turned away</h3><div class="accounts" id="signups-away">${away.map((p) => line(p, true))}</div></div>` : ''}`;
+  }
+
   /** When the signed-in person's codes lapse (ms), from what the server said of them; null otherwise. */
   const codesLapseAt = (...from) => {
     for (const x of from) if (x && x.signedIn && typeof x.signedIn.codesLapseAt === 'number') return x.signedIn.codesLapseAt;
@@ -4933,7 +4980,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
             <div class="card card-pad stack" id="phone"></div>
             <div class="card card-pad stack" id="agents"></div>
           </section>
-          ${me && me.admin ? html`<section class="settings-section" data-section="people" hidden><div class="card card-pad stack" id="accounts"></div></section>` : ''}
+          ${me && me.admin ? html`<section class="settings-section" data-section="people" hidden>${Object.prototype.hasOwnProperty.call(me, 'signUps') ? html`<div class="card card-pad stack" id="signups"></div>` : ''}<div class="card card-pad stack" id="accounts"></div></section>` : ''}
           <section class="settings-section" data-section="about" hidden>
             <form class="card card-pad stack" id="about-form" data-save="about">
               <div class="field"><label for="name">Computer name</label>
@@ -5400,6 +5447,37 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         ${key === (me && me.key) ? '' : html`<p class="muted small">Opening one is shown to its owner, with your name and when.</p>`}`;
     };
     renderAccounts();
+    // An admin's, where people sign up themselves: who waits to be let in, and who was turned
+    // away (signupsCard). Each Let in or Turn away is asked first, and the count beside the
+    // account's menu is asked for again after it.
+    const renderSignups = async (given) => {
+      const box = $('#signups', el);
+      if (!box || !document.body.contains(box)) return;
+      let list = given;
+      if (!list) {
+        try { list = await api('/admin/signups'); } catch (err) {
+          box.innerHTML = out(html`<div><h2>Waiting to be let in</h2></div><p class="err-text small" id="signups-error">${err.message}</p>`);
+          return;
+        }
+      }
+      box.innerHTML = out(signupsCard(list, [...opened]));
+      const people = [...(list.waiting || []), ...(list.turnedAway || [])];
+      const named = (id) => { const p = people.find((x) => x.id === id) || {}; return `${p.name || p.username || 'them'}${p.email ? ` (${p.email})` : ''}`; };
+      const act = (attr, path, ask, said) => $$(`[data-${attr}]`, box).forEach((b) => b.addEventListener('click', async () => {
+        const id = b.getAttribute(`data-${attr}`);
+        if (!confirm(ask(named(id)))) return;
+        b.disabled = true;
+        try {
+          const res = await api(`/admin/signups/${encodeURIComponent(id)}/${path}`, { method: 'POST' });
+          toast(said);
+          renderSignups(res);
+        } catch (err) { toast(err.message, 'err'); renderSignups(); }
+        loadInfo().catch(() => { /* the count is asked for again in a moment */ });
+      }));
+      act('let-in', 'let-in', (who) => `Let ${who} in? Nothing has checked that the address is theirs. They can use this AudioCool from their next sign-in.`, 'Let in');
+      act('turn-away', 'turn-away', (who) => `Turn ${who} away? They are told so, and stay listed here, where they can still be let in.`, 'Turned away');
+    };
+    renderSignups();
     // What the forms have, as it was last saved. The glossary only where the server has one to give.
     const savedOf = (x) => ({ name: x.name, yourName: x.yourName || '', defaultModel: x.defaultModel, library: x.library, liveModel: x.liveModel || '',
       ...(hasGlossary ? { glossary: x.glossary || '' } : {}) });
