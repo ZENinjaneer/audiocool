@@ -1,9 +1,12 @@
 """The kind realm's name, and renaming the realm of an instance people keep (rename-realm.sh,
-login.py rename): the realm is renamed in Keycloak with everything in it kept, every space moved
-to the new issuer in a pod of the server's image with the server and the proxy stopped, the proxy
-kept stopped for its cookie refresh, and the instance brought back by up.sh. Against a docker,
-kind, kubectl, sleep and up.sh of the tests' own, and test_kind_kept.py's Keycloak admin API;
-nothing here needs a cluster.
+login.py rename): what up.sh would refuse asked of it (up.sh --check) before anything is
+stopped, the realm renamed in Keycloak with everything in it kept, every space moved to the new
+issuer in a pod of the server's image with the server and the proxy stopped, the proxy kept
+stopped for its cookie refresh, and the instance brought back by up.sh; a rename whose end
+wasn't heard of asked of Keycloak before anything is started again. Against a docker, kind,
+kubectl, sleep and up.sh of the tests' own, and test_kind_kept.py's Keycloak admin API; up.sh
+--check itself against test_kind_kept.py's and test_kind_gpus_kept.py's fakes. Nothing here
+needs a cluster.
 
     desktop/.venv/bin/python -m pytest -p no:cacheprovider deploy/tests/test_kind_rename.py
 """
@@ -14,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -21,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+import test_kind_gpus_kept as gpus_kept
+import test_kind_kept as kind_kept
 from test_kind_kept import FakeKeycloak
 
 yaml = pytest.importorskip("yaml")
@@ -32,8 +38,9 @@ SECRETS = ("client-secret", "cookie-secret", "ada-password", "grace-password", "
 
 # The fakes write down what they were asked (calls.log), and answer from files beside them:
 # "proxy-args" (the proxy's container's args, as JSON), "phase-<pod>" and "log-<pod>" (how the
-# move's pod ends and what it says), "up-fails" (up.sh fails). kubectl apply keeps what it is
-# given in applied-<n>.yaml; docker inspect of the node names the kept folder of the file "keep".
+# move's pod ends and what it says), "up-fails" (up.sh fails), "up-check-fails" (up.sh --check
+# refuses). kubectl apply keeps what it is given in applied-<n>.yaml; docker inspect of the node
+# names the kept folder of the file "keep".
 FAKE = r'''
 import json, sys
 from pathlib import Path
@@ -56,8 +63,12 @@ if tool == "sleep":
 elif tool == "kind":
     log("kind " + line)
     if args[:2] == ["get", "clusters"]: print("audiocool-kind")
+    elif args[:1] == ["version"]: print("kind v0.33.0 go1.25 linux/amd64")
 elif tool == "docker":
-    if args[:1] == ["inspect"] and "-f" in args:
+    if args[:1] == ["info"]:
+        # (This account's rootless daemon, with no runtime of NVIDIA's: it gives containers no GPUs.)
+        if "SecurityOptions" in line: print('["name=rootless"]')
+    elif args[:1] == ["inspect"] and "-f" in args:
         print(read("keep").strip())
     elif args[:1] == ["inspect"]:
         print("running")
@@ -93,6 +104,16 @@ elif tool == "kubectl":
         log("kubectl " + words)
 '''
 
+# up.sh: its arguments in the log, and the old issuer that rename-realm.sh gives a check of it.
+UP = r'''#!/bin/bash
+echo "up.sh${*:+ $*}${AUDIOCOOL_KIND_RENAMING_FROM:+ (renaming from $AUDIOCOOL_KIND_RENAMING_FROM)}" >> "$FAKE_BIN/calls.log"
+if [ "${1:-}" = --check ]; then
+  [ ! -f "$FAKE_BIN/up-check-fails" ] || { echo "up.sh would refuse these arguments: a made-up reason" >&2; exit 1; }
+else
+  [ ! -f "$FAKE_BIN/up-fails" ]
+fi
+'''
+
 
 @pytest.fixture
 def kc():
@@ -103,15 +124,19 @@ def kc():
 
 
 class Kept:
-    """A copy of deploy/kind with up.sh a fake, the fakes on PATH, a state folder with the kept
-    instance's secrets and a kept folder made under the realm demo of ``kc``'s port."""
+    """A copy of deploy/kind with up.sh a fake (``real_up``: up.sh's own, for what its check
+    refuses), the fakes on PATH, a state folder with the kept instance's secrets and a kept folder
+    made under the realm demo of ``kc``'s port."""
 
-    def __init__(self, tmp: Path, kc: FakeKeycloak):
+    def __init__(self, tmp: Path, kc: FakeKeycloak, real_up: bool = False):
         self.tmp, self.kc = tmp, kc
         self.port = kc.url.rsplit(":", 1)[1]
         self.kind = tmp / "repo" / "deploy" / "kind"
         shutil.copytree(KIND, self.kind)
-        (self.kind / "up.sh").write_text('#!/bin/bash\necho "up.sh${*:+ $*}" >> "$FAKE_BIN/calls.log"\n[ ! -f "$FAKE_BIN/up-fails" ]\n')
+        if real_up:
+            shutil.copytree(DEPLOY / "keycloak", tmp / "repo" / "deploy" / "keycloak")   # (the theme it checks)
+        else:
+            (self.kind / "up.sh").write_text(UP)
         self.bin = tmp / "bin"
         self.bin.mkdir()
         for tool in ("docker", "kind", "kubectl", "helm", "sleep"):
@@ -143,12 +168,19 @@ class Kept:
 
         kc.asked = Asked()
 
-    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+    def env(self, **env: str) -> dict[str, str]:
         base = {k: v for k, v in os.environ.items() if not k.startswith(("AUDIOCOOL_", "KUBECONFIG", "DOCKER_", "KIND"))}
-        env = {**base, "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE_BIN": str(self.bin), "KIND": str(self.bin / "kind"),
-               "AUDIOCOOL_KIND_STATE": str(self.state), "AUDIOCOOL_KIND_KEYCLOAK_PORT": self.port,
-               "AUDIOCOOL_IMAGE": "audiocool-desktop:test-cpu", **env}
-        return subprocess.run(["bash", str(self.kind / "rename-realm.sh"), *args], env=env, capture_output=True, text=True, timeout=120)
+        return {**base, "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE_BIN": str(self.bin), "KIND": str(self.bin / "kind"),
+                "AUDIOCOOL_KIND_STATE": str(self.state), "AUDIOCOOL_KIND_KEYCLOAK_PORT": self.port,
+                "AUDIOCOOL_IMAGE": "audiocool-desktop:test-cpu", **env}
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.kind / "rename-realm.sh"), *args], env=self.env(**env), capture_output=True, text=True, timeout=120)
+
+    def start(self, *args: str, **env: str) -> subprocess.Popen:
+        """rename-realm.sh started, to be stopped while it runs."""
+        return subprocess.Popen(["bash", str(self.kind / "rename-realm.sh"), *args], env=self.env(**env),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def calls(self) -> list[str]:
         path = self.bin / "calls.log"
@@ -171,6 +203,11 @@ def at(calls: list[str], prefix: str, exact: bool = False) -> int:
     found = [i for i, c in enumerate(calls) if (c == prefix if exact else c.startswith(prefix))]
     assert found, (prefix, calls)
     return found[0]
+
+
+def ups(calls: list[str]) -> list[str]:
+    """The runs of up.sh among ``calls``, its checks left out."""
+    return [c for c in calls if c.split(" ", 1)[0] == "up.sh" and not c.startswith("up.sh --check")]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -276,7 +313,9 @@ def test_check_says_what_it_would_do_and_changes_nothing(kept):
     done = kept.run("--check")
     assert done.returncode == 0, done.stderr
     calls = kept.calls()
-    assert not [c for c in calls if " scale " in c or "create secret" in c or c.startswith("up.sh")], calls
+    assert not [c for c in calls if " scale " in c or "create secret" in c] and ups(calls) == [], calls
+    # up.sh was asked what it would refuse, told of the old issuer the kept folder is under still.
+    assert f"up.sh --check (renaming from {kept.old})" in calls
     assert kept.renames() == [] and kept.kc.realm["realm"] == "demo"
     assert (kept.keep / "issuer").read_text() == kept.old + "\n"
     # The move was made as a dry run only, in its pod, and what it said is passed on.
@@ -289,9 +328,12 @@ def test_a_run_renames_the_realm_moves_every_space_and_brings_the_instance_back_
     done = kept.run("--gpu")
     assert done.returncode == 0, done.stderr + done.stdout
     calls = kept.calls()
-    # Dry run; the proxy, then the server stopped; the realm renamed and its file named anew at
-    # once; the move; the wait for the proxy's cookies; up.sh with the arguments given.
-    order = [at(calls, "kubectl apply audiocool-reissue-dry-run"),
+    # up.sh's check of the arguments given; the image into the node; the dry run; the proxy, then
+    # the server stopped; the realm renamed and its file named anew at once; the move; the wait
+    # for the proxy's cookies; up.sh with the arguments given.
+    order = [at(calls, f"up.sh --check --gpu (renaming from {kept.old})", exact=True),
+             at(calls, "kind load docker-image"),
+             at(calls, "kubectl apply audiocool-reissue-dry-run"),
              at(calls, "kubectl scale deploy audiocool-oauth2-proxy --replicas=0"),
              at(calls, "kubectl scale deploy audiocool --replicas=0"),
              at(calls, "keycloak PUT /admin/realms/demo"),
@@ -300,6 +342,7 @@ def test_a_run_renames_the_realm_moves_every_space_and_brings_the_instance_back_
              next(i for i, c in enumerate(calls) if c.startswith("sleep ") and int(c.split()[1]) > 2),
              at(calls, "up.sh --gpu", exact=True)]
     assert order == sorted(order), calls
+    assert ups(calls) == ["up.sh --gpu"]
     assert [c for c in calls if c.startswith("kubectl apply audiocool-reissue")] == [
         "kubectl apply audiocool-reissue-dry-run --dry-run", "kubectl apply audiocool-reissue"]
     assert kept.renames() == ["PUT /admin/realms/demo"] and kept.kc.realm["realm"] == "audiocool"
@@ -344,7 +387,7 @@ def test_a_move_that_fails_after_the_rename_leaves_the_instance_stopped_and_the_
     assert done.returncode != 0
     assert "Can't move the spaces: a made-up reason" in done.stdout and "stay stopped" in done.stderr
     assert kept.kc.realm["realm"] == "audiocool" and (kept.keep / "issuer").read_text() == kept.old + "\n"
-    assert not [c for c in kept.calls() if "--replicas=1" in c or c.startswith("up.sh")]
+    assert not [c for c in kept.calls() if "--replicas=1" in c] and ups(kept.calls()) == []
     # Put right, it is run again: the realm isn't renamed twice, and the rest is done.
     (kept.bin / "phase-audiocool-reissue").unlink()
     again = kept.run()
@@ -385,6 +428,8 @@ def test_up_failing_at_the_end_is_finished_by_the_next_run(kept):
     waits = [int(c.split()[1]) for c in kept.calls() if c.startswith("sleep ")]
     assert 140 <= waits[-1] <= 155 and kept.calls()[-1] == "up.sh" and not (kept.state / "rename-realm.stopped").exists()
     assert kept.renames() == ["PUT /admin/realms/demo"]
+    # (What up.sh would refuse was asked of it again first, under the new issuer.)
+    assert "up.sh --check" in kept.calls()
 
 
 @pytest.mark.parametrize("given, wait", [('["--cookie-refresh=90s"]', 105), ('["--cookie-refresh=1m30s"]', 105),
@@ -426,6 +471,177 @@ def test_a_checkout_changed_while_it_runs_doesnt_change_the_run(kept):
     assert "an edit made while it ran" in (kept.kind / "rename-realm.sh").read_text()
 
 
-def test_check_takes_no_other_argument(kept):
-    done = kept.run("--check", "--gpu")
-    assert done.returncode == 2 and "--check takes no other argument" in done.stderr
+def test_check_asks_up_sh_of_the_arguments_given_and_changes_nothing(kept):
+    done = kept.run("--check", "--gpu", "-f", "values-of-its-own.yaml", AUDIOCOOL_IMAGE="")
+    assert done.returncode == 0, done.stderr
+    calls = kept.calls()
+    assert f"up.sh --check --gpu -f values-of-its-own.yaml (renaming from {kept.old})" in calls
+    # The dry run is made in the image those arguments give up.sh; nothing is stopped.
+    assert kept.applied("audiocool-reissue-dry-run")[0]["spec"]["containers"][0]["image"] == "audiocool-desktop:1.1.0-cuda"
+    assert not [c for c in calls if " scale " in c] and ups(calls) == [] and kept.renames() == []
+
+
+def test_what_up_sh_would_refuse_stops_it_before_anything_is_stopped(kept):
+    # (Sign-up domains up.sh can't take, say, or --gpu where docker gives containers no GPUs:
+    # up.sh refused them only at the end, after the rename, and the instance stayed down until
+    # they were put right.)
+    (kept.bin / "up-check-fails").write_text("")
+    for args in (("--gpu",), ("--check", "--gpu")):
+        done = kept.run(*args)
+        assert done.returncode == 1 and "up.sh would refuse these arguments: a made-up reason" in done.stderr
+    calls = kept.calls()
+    assert calls.count(f"up.sh --check --gpu (renaming from {kept.old})") == 2
+    assert not [c for c in calls if " scale " in c or c.startswith(("kind load", "kubectl apply", "kubectl create"))], calls
+    assert kept.renames() == [] and kept.kc.realm["realm"] == "demo" and (kept.keep / "issuer").read_text() == kept.old + "\n"
+    assert not (kept.state / "rename-realm.stopped").exists()
+
+
+@pytest.mark.parametrize("args, env, says", [
+    (("--gpu",), {}, "doesn't give containers GPUs"),
+    ((), {"AUDIOCOOL_KIND_SIGNUP_DOMAINS": "example.com,*.example.org"}, "'*.example.org' isn't a domain")], ids=["gpu", "domains"])
+def test_what_up_sh_itself_refuses_stops_it_before_anything_is_stopped(tmp_path, kc, args, env, says):
+    # The review's two cases, with up.sh's own check: --gpu where docker gives containers no GPUs,
+    # and sign-up domains that login.sh signup can't take.
+    kept = Kept(tmp_path, kc, real_up=True)
+    done = kept.run(*args, **env)
+    assert done.returncode == 1 and says in done.stderr, done.stderr
+    assert not [c for c in kept.calls() if " scale " in c or c.startswith(("kind load", "kubectl apply", "kubectl create"))], kept.calls()
+    assert kept.renames() == [] and kept.kc.realm["realm"] == "demo" and (kept.keep / "issuer").read_text() == kept.old + "\n"
+
+
+def test_a_rename_whose_answer_is_lost_leaves_the_instance_stopped_and_the_next_run_finishes_it(kept):
+    # Keycloak renames the realm, and its answer is lost (or comes later than login.py waits):
+    # taken for a rename not made, the proxy and the server were started again under the old
+    # issuer, which nobody could sign in to any more, with "Nothing was renamed".
+    kept.kc.drops_answer_to = {"PUT /admin/realms/demo"}
+    done = kept.run()
+    assert done.returncode != 0 and kept.kc.realm["realm"] == "audiocool"
+    assert "The realm is renamed, and the proxy and the server stay stopped" in done.stderr
+    assert "Nothing was renamed" not in done.stderr
+    calls = kept.calls()
+    assert not [c for c in calls if "--replicas=1" in c] and ups(calls) == [] and kept.applied("audiocool-reissue") == []
+    assert (kept.keep / "issuer").read_text() == kept.old + "\n" and (kept.state / "rename-realm.stopped").exists()
+    # Run again, it finds the realm renamed, doesn't rename it twice, and does the rest.
+    kept.kc.drops_answer_to = set()
+    again = kept.run()
+    assert again.returncode == 0, again.stderr
+    assert kept.renames() == ["PUT /admin/realms/demo"] and (kept.keep / "issuer").read_text() == kept.new + "\n"
+    assert ups(kept.calls()) == ["up.sh"] and not (kept.state / "rename-realm.stopped").exists()
+
+
+def test_a_keycloak_that_cant_be_asked_after_the_rename_leaves_the_instance_stopped(kept):
+    # Keycloak renamed the realm and was gone before it answered: whether it did can't be told,
+    # so nothing is started again; once Keycloak answers, the next run asks it and finishes.
+    kept.kc.gone_after = "PUT /admin/realms/demo"
+    done = kept.run()
+    assert done.returncode != 0 and "couldn't be asked whether the realm demo was renamed" in done.stderr
+    assert "Nothing was renamed" not in done.stderr
+    assert not [c for c in kept.calls() if "--replicas=1" in c] and ups(kept.calls()) == []
+    kept.kc.gone_after, kept.kc.gone = None, False
+    again = kept.run()
+    assert again.returncode == 0, again.stderr
+    assert kept.renames() == ["PUT /admin/realms/demo"] and kept.kc.realm["realm"] == "audiocool"
+    assert (kept.keep / "issuer").read_text() == kept.new + "\n" and ups(kept.calls()) == ["up.sh"]
+
+
+@pytest.mark.parametrize("stop, status", [(signal.SIGINT, 130), (signal.SIGTERM, 143)], ids=["INT", "TERM"])
+def test_a_run_stopped_while_keycloak_renames_the_realm_leaves_the_instance_stopped(kept, stop, status):
+    # (Stopped while login.py waited for Keycloak's answer to the rename, the run took the realm
+    # for not renamed, and started the proxy and the server again under the old issuer.)
+    kept.kc.holds_answer_to = {"PUT /admin/realms/demo"}
+    run = kept.start()
+    deadline = time.monotonic() + 60
+    while "keycloak PUT /admin/realms/demo" not in kept.calls():
+        assert run.poll() is None and time.monotonic() < deadline, run.communicate()
+        time.sleep(0.05)
+    run.send_signal(stop)
+    kept.kc.release.set()
+    _, err = run.communicate(timeout=120)
+    assert run.returncode == status and kept.kc.realm["realm"] == "audiocool"
+    assert "stay stopped" in err and "Nothing was renamed" not in err
+    assert not [c for c in kept.calls() if "--replicas=1" in c] and ups(kept.calls()) == []
+    again = kept.run()
+    assert again.returncode == 0, again.stderr
+    assert kept.renames() == ["PUT /admin/realms/demo"] and (kept.keep / "issuer").read_text() == kept.new + "\n"
+
+
+# ---------------------------------------------------------------------------------------------
+# up.sh --check, which rename-realm.sh runs before it stops anything, against test_kind_kept.py's
+# fakes (a docker that gives containers no GPUs) and test_kind_gpus_kept.py's (one that does)
+
+# What up.sh makes or changes a cluster with.
+MADE = ("kind create", "helm", "kubectl --context", "docker exec", "docker run")
+
+
+def test_up_check_makes_nothing_and_says_so(tmp_path):
+    keep = tmp_path / "keep"   # (a kept instance's first run: its folder isn't there yet)
+    bin_ = kind_kept.fakes(tmp_path)
+    done = kind_kept.run("up.sh", tmp_path, bin_, "--check", AUDIOCOOL_KIND_KEEP=str(keep), AUDIOCOOL_IMAGE="audiocool-desktop:x-cpu",
+                         AUDIOCOOL_KIND_SIGNUP_DOMAINS="example.com, example.org")
+    assert done.returncode == 0 and "nothing was changed" in done.stdout, done.stderr
+    assert not keep.exists() and [p.name for p in (tmp_path / "state").iterdir()] == ["kubeconfig"]
+    assert not [c for c in kind_kept.calls(bin_) if c.startswith(MADE)]
+
+
+@pytest.mark.parametrize("args", [("--check",), ()], ids=["check", "run"])
+def test_sign_up_domains_it_cant_take_stop_up_sh_before_it_makes_anything(tmp_path, args):
+    # (login.sh signup refused them only once Keycloak was up: a cluster left half made, or an
+    # instance that rename-realm.sh had stopped left down until they were put right.)
+    bin_ = kind_kept.fakes(tmp_path)
+    done = kind_kept.run("up.sh", tmp_path, bin_, *args, AUDIOCOOL_IMAGE="audiocool-desktop:x-cpu",
+                         AUDIOCOOL_KIND_SIGNUP_DOMAINS="example.com,*.example.org")
+    assert done.returncode == 1 and "'*.example.org' isn't a domain" in done.stderr and "AUDIOCOOL_KIND_SIGNUP_DOMAINS" in done.stderr
+    assert not [c for c in kind_kept.calls(bin_) if c.startswith(MADE)]
+    assert [p.name for p in (tmp_path / "state").iterdir()] == ["kubeconfig"]
+
+
+def test_up_check_takes_the_kept_folder_under_the_old_realm_only_from_rename_realm(tmp_path):
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    (keep / "cluster-name").write_text("audiocool-kind\n")
+    old = "http://keycloak.audiocool.test:28481/realms/demo"
+    (keep / "issuer").write_text(old + "\n")
+    bin_ = kind_kept.fakes(tmp_path)
+    kind_kept.secrets_in(tmp_path / "state")
+    state = sorted(p.name for p in (tmp_path / "state").iterdir())
+
+    def up(*args: str, **env: str) -> subprocess.CompletedProcess:
+        return kind_kept.run("up.sh", tmp_path, bin_, *args, AUDIOCOOL_KIND_KEEP=str(keep), AUDIOCOOL_IMAGE="audiocool-desktop:x-cpu", **env)
+
+    refused = up("--check")
+    assert refused.returncode == 1 and "rename-realm.sh" in refused.stderr
+    done = up("--check", AUDIOCOOL_KIND_RENAMING_FROM=old)
+    assert done.returncode == 0 and "nothing was changed" in done.stdout, done.stderr
+    # up.sh itself is still refused it: the folder is under the old realm until the move.
+    refused = up(AUDIOCOOL_KIND_RENAMING_FROM=old)
+    assert refused.returncode == 1 and "rename-realm.sh" in refused.stderr
+    assert (keep / "issuer").read_text() == old + "\n" and sorted(p.name for p in keep.iterdir()) == ["cluster-name", "issuer"]
+    assert sorted(p.name for p in (tmp_path / "state").iterdir()) == state
+    assert not [c for c in kind_kept.calls(bin_) if c.startswith(MADE)]
+
+
+NVIDIA_TOOLKIT = ("/usr/bin/nvidia-container-runtime", "/usr/bin/nvidia-cdi-hook", "/usr/bin/nvidia-ctk")
+
+
+@pytest.mark.skipif(not all(os.access(f, os.X_OK) for f in NVIDIA_TOOLKIT), reason="up.sh --gpu looks for the NVIDIA Container Toolkit's files")
+def test_up_check_with_gpu_says_what_up_sh_would_refuse_of_the_gpus_and_makes_nothing(tmp_path):
+    bin_ = gpus_kept.fakes(tmp_path, clusters=("audiocool-kind",), nodes=("audiocool-kind",))
+    gpus_kept.made_with(tmp_path, bin_, "0")
+    spec = tmp_path / "docker-gpu" / "cdi" / "nvidia.yaml"   # (the one docker gives containers their GPUs from)
+    spec.parent.mkdir(parents=True)
+    spec.write_text("as host-setup.sh made it\n")
+
+    def up(gpus: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(KIND / "up.sh"), "--check", "--gpu"], capture_output=True, text=True, timeout=120,
+                              env=gpus_kept.env_for(tmp_path, bin_, AUDIOCOOL_IMAGE="audiocool-desktop:x-cuda", AUDIOCOOL_KIND_GPUS=gpus))
+
+    refused = up("3")
+    assert refused.returncode == 1 and "was made with the GPUs 0, not 3" in refused.stderr
+    done = up("0")
+    assert done.returncode == 0 and "nothing was changed" in done.stdout, done.stderr
+    # The spec was made again only to see that it can be, beside the one docker reads, and deleted.
+    made = [c for c in gpus_kept.calls(bin_) if c.startswith("nvidia-ctk")]
+    assert made and all(c.endswith(f"--output={tmp_path}/docker-gpu/nvidia.check.yaml") for c in made), made
+    assert spec.read_text() == "as host-setup.sh made it\n" and [p.name for p in spec.parent.parent.iterdir()] == ["cdi"]
+    assert not [c for c in gpus_kept.calls(bin_) if c.startswith(MADE)]
+    assert sorted(p.name for p in (tmp_path / "state").iterdir()) == ["cluster.yaml", "kubeconfig"]

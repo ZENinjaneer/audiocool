@@ -37,6 +37,13 @@
 #   AUDIOCOOL_KIND_PACKAGE=/the/package deploy/kind/up.sh ...   all of it from a package made by
 #                                      deploy/airgap/pack.py (its tools, manifests, images and
 #                                      model bundles), on a machine without the internet
+#   deploy/kind/up.sh --check ...      only what it checks before it makes anything, for the other
+#                                      arguments given (the tools and docker, the kept folder, the
+#                                      image, the sign-up domains, the theme, and with --gpu the
+#                                      GPUs and docker's runtime for them); it changes nothing of
+#                                      the cluster, the kept folder or the state folder (with a
+#                                      package, docker loads its images, as a run does).
+#                                      rename-realm.sh runs it before it stops anything
 #
 # Needs docker (this account's rootless daemon), kind, kubectl, helm and openssl, and the image
 # built first:
@@ -47,9 +54,10 @@
 # arguments go to helm (--set ...).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-gpu=0 summaries=0 pandemonium=0 hybrid=0 helm_args=()
+gpu=0 summaries=0 pandemonium=0 hybrid=0 check=0 helm_args=()
 for arg in "$@"; do
   case "$arg" in
+    --check) check=1 ;;
     --gpu) gpu=1 ;;
     --summaries) summaries=1 ;;
     --pandemonium) pandemonium=1 ;;
@@ -63,17 +71,29 @@ done
 if [ $gpu = 1 ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE="${PACKAGE_CUDA_IMAGE:-audiocool-desktop:1.1.0-cuda}"; fi
 
 [ "$KUBECONFIG" != "$HOME/.kube/config" ] || { echo "KUBECONFIG must be this cluster's own file" >&2; exit 1; }
-mkdir -p "$STATE"
-chmod 700 "$STATE"
+if [ $check = 0 ]; then
+  mkdir -p "$STATE"
+  chmod 700 "$STATE"
+fi
 require_docker
 # A kept instance (AUDIOCOOL_KIND_KEEP, or the folder the cluster was made with): its folder checked
-# before any secret is made, as new ones wouldn't match what its Keycloak holds.
+# before any secret is made, as new ones wouldn't match what its Keycloak holds. A check that
+# rename-realm.sh runs before it renames the realm finds the folder still under the realm's old
+# name, which it gives as AUDIOCOOL_KIND_RENAMING_FROM; only a check takes that issuer.
 resolve_keep || exit 1
 if [ -n "$KEEP" ]; then
-  kept_folder_ok || exit 1
-  (umask 077; mkdir -p "$KEEP")
-  echo "A kept instance: its folders in $KEEP, its secrets in $STATE (keep both)."
+  renaming_from=""
+  [ $check = 0 ] || renaming_from="${AUDIOCOOL_KIND_RENAMING_FROM:-}"
+  kept_folder_ok "$renaming_from" || exit 1
+  if [ $check = 0 ]; then
+    (umask 077; mkdir -p "$KEEP")
+    echo "A kept instance: its folders in $KEEP, its secrets in $STATE (keep both)."
+  fi
 fi
+# What a later step would refuse, checked before anything is made: the sign-up domains given
+# (login.sh signup, after Keycloak is up) and the theme's files (Keycloak's ConfigMap of them).
+signup_domains_ok || exit 1
+theme_files >/dev/null || exit 1
 # (With a package, AUDIOCOOL_KIND_PACKAGE: the node's image and the server's from its archives.)
 [ -z "$PACKAGE" ] || { package_docker_load "$NODE_IMAGE" && package_docker_load "$IMAGE"; } || exit 1
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Build $IMAGE first (see the top of this script)." >&2; exit 1; }
@@ -86,8 +106,13 @@ if [ $gpu = 1 ]; then
   # again so that it matches the driver as it is now (one made for a driver since replaced names
   # libraries that aren't there), and put in place in one step, as docker may be reading it. It is
   # made outside the spec folder: docker reads every .yaml there, and nvidia-ctk gives the file it
-  # writes a .yaml ending if it hasn't one.
-  if [ -f "$DOCKER_GPU_DIR/cdi/nvidia.yaml" ]; then
+  # writes a .yaml ending if it hasn't one. A check makes it there too, and deletes it: whether it
+  # can be made, which is whether the driver answers.
+  if [ -f "$DOCKER_GPU_DIR/cdi/nvidia.yaml" ] && [ $check = 1 ]; then
+    nvidia-ctk --quiet cdi generate --output="$DOCKER_GPU_DIR/nvidia.check.yaml" >/dev/null 2>&1 \
+      || { rm -f "$DOCKER_GPU_DIR/nvidia.check.yaml"; echo "nvidia-ctk cdi generate failed: is the NVIDIA driver loaded (nvidia-smi)?" >&2; exit 1; }
+    rm -f "$DOCKER_GPU_DIR/nvidia.check.yaml"
+  elif [ -f "$DOCKER_GPU_DIR/cdi/nvidia.yaml" ]; then
     nvidia-ctk --quiet cdi generate --output="$DOCKER_GPU_DIR/nvidia.new.yaml" >/dev/null 2>&1 \
       && mv "$DOCKER_GPU_DIR/nvidia.new.yaml" "$DOCKER_GPU_DIR/cdi/nvidia.yaml" \
       || { rm -f "$DOCKER_GPU_DIR/nvidia.new.yaml"; echo "nvidia-ctk cdi generate failed: is the NVIDIA driver loaded (nvidia-smi)?" >&2; exit 1; }
@@ -124,6 +149,10 @@ if [ $gpu = 1 ]; then
     helm_args=(--set gpu.count=${#generate[@]} "${helm_args[@]}")
     echo "The node gets the GPUs $(paste -sd, <<<"$gpu_list") of: $(nvidia-smi -L | paste -sd ';')"
   fi
+fi
+if [ $check = 1 ]; then
+  echo "up.sh --check: nothing that up.sh checks before it makes anything refuses these arguments; nothing was changed."
+  exit 0
 fi
 
 # Secrets of the test realm, made once and kept in the state folder, each a file with no newline

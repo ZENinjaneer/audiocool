@@ -138,6 +138,11 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- if not $v.oauth2Proxy.enabled -}}
 {{- $errors = append $errors "signup.enabled needs the proxy (oauth2Proxy.enabled): the waiting page's Check again is a new sign-in there" -}}
 {{- end -}}
+{{- range $v.oauth2Proxy.extraArgs -}}
+{{- if and (hasPrefix "--insecure-oidc-allow-unverified-email=" (toString .)) (ne (toString .) "--insecure-oidc-allow-unverified-email=true") -}}
+{{- $errors = append $errors (printf "signup.enabled needs the proxy to take an unverified address (nothing mails a sign-up), and oauth2Proxy.extraArgs says %s" (toString .)) -}}
+{{- end -}}
+{{- end -}}
 {{- $waiting := trimSuffix "/" (toString $v.signup.group) -}}
 {{- if not $waiting -}}
 {{- $errors = append $errors "signup.group is required: the group the realm puts each sign-up in, as its full path" -}}

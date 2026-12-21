@@ -70,4 +70,8 @@ def test_a_page_that_names_the_realm_is_found_out():
     assert look.realm_named("Sign in to AudioCool", "audiocool") == []
     assert look.realm_named("Sign in to audiocool", "audiocool")
     assert look.realm_named("Sign in to demo", "demo") and look.realm_named("DEMO", "audiocool")
+    # A domain or an address with the realm's name in it is a domain's, not the realm's.
+    assert look.realm_named("Use your address at audiocool.test.", "audiocool") == []
+    assert look.realm_named("pat@audiocool.test", "audiocool") == []
+    assert look.realm_named("Welcome to audiocool.", "audiocool") and look.realm_named("the audiocool realm", "audiocool")
     assert look.realm_named("Welcome to team-a", "team-a")

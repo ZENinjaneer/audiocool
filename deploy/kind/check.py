@@ -1028,8 +1028,14 @@ def shared(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | 
         if own:
             made["grace"] = own
         _, accounts = page("ada", "/ui/api/admin/accounts")
-        key = next((a.get("key") for a in accounts.get("accounts", []) if a.get("username") == "grace"), None)
-        status, listed = page("ada", f"/ui/api/admin/accounts/{key}/sessions")
+        # grace's space is the one her meeting went to: a cluster whose realm was renamed keeps the
+        # spaces made under the old name beside it (up.sh says so), the same username on each.
+        key, status, listed = None, None, {}
+        for candidate in [a.get("key") for a in accounts.get("accounts", []) if a.get("username") == "grace"]:
+            status, listed = page("ada", f"/ui/api/admin/accounts/{candidate}/sessions")
+            if any(s.get("id") == own for s in listed.get("sessions", [])):
+                key = candidate
+                break
         entry = next((s for s in listed.get("sessions", []) if s.get("id") == own), {})
         check(bool(own) and status == 200 and entry.get("space") == key and "title" not in entry,
               f"ada, an admin, finds grace's meeting among hers, without its title ({status})")

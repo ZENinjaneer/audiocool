@@ -85,6 +85,15 @@ LOGINS="${AUDIOCOOL_KIND_LOGINS:-$KIND_DIR/logins.json}"
 # puts in their place.
 SIGNUP_DOMAINS="${AUDIOCOOL_KIND_SIGNUP_DOMAINS:-}"
 TEST_SIGNUP_DOMAINS=audiocool.test
+# Stops unless SIGNUP_DOMAINS names only domains login.sh signup takes (login.py's own check, which
+# asks Keycloak nothing). up.sh runs it before it makes anything: refused at signup, the domains
+# would leave a cluster half made, or an instance that rename-realm.sh stopped still stopped.
+signup_domains_ok() {
+  [ -n "$SIGNUP_DOMAINS" ] || return 0
+  python3 -I "$KIND_DIR/login.py" --state "$STATE" --keycloak "http://$KEYCLOAK_HOST:$KEYCLOAK_PORT" --realm "$REALM" \
+    signup --domains "$SIGNUP_DOMAINS" --check \
+    || { echo "AUDIOCOOL_KIND_SIGNUP_DOMAINS ($SIGNUP_DOMAINS) names what sign-up can't take: domains such as example.com, separated by commas." >&2; return 1; }
+}
 # An instance people keep, rather than a test cluster: AUDIOCOOL_KIND_KEEP=/a/folder, chosen when
 # the cluster is made. The library, the settings, the models and Keycloak's own data (its file
 # database, every login and password in it) are then folders there (KEPT, below), which the
@@ -281,11 +290,13 @@ resolve_keep() {
 # Stops unless the kept folder may be this cluster's: a plain absolute path, and not a folder
 # another cluster uses or was made from (two Keycloaks on one database, or two servers on one
 # library, would spoil both), nor one made under another issuer (each person's space is keyed by
-# the issuer and their subject: under another, nobody would find theirs). Once a cluster has been
-# made from it, the state folder's secrets must be there too: Keycloak's database holds the
-# proxy's client secret and the admin's password, and new ones wouldn't match it.
+# the issuer and their subject: under another, nobody would find theirs) than ISSUER or the one
+# given ($1: up.sh --check, run by rename-realm.sh before the move, names the realm's old issuer,
+# which the folder is under until then). Once a cluster has been made from it, the state folder's
+# secrets must be there too: Keycloak's database holds the proxy's client secret and the admin's
+# password, and new ones wouldn't match it.
 kept_folder_ok() {
-  local owner issuer name missing=""
+  local owner issuer name missing="" renaming_from="${1:-}"
   [[ "$KEEP" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "AUDIOCOOL_KIND_KEEP must be an absolute path of letters, digits and ._-/ ($KEEP)" >&2; return 1; }
   # (down.sh empties the node's own data, its images and a test cluster's volumes: never the kept folder's place.)
   if [ -n "${AUDIOCOOL_KIND_NODE_DATA:-}" ]; then
@@ -300,7 +311,7 @@ kept_folder_ok() {
     return 1
   fi
   issuer="$(cat "$KEEP/issuer" 2>/dev/null || true)"
-  if [ -n "$issuer" ] && [ "$issuer" != "$ISSUER" ]; then
+  if [ -n "$issuer" ] && [ "$issuer" != "$ISSUER" ] && [ "$issuer" != "$renaming_from" ]; then
     if [ "${issuer%/realms/*}" = "${ISSUER%/realms/*}" ]; then
       # (Only the realm's name differs: one made when the realm was called something else.)
       echo "$KEEP was made under the realm ${issuer##*/realms/} ($issuer), and the realm is called $REALM now: every person's space is keyed by the issuer. deploy/kind/rename-realm.sh renames the kept instance's realm and moves every space to the new issuer (the chart's README, \"Renaming the realm\")." >&2

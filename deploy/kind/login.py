@@ -9,7 +9,7 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... unlock NAME [NAME ...]
     python3 -I login.py ... guard
     python3 -I login.py ... remember
-    python3 -I login.py ... signup [--domains DOMAIN[,DOMAIN...]]
+    python3 -I login.py ... signup [--domains DOMAIN[,DOMAIN...]] [--check]
     python3 -I login.py ... domains [add|remove|set DOMAIN ...]
     python3 -I login.py ... look
     python3 -I login.py ... teams [--realm-file FILE]
@@ -60,7 +60,10 @@ attribute (audiocool.signupDomains); ``--domains`` replaces them, and without it
 stay. up.sh runs it on every run, as for ``remember``: a test cluster's with the kind realm's
 domain (audiocool.test), a kept instance's with what AUDIOCOOL_KIND_SIGNUP_DOMAINS names, or none
 (its realm's stay). The permissions that let the teams client let people in are realm.json's,
-which a kept instance gets from ``teams``.
+which a kept instance gets from ``teams``. With --check it only checks the domains given, as it
+would take them, and asks Keycloak nothing: up.sh does so before it makes anything (env.sh's
+signup_domains_ok), so that domains it can't take stop it before a cluster is half made, or
+before rename-realm.sh has stopped an instance.
 
 ``domains`` says which domains the realm takes sign-ups at, and with ``add``, ``remove`` or
 ``set`` changes them at once, in the realm's running Keycloak: AudioCool is told of none of them,
@@ -746,6 +749,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("remember", help="a Remember me box on the realm's sign-in page (up.sh, on every run)")
     g = sub.add_parser("signup", help="sign-up's settings in the realm (up.sh, on every run)")
     g.add_argument("--domains", help="the domains whose addresses may sign up, comma-separated (none given: the realm's own stay; '' for none)")
+    g.add_argument("--check", action="store_true", help="only check the domains given, asking Keycloak nothing (up.sh, before it makes anything)")
     d = sub.add_parser("domains", help="the domains the realm takes sign-ups at: said, added, removed or set")
     d.add_argument("how", nargs="?", choices=("add", "remove", "set"))
     d.add_argument("given", nargs="*", metavar="DOMAIN")
@@ -761,6 +765,14 @@ def main(argv: list[str] | None = None) -> int:
         if not USERNAME.fullmatch(name):
             print(f"login.py: the username {name!r} isn't one of lower-case letters, digits, '.', '_' and '-'", file=sys.stderr)
             return 2
+    if args.what == "signup" and args.check:
+        # (Before up.sh makes anything, when the state folder may have no admin password yet.)
+        try:
+            domain_list(args.domains or "")
+        except Failed as e:
+            print(f"login.py: {e}", file=sys.stderr)
+            return 1
+        return 0
     try:
         admin_password = (args.state / "keycloak-admin").read_text(encoding="utf-8").strip()
     except OSError as e:

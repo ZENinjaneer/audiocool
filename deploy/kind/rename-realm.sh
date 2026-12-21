@@ -6,13 +6,18 @@
 # with them and by them, their voice library, settings, pairing code and agent token) where they
 # sign in next. Everybody signs in once more.
 #
-#   deploy/kind/rename-realm.sh --check             what it would do, by keys and counts only, with
-#                                                   everything running; it changes nothing
+#   deploy/kind/rename-realm.sh --check [up.sh's arguments]   what it would do, by keys and counts
+#                                                   only, with everything running, and whether
+#                                                   up.sh would take those arguments; it changes
+#                                                   nothing
 #   deploy/kind/rename-realm.sh [up.sh's arguments]   does it, and ends with up.sh and those
 #                                                   arguments (--gpu ..., as the instance is run)
 #
-# In order: the server's image (AUDIOCOOL_IMAGE, the one up.sh is to run, which has the move:
-# python -m audiocool_desktop.spaces reissue) is loaded into the node, and the move is made as a
+# In order: up.sh --check with those arguments says whether up.sh would refuse them (docker's GPUs,
+# the sign-up domains, the kept folder and the rest it checks before it makes anything), as the
+# last step is up.sh, and refused then it would leave the instance stopped. The server's image
+# (AUDIOCOOL_IMAGE, the one up.sh is to run, which has the move: python -m
+# audiocool_desktop.spaces reissue) is loaded into the node, and the move is made as a
 # dry run in a pod of that image with the kept library and settings, while everything runs. Then
 # the proxy and the server are stopped, Keycloak's realm is renamed (login.py rename: everything in
 # it is kept, the logins' ids, passwords and groups among it), the realm's file that Keycloak
@@ -35,8 +40,10 @@
 # Stopped at any point, it is run again with the same arguments and goes on from where it was:
 # until the realm is renamed, a failure starts the proxy and the server again as they were; after
 # that, they stay stopped (under neither issuer would anybody find their space) until a run gets
-# to the end. The move keeps a record of its own, which keeps the server from opening the spaces
-# until it has ended.
+# to the end. A rename sent to Keycloak whose end wasn't heard of (its answer lost or late, the
+# look at the realm after it failed, or the run stopped meanwhile) is asked of Keycloak before
+# anything is started again: renamed, or not to be told, they stay stopped. The move keeps a
+# record of its own, which keeps the server from opening the spaces until it has ended.
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 # All of it is read before any of it runs (a group, ended by exit): it runs for minutes, and bash
@@ -49,7 +56,6 @@ for arg in "$@"; do
     *) up_args+=("$arg") ;;
   esac
 done
-[ $check = 0 ] || [ ${#up_args[@]} = 0 ] || { echo "--check takes no other argument" >&2; exit 2; }
 # The image as up.sh chooses it from the same arguments: the cuda one with --gpu, unless named.
 for arg in "${up_args[@]}"; do
   if [ "$arg" = --gpu ] && [ -z "${AUDIOCOOL_IMAGE:-}" ]; then IMAGE="${PACKAGE_CUDA_IMAGE:-audiocool-desktop:1.1.0-cuda}"; fi
@@ -184,6 +190,8 @@ if [ "$old" = "$ISSUER" ]; then
     echo "$KEEP is under $ISSUER already: there is nothing to rename."
     exit 0
   fi
+  say "What up.sh would refuse, checked (up.sh --check${up_args[*]:+ ${up_args[*]}})"
+  "$KIND_DIR/up.sh" --check "${up_args[@]}"
   if [ $check = 1 ]; then
     echo "The realm is renamed and every space moved; what is left is up.sh, which rename-realm.sh with up.sh's arguments runs."
     exit 0
@@ -208,6 +216,11 @@ esac
 
 [ -z "$PACKAGE" ] || package_docker_load "$IMAGE" || exit 1
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Build $IMAGE first (see the top of up.sh): it is the image the move runs in, and up.sh's." >&2; exit 1; }
+# What up.sh, the last step, would refuse these arguments on, asked of it before anything is
+# stopped: refused after the rename, it would leave the instance stopped until it was put right.
+# The kept folder is under the realm's old issuer until the move, which the check is told.
+say "What up.sh would refuse, checked (up.sh --check${up_args[*]:+ ${up_args[*]}})"
+AUDIOCOOL_KIND_RENAMING_FROM="$old" "$KIND_DIR/up.sh" --check "${up_args[@]}"
 say "Image $IMAGE into the node"
 "$KIND" load docker-image "$IMAGE" --name "$CLUSTER"
 
@@ -220,16 +233,30 @@ if [ $check = 1 ]; then
 fi
 
 # Whatever happens: until the realm is renamed, the proxy and the server are started again as
-# they were. After that, they stay stopped, and the next run goes on from there.
-server_replicas="" proxy_replicas="" stopped=0 done=0
+# they were. After that, they stay stopped, and the next run goes on from there. A rename that
+# was sent and not heard of to the end (renaming: its answer lost or later than login.py waits,
+# the look at the realm after it failed, or the run stopped meanwhile) may have been made all the
+# same: Keycloak is asked first, and they are started again only if it still has the realm under
+# its old name, as under the new one nobody would be let in.
+server_replicas="" proxy_replicas="" stopped=0 renaming=0 done=0
 finish() {
-  local status=$?
+  local status=$? said=0
   set +e
   [ $status != 0 ] || return 0
+  if [ $renaming = 1 ] && [ "$renamed" = 0 ]; then
+    login rename --from "$old_realm" --check >/dev/null || said=$?
+    case $said in
+      0) ;;
+      3) renamed=1 ;;
+      *) renamed=unknown ;;
+    esac
+  fi
   if [ $done = 1 ]; then
     echo "The realm is renamed and every space moved, but up.sh didn't bring the instance back: run rename-realm.sh again with the same arguments (it waits out what is left of the cookie refresh and runs up.sh)." >&2
-  elif [ $renamed = 1 ]; then
+  elif [ "$renamed" = 1 ]; then
     echo "The realm is renamed, and the proxy and the server stay stopped: put right what it says above, and run rename-realm.sh again with the same arguments, which goes on from where it was." >&2
+  elif [ "$renamed" = unknown ]; then
+    echo "Keycloak couldn't be asked whether the realm $old_realm was renamed (above), so the proxy and the server stay stopped: once Keycloak answers, run rename-realm.sh again with the same arguments, which asks it first and goes on from where it was." >&2
   elif [ $stopped = 1 ]; then
     k -n "$NAMESPACE" scale deploy "$RELEASE" --replicas="${server_replicas:-1}" >/dev/null
     k -n "$NAMESPACE" scale deploy "$proxy" --replicas="${proxy_replicas:-1}" >/dev/null
@@ -261,6 +288,7 @@ date +%s > "$stopped_file"
 
 if [ $renamed = 0 ]; then
   say "Keycloak's realm $old_realm, renamed $REALM"
+  renaming=1
   login rename --from "$old_realm"
   renamed=1
 fi

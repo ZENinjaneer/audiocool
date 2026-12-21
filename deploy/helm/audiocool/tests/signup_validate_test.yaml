@@ -73,3 +73,12 @@ tests:
         - {name: AUDIOCOOL_SIGNUP_GROUP, value: /audiocool-signups}
     asserts:
       - failedTemplate: {errorPattern: "app.extraEnv: AUDIOCOOL_SIGNUP_GROUP is not allowed"}
+
+  - it: refuses sign-up where the proxy's extra arguments turn unverified addresses away
+    set:
+      signup.enabled: true
+      teams.enabled: true
+      teams.existingSecret: audiocool-teams
+      oauth2Proxy.extraArgs: [--insecure-oidc-allow-unverified-email=false]
+    asserts:
+      - failedTemplate: {errorPattern: "signup.enabled needs the proxy to take an unverified address"}

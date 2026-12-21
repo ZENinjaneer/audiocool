@@ -68,7 +68,7 @@ spec:
             {{- if $v.signup.enabled }}
             {{- $unverified := false }}
             {{- range $p.extraArgs }}
-            {{- if hasPrefix "--insecure-oidc-allow-unverified-email" (toString .) }}{{ $unverified = true }}{{ end }}
+            {{- if has (toString .) (list "--insecure-oidc-allow-unverified-email" "--insecure-oidc-allow-unverified-email=true") }}{{ $unverified = true }}{{ end }}
             {{- end }}
             {{- if not $unverified }}
             # Nothing mails a sign-up, so their address is unverified, which the proxy turns away by

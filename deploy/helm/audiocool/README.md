@@ -1256,13 +1256,17 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   Keycloak again for a setting its import doesn't reach. Ticked, a sign-in lasts through 12
   hours away and a week at most; unticked, as Keycloak's defaults have it, through 30 minutes
   with no AudioCool page open (or the computer asleep) and 10 hours at most.
-- **Renaming the realm.** `deploy/kind/rename-realm.sh --check` says, with everything running and
-  changing nothing, what renaming the realm of an instance made under another name would do: the
-  realm's name now and to come at Keycloak, and each space's key now and to come with what is in
-  it (counts only). `deploy/kind/rename-realm.sh` with the arguments `up.sh` is run with
-  (`--gpu ...`) does it, the way "Renaming the realm" above says: the move made as a dry run in a
-  pod of the server's image (`AUDIOCOOL_IMAGE`, the one `up.sh` is to run, loaded into the node
-  first), the proxy and the server stopped, the realm renamed through Keycloak's admin API
+- **Renaming the realm.** `deploy/kind/rename-realm.sh --check`, with the arguments `up.sh` is
+  run with, says, with everything running and changing nothing, what renaming the realm of an
+  instance made under another name would do: the realm's name now and to come at Keycloak, each
+  space's key now and to come with what is in it (counts only), and whether `up.sh` would take
+  those arguments. `deploy/kind/rename-realm.sh` with the arguments `up.sh` is run with
+  (`--gpu ...`) does it, the way "Renaming the realm" above says: `up.sh --check` with those
+  arguments first, which stops it before anything is stopped where `up.sh` would refuse them
+  (docker's GPUs for `--gpu`, the sign-up domains, the kept folder, the image and the rest that
+  `up.sh` checks before it makes anything), as `up.sh` is its last step; the move made as a dry
+  run in a pod of the server's image (`AUDIOCOOL_IMAGE`, the one `up.sh` is to run, loaded into
+  the node first), the proxy and the server stopped, the realm renamed through Keycloak's admin API
   (`login.sh rename --from OLD`) and its file in the Secret `keycloak-realm` given the new name at
   once, every space moved in that pod, the folder's `issuer` written anew, the proxy kept stopped
   for its cookie refresh, and `up.sh` run last, which brings Keycloak, the proxy and the server
@@ -1272,7 +1276,9 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   `realm.json`: back those up first, with the state folder. A run stopped part of the way is run
   again with the same arguments and goes on from there; until the realm is renamed, a run that
   fails starts the proxy and the server again as they were, and after it they stay stopped until
-  a run gets to the end.
+  a run gets to the end. A rename whose end the run didn't hear of (Keycloak's answer lost or
+  later than `login.py` waits, or the run stopped meanwhile) is asked of Keycloak before anything
+  is started again: renamed, or with Keycloak not answering, they stay stopped.
 - **Sign-up.** `up.sh` puts sign-up's settings into the realm on every run (`login.sh signup`;
   "Sign-up", above): a test cluster's realm takes sign-ups at the kind realm's invented domain
   `audiocool.test`, a kept instance's at the domains it has, none at first, so that nobody signs

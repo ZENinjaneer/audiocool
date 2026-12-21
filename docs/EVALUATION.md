@@ -3453,6 +3453,19 @@ The scripts of the check, the undo and the browsers are not in the repository.
     check's fault: its client reads a page's events only when asked.
 - The new tests failed against the code before the change. Each of the seven breakages of the move
   failed one to seven of its ten tests.
+- A second agent then read the code of this change, sign-up's and the look's. Two of its findings
+  were in this script, and both were put right, each with tests that fail without its fix (four
+  and five of them). A rename sent to Keycloak whose answer didn't come back was taken as not made,
+  and the proxy and the server were started again under the old issuer, though Keycloak may have
+  renamed the realm: Keycloak is now asked first, and they stay stopped unless the realm has its
+  old name. And what `up.sh`, the last step, would refuse came out only after the stop and the
+  rename: `up.sh --check` now runs what up.sh checks before it makes anything, changing nothing,
+  and the script runs it before it stops anything. Neither fix was tried in a rename on a cluster.
+- The three changes together, on the test cluster `audiocool-kind` (a cpu image of the whole tree,
+  `up.sh`, then `check.sh`). That cluster had run under `demo` before, and the spaces made then
+  were still there beside the new ones, with the same usernames, so `check.sh`'s check of an admin
+  opening grace's meeting found her old space first (4 checks failed). It now finds hers by the
+  meeting she made. With that and the review's fixes, `check.sh` passed 193 checks, none failed.
 
 **What was not measured.**
 
@@ -3463,12 +3476,13 @@ The scripts of the check, the undo and the browsers are not in the repository.
 - Another version of Keycloak than 26.8.2.
 - More than one node.
 - A real phone: its pairing code was tried through the API only.
-- The team instance (not touched).
+- An instance with people's real meetings (none is recorded here).
 
 Each step was run once, but for the rename (three times).
 
-**Marks.** Agent-run, 21 December 2026, by the agent that wrote the change. Not agent-checked. Not
-person-checked.
+**Marks.** Agent-run, 21 December 2026, by the agent that wrote the change; the review was a second
+agent's reading of the code, and the runs after it were made by the agent that merged the three
+changes. Not agent-checked. Not person-checked.
 
 ## Sign-up at a deployment's domains, on Keycloak and a kind cluster
 
@@ -3530,6 +3544,13 @@ signing up and an admin, through the cluster's Keycloak, oauth2-proxy and server
   away, in words their requests got too; they signed out from that page. `check.sh` passed with
   the change (192 checks, 0 failed): the realm's people's own tokens changed nothing of the
   waiting group (403 each), and Keycloak's administrator changed each thing.
+- The review of the three changes (in [A realm renamed, on a kind
+  cluster](#a-realm-renamed-on-a-kind-cluster)) found that the chart took
+  `--insecure-oidc-allow-unverified-email=false` among `oauth2Proxy.extraArgs` for the flag given,
+  so the proxy would have refused every sign-up's address, which nothing verifies. Only the bare
+  flag or `=true` counts now, and the chart refuses sign-up with any other value of it (a test of
+  the chart says so). With the three changes together on the test cluster, `signup_check.py`
+  passed 36 checks, none failed.
 
 **What was not measured.** A mail server (nothing proves an address is the person's, which is why
 an admin lets each in); a site's own Keycloak (only the kind realm and a standalone copy of it); a
@@ -3539,7 +3560,9 @@ how long the admin's count takes to show a new sign-up (the server reads it at m
 not timed).
 
 **Marks.** Agent-run, 21 December 2026, by the agent that wrote the change; the scratch scripts of
-the standalone runs are not in the repository. Not agent-checked. Not person-checked.
+the standalone runs are not in the repository. The review was a second agent's reading of the
+code, and the run after it was made by the agent that merged the three changes. Not agent-checked.
+Not person-checked.
 
 ## Sign-in pages in AudioCool's look
 
@@ -3604,14 +3627,19 @@ before and after a restart and in a new container.
   one).
 - On (d), Keycloak's pod started again once, for the theme's mount and `realm.json`'s new sum
   together, and `up.sh` took 41 s.
+- With the three changes together on the test cluster (sign-up's rule on, at `audiocool.test`),
+  the check took the sign-up page's hint, which names that domain, for the page naming the realm
+  (2 checks failed). A domain or an address with the realm's name in it is no longer taken for it
+  (a test says so), and the check then passed 282 checks, none failed.
 
 **What was not measured.** The pages with another language chosen (the realm has one). A kept
-instance (the team instance was not touched; a kept instance's Keycloak is (b) with its database
-on a volume). Screen readers, and a browser other than Chrome. The account console's own pages,
-which AudioCool doesn't link to. Each run was made once.
+instance (none with people's real meetings is recorded here; a kept instance's Keycloak is (b) with
+its database on a volume). Screen readers, and a browser other than Chrome. The account console's
+own pages, which AudioCool doesn't link to. Each run was made once.
 
 **Marks.** Agent-run, 21 December 2026, by the agent that wrote the theme. The pictures of each
-page, light and dark, were looked at by that agent. Not agent-checked. Not person-checked.
+page, light and dark, were looked at by that agent. The run with the three changes together was
+made by the agent that merged them. Not agent-checked. Not person-checked.
 
 ## Automated tests
 

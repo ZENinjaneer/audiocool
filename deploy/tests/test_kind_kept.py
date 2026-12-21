@@ -414,7 +414,12 @@ class FakeKeycloak:
     realm's default groups (``default_groups``, by id), which every login made after them is put
     in, a client's service account too (it is a login of ``users`` then, ``sa-<client's id>``);
     its required actions (``required``, update-email among them, off); its declarative user
-    profile (``profile``), and its attributes, which a PUT of the realm merges as Keycloak does."""
+    profile (``profile``), and its attributes, which a PUT of the realm merges as Keycloak does.
+    A request named in ``drops_answer_to`` ("PUT /admin/realms/demo") is done and its answer
+    lost: the connection is closed before it, as a Keycloak slower than the client waits, or a
+    network that drops it, leaves it. After ``gone_after`` is done the same way, Keycloak is
+    gone (``gone``): nothing more is done or answered. One named in ``holds_answer_to`` is done
+    and answered once ``release`` is set."""
 
     def __init__(self, admin_password: str):
         self.admin_password = admin_password
@@ -454,6 +459,11 @@ class FakeKeycloak:
         self.default_scopes: dict[str, set[str]] = {}
         self.authz: dict[str, dict] = {}
         self.refuses_teams_token = False
+        self.drops_answer_to: set[str] = set()
+        self.gone_after: str | None = None
+        self.gone = False
+        self.holds_answer_to: set[str] = set()
+        self.release = threading.Event()
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -461,6 +471,13 @@ class FakeKeycloak:
                 pass
 
             def reply(self, status: int, body=None):
+                asked = f"{self.command} {urlparse(self.path).path}"
+                if asked in fake.holds_answer_to:
+                    fake.release.wait(60)
+                if asked in fake.drops_answer_to or asked == fake.gone_after:
+                    fake.gone = fake.gone or asked == fake.gone_after
+                    self.close_connection = True
+                    return
                 data = b"" if body is None else json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -474,6 +491,9 @@ class FakeKeycloak:
             def handle_one(self, method: str):
                 url = urlparse(self.path)
                 fake.asked.append(f"{method} {url.path}")
+                if fake.gone:
+                    self.close_connection = True
+                    return
                 if url.path == "/realms/master/protocol/openid-connect/token":
                     form = parse_qs(self.body().decode())
                     ok = form.get("password") == [fake.admin_password] and form.get("username") == ["admin"]

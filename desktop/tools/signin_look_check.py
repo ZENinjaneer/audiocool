@@ -177,10 +177,12 @@ def fonts(value: str) -> list[str]:
 
 def realm_named(text: str, realm: str) -> list[str]:
     """Where ``text`` says "demo", or the realm's name otherwise than as AudioCool (a realm called
-    audiocool may be shown under the app's name, never as its own), case aside."""
+    audiocool may be shown under the app's name, never as its own), case aside. A name that is part
+    of a domain or an address isn't the realm's (the sign-up form's words name the domains it takes,
+    and a test cluster's, audiocool.test, has the realm's name in it)."""
     found = []
     for name in {"demo", realm.lower()}:
-        for m in re.finditer(re.escape(name), text, flags=re.I):
+        for m in re.finditer(r"(?<![\w@.-])" + re.escape(name) + r"(?![\w-]|\.\w)", text, flags=re.I):
             if m.group(0) != APP_NAME or name == "demo":
                 found.append(text[max(0, m.start() - 30):m.end() + 30].replace("\n", " "))
     return found
