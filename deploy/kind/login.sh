@@ -20,6 +20,9 @@
 #                                      AudioCool's client for Keycloak's admin API and its
 #                                      permissions (up.sh runs it in a kept instance, whose database
 #                                      may be older than them)
+#   deploy/kind/login.sh rename --from OLD   the realm called OLD given the realm's name ($REALM),
+#                                      all in it kept but its issuer (rename-realm.sh runs it, with
+#                                      the server and the proxy stopped, and moves the spaces too)
 #
 # The one-time password goes to FILE (by default $STATE/logins/NAME.password), a file only its
 # owner can read, and nowhere else: never a program's argument, never printed or logged. Hand it

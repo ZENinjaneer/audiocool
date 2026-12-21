@@ -10,6 +10,7 @@ Keycloak's own administrator (the state folder's keycloak-admin). login.sh runs 
     python3 -I login.py ... guard
     python3 -I login.py ... remember
     python3 -I login.py ... teams [--realm-file FILE]
+    python3 -I login.py ... rename --from OLD [--check]
 
 ``add`` makes a login for a person: the username, in the realm's users group, and in its admins
 group too with --admin (an admin of AudioCool). It has a one-time password, which the person
@@ -50,6 +51,18 @@ earlier realm.json's denies applied the negative policy alone, which let everybo
 in. It ends by signing in as that client and reading the parent group with its token, as
 AudioCool does.
 
+``rename`` gives the realm called OLD the name of the realm given (--realm). Keycloak keeps all
+that is in it as it is: the realm's id, every login's id (the subject a person's space is keyed
+by), its password and groups, the groups' ids and paths, the clients and their secrets, the teams
+client's permissions and the sessions at Keycloak. What changes is its issuer, which every token
+names: Keycloak refuses the tokens it gave under the old name from then on (the refresh tokens
+too), and so does AudioCool, whose spaces are keyed by the issuer. rename-realm.sh runs it, with
+the server and the proxy stopped, and moves every space to the new issuer. Run again once the
+realm is renamed, it says so and changes nothing; a Keycloak with both realms, or with neither,
+is refused, with nothing changed. With --check it only says which of those it is, by its exit
+status too: 0 if it would rename the realm, 3 if the realm is renamed already, 1 if it would
+refuse.
+
 Only Python's standard library; the names *.audiocool.test are sent to 127.0.0.1 here.
 """
 
@@ -89,6 +102,8 @@ ADMIN_CLI = "admin-cli"
 CLOSED = ("standardFlowEnabled", "implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled")
 #: As fill-realm.py has it: Keycloak keeps usernames in lower case.
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+#: A realm's name as rename takes it: one that is a single part of an address as it is.
+REALM_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 class Failed(Exception):
@@ -435,11 +450,58 @@ def teams(kc: Keycloak, realm: dict, secret: str) -> None:
           + (f" Left out, as the realm has none of their groups: {', '.join(left_out)}." if left_out else ""))
 
 
+def realm_named(kc: Keycloak, name: str) -> dict | None:
+    """The realm called ``name`` as the admin API gives it, or None if Keycloak has none."""
+    status, text = kc._call("GET", f"/admin/realms/{name}")
+    if status == 404:
+        return None
+    if status != 200:
+        raise Failed(f"Keycloak refused GET /admin/realms/{name} ({status})")
+    return json.loads(text)
+
+
+#: rename --check's exit status for a realm renamed already.
+RENAMED_ALREADY = 3
+
+
+def rename(kc: Keycloak, old: str, check: bool = False) -> int:
+    """The realm ``old`` given the name ``kc.realm`` (with ``check``, only said): see the
+    module's docstring, which says what it returns."""
+    new = kc.realm
+    for name in (old, new):
+        if not REALM_NAME.fullmatch(name):
+            raise Failed(f"{name!r} isn't a realm's name of letters, digits, '.', '_' and '-'")
+    if old == new:
+        raise Failed(f"the realm is to be renamed from {old} to another name")
+    was, now = realm_named(kc, old), realm_named(kc, new)
+    if was is None and now is not None:
+        print(f"The realm is called {new} already (Keycloak has no realm {old}): nothing to rename.")
+        return RENAMED_ALREADY if check else 0
+    if was is None:
+        raise Failed(f"Keycloak has neither a realm {old} nor a realm {new}: nothing renamed")
+    if now is not None:
+        raise Failed(f"Keycloak has a realm {old} and a realm {new} too: nothing renamed. The realm {new} is another, "
+                     f"which those who sign in at {old} have no login in")
+    if check:
+        print(f"The realm {old} (id {was.get('id')}) is to be renamed {new}; Keycloak has no realm {new}.")
+        return 0
+    status, _ = kc._call("PUT", f"/admin/realms/{old}", body={"realm": new})
+    if status not in (200, 204):
+        raise Failed(f"Keycloak refused to rename the realm {old} to {new} ({status})")
+    # The realm it was, under its new name only: the same id, and nothing left at the old name.
+    renamed = realm_named(kc, new)
+    if renamed is None or renamed.get("id") != was.get("id") or realm_named(kc, old) is not None:
+        raise Failed(f"Keycloak said the realm {old} was renamed to {new}, but it doesn't have it so")
+    print(f"Renamed the realm {old} to {new}, everything in it kept (the realm's id {was.get('id')}, every login's id): "
+          f"its issuer is {kc.base}/realms/{new} now, and tokens given under {old} are refused.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--state", type=Path, required=True, help="the cluster's state folder (keycloak-admin)")
     p.add_argument("--keycloak", required=True, help="Keycloak, e.g. http://keycloak.audiocool.test:28481")
-    p.add_argument("--realm", default="demo")
+    p.add_argument("--realm", default="audiocool")
     sub = p.add_subparsers(dest="what", required=True)
     a = sub.add_parser("add", help="a login for a person, with a one-time password")
     a.add_argument("username")
@@ -458,6 +520,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("remember", help="a Remember me box on the realm's sign-in page (up.sh, on every run)")
     t = sub.add_parser("teams", help="the realm's teams as realm.json has them (up.sh, in a kept instance)")
     t.add_argument("--realm-file", type=Path, help="the realm as fill-realm.py filled it (STATE/realm.json)")
+    n = sub.add_parser("rename", help="the realm called --from given the name --realm (rename-realm.sh)")
+    n.add_argument("--from", dest="old", required=True, help="the realm's name now")
+    n.add_argument("--check", action="store_true", help=f"only say what it would do (exit status 0, {RENAMED_ALREADY} if renamed already, 1 if refused)")
     args = p.parse_args(argv)
     names = [args.username] if hasattr(args, "username") else getattr(args, "usernames", [])
     for name in names:
@@ -494,6 +559,8 @@ def main(argv: list[str] | None = None) -> int:
             if not secret:
                 raise Failed("the state folder's teams-client-secret is empty")
             teams(kc, realm, secret)
+        elif args.what == "rename":
+            return rename(kc, args.old, args.check)
         else:
             listed(kc)
     except Failed as e:

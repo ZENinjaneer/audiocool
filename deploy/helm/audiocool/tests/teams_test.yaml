@@ -98,7 +98,7 @@ tests:
       teams.existingSecret: audiocool-teams
       teams.keycloakUrl: http://keycloak.keycloak.svc.cluster.local:8080
       auth.oidc.insecureHttp: true
-      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/demo
+      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/audiocool
     asserts:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TEAMS_KEYCLOAK_URL, value: "http://keycloak.keycloak.svc.cluster.local:8080"}}
 

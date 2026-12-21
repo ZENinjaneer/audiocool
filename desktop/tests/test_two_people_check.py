@@ -27,10 +27,10 @@ from test_cluster_check import Browser  # noqa: E402
 
 
 def test_the_cluster_addresses_come_from_the_ports_given_else_the_harness_environment():
-    assert check.cluster_addresses({}) == ("http://audiocool.audiocool.test:28480", "http://keycloak.audiocool.test:28481/realms/demo")
+    assert check.cluster_addresses({}) == ("http://audiocool.audiocool.test:28480", "http://keycloak.audiocool.test:28481/realms/audiocool")
     env = {"AUDIOCOOL_KIND_APP_PORT": "28490", "AUDIOCOOL_KIND_KEYCLOAK_PORT": "28491"}
-    assert check.cluster_addresses(env) == ("http://audiocool.audiocool.test:28490", "http://keycloak.audiocool.test:28491/realms/demo")
-    assert check.cluster_addresses(env, 1, 2) == ("http://audiocool.audiocool.test:1", "http://keycloak.audiocool.test:2/realms/demo")
+    assert check.cluster_addresses(env) == ("http://audiocool.audiocool.test:28490", "http://keycloak.audiocool.test:28491/realms/audiocool")
+    assert check.cluster_addresses(env, 1, 2) == ("http://audiocool.audiocool.test:1", "http://keycloak.audiocool.test:2/realms/audiocool")
 
 
 def test_the_passwords_folder_is_the_one_given_else_the_harness_state():

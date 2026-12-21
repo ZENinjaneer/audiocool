@@ -174,11 +174,24 @@ def test_a_kept_folder_made_under_another_issuer_is_refused(tmp_path):
     keep.mkdir()
     secrets_in(tmp_path / "state")
     assert bash("claim_kept", tmp_path, AUDIOCOOL_KIND_KEEP=str(keep)).returncode == 0
-    assert (keep / "issuer").read_text() == "http://keycloak.audiocool.test:28481/realms/demo\n"
+    assert (keep / "issuer").read_text() == "http://keycloak.audiocool.test:28481/realms/audiocool\n"
     assert (keep / "cluster-name").read_text() == "audiocool-kind\n"
     assert bash("kept_folder_ok", tmp_path, AUDIOCOOL_KIND_KEEP=str(keep)).returncode == 0
     done = bash("kept_folder_ok", tmp_path, AUDIOCOOL_KIND_KEEP=str(keep), AUDIOCOOL_KIND_KEYCLOAK_PORT="28999")
-    assert done.returncode == 1 and "issuer" in done.stderr
+    assert done.returncode == 1 and "issuer" in done.stderr and "rename-realm.sh" not in done.stderr
+
+
+def test_a_kept_folder_made_when_the_realm_had_another_name_is_sent_to_rename_realm(tmp_path):
+    # The realm was called demo before: a kept instance made then is refused by up.sh, which
+    # points at rename-realm.sh, and not at a port or realm it can't be given.
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    secrets_in(tmp_path / "state")
+    (keep / "cluster-name").write_text("audiocool-kind\n")
+    (keep / "issuer").write_text("http://keycloak.audiocool.test:28481/realms/demo\n")
+    done = bash("kept_folder_ok", tmp_path, AUDIOCOOL_KIND_KEEP=str(keep))
+    assert done.returncode == 1
+    assert "made under the realm demo" in done.stderr and "called audiocool now" in done.stderr and "rename-realm.sh" in done.stderr
 
 
 @pytest.mark.parametrize("lost", SECRETS)
@@ -394,7 +407,9 @@ class FakeKeycloak:
     realm's adminPermissionsEnabled is on; a client signs in with the client-credentials grant
     (``teams-t0ken``), and that token reads the parent group only where a permission lets the
     client's service account see it (``refuses_teams_token``: never). Like every realm, it has
-    Keycloak's own command-line client, admin-cli, which takes passwords."""
+    Keycloak's own command-line client, admin-cli, which takes passwords. The realm is found by
+    its name (``realm["realm"]``), which a PUT of the realm changes, as Keycloak's rename does;
+    ``other_realms`` are more realms by name, only to be looked at."""
 
     def __init__(self, admin_password: str):
         self.admin_password = admin_password
@@ -407,11 +422,12 @@ class FakeKeycloak:
         # The realm as Keycloak keeps it (its brute-force settings at Keycloak's defaults, off; its
         # sign-ins' lifespans at its defaults, and no Remember me), and the ids of the logins
         # locked out by wrong passwords.
-        self.realm = {"realm": "demo", "bruteForceProtected": False, "permanentLockout": False, "failureFactor": 30,
+        self.realm = {"id": "r-0d1e", "realm": "audiocool", "bruteForceProtected": False, "permanentLockout": False, "failureFactor": 30,
                       "waitIncrementSeconds": 60, "maxFailureWaitSeconds": 900, "maxDeltaTimeSeconds": 43200,
                       "quickLoginCheckMilliSeconds": 1000, "minimumQuickLoginWaitSeconds": 60, "passwordPolicy": None,
                       "rememberMe": False, "ssoSessionIdleTimeout": 1800, "ssoSessionMaxLifespan": 36000,
                       "ssoSessionIdleTimeoutRememberMe": 0, "ssoSessionMaxLifespanRememberMe": 0}
+        self.other_realms: dict[str, dict] = {}
         self.realm_puts: list[dict] = []
         self.keeps_realm_puts = True
         self.locked: set[str] = set()
@@ -446,7 +462,8 @@ class FakeKeycloak:
                     form = parse_qs(self.body().decode())
                     ok = form.get("password") == [fake.admin_password] and form.get("username") == ["admin"]
                     return self.reply(200, {"access_token": "t0ken"}) if ok else self.reply(401, {"error": "invalid_grant"})
-                if url.path == "/realms/demo/protocol/openid-connect/token":
+                name = fake.realm["realm"]
+                if url.path == f"/realms/{name}/protocol/openid-connect/token":
                     form = parse_qs(self.body().decode())
                     client = fake.client_named(form.get("client_id", [""])[0])
                     ok = (form.get("grant_type") == ["client_credentials"] and client is not None
@@ -454,13 +471,18 @@ class FakeKeycloak:
                     return self.reply(200, {"access_token": "teams-t0ken"}) if ok else self.reply(401, {"error": "unauthorized_client"})
                 if self.headers.get("Authorization") == "Bearer teams-t0ken":
                     parent = fake.groups.get("/audiocool-teams")
-                    if (url.path == "/admin/realms/demo/group-by-path/audiocool-teams" and method == "GET" and parent
+                    if (url.path == f"/admin/realms/{name}/group-by-path/audiocool-teams" and method == "GET" and parent
                             and fake.may_view(parent) and not fake.refuses_teams_token):
                         return self.reply(200, {"id": parent, "name": "audiocool-teams", "path": "/audiocool-teams"})
                     return self.reply(403, {"error": "unknown_error"})
                 if self.headers.get("Authorization") != "Bearer t0ken":
                     return self.reply(401)
-                parts = url.path.removeprefix("/admin/realms/demo").strip("/").split("/")
+                at = url.path.removeprefix("/admin/realms/").split("/")[0]
+                if at in fake.other_realms and url.path == f"/admin/realms/{at}" and method == "GET":
+                    return self.reply(200, fake.other_realms[at])
+                if at != name:
+                    return self.reply(404, {"error": "Realm not found."})
+                parts = url.path.removeprefix(f"/admin/realms/{name}").strip("/").split("/")
                 query = parse_qs(url.query)
                 if parts == [""] and method == "GET":
                     return self.reply(200, fake.realm)
@@ -885,7 +907,7 @@ def test_teams_gives_a_realm_made_before_them_what_realm_json_has(tmp_path, kc, 
     assert not any(cli[k] for k in ("directAccessGrantsEnabled", "standardFlowEnabled", "implicitFlowEnabled", "serviceAccountsEnabled"))
     assert cli["publicClient"] and cli["name"] == "${client_admin-cli}" and cli["fullScopeAllowed"] is False
     # It ends as AudioCool begins: the client's own token reads the parent group.
-    assert kc.asked[-1] == "GET /admin/realms/demo/group-by-path/audiocool-teams"
+    assert kc.asked[-1] == "GET /admin/realms/audiocool/group-by-path/audiocool-teams"
     assert "Made: the fine-grained admin permissions, the group /audiocool-teams, the client audiocool-teams" in done.stdout
     assert secret not in done.stdout + done.stderr and "t0ken" not in done.stdout + done.stderr
     # Again, as each up.sh run does: nothing more is made, and what is there is set as before.

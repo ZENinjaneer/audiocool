@@ -44,7 +44,7 @@ def schema_takes(name: str, value: str, where: dict = APP) -> bool:
 
 
 SIGN_OUT = ["", "/oauth2/sign_out", "/oauth2/sign_out?rd=%2F", "/", "https://audiocool.corp.test/oauth2/sign_out?rd=%2F",
-            "http://audiocool.corp.test:8080/oauth2/sign_out", "https://sso.corp.test/realms/demo/account", "https://sso.corp.test?x=1",
+            "http://audiocool.corp.test:8080/oauth2/sign_out", "https://sso.corp.test/realms/audiocool/account", "https://sso.corp.test?x=1",
             # (and what the server refuses)
             "//elsewhere.corp.test/", "https://someone:secret@sso.corp.test/", "https://someone@sso.corp.test/",
             "https:///logout", "https://sso.corp.test\\logout", "javascript:alert(1)", "ftp://sso.corp.test/", "oauth2/sign_out",
@@ -69,7 +69,7 @@ KEYCLOAKS = ["https://sso.corp.test", "https://sso.corp.test/", "https://sso.cor
 
 
 def teams_with_parent(parent: str) -> TeamsSettings:
-    return TeamsSettings(keycloak="https://sso.corp.test", realm="demo", client_id="audiocool-teams", client_secret_file=Path("unused"),
+    return TeamsSettings(keycloak="https://sso.corp.test", realm="audiocool", client_id="audiocool-teams", client_secret_file=Path("unused"),
                          users_group="/audiocool-users", admins_group="/audiocool-admins", parent=parent)
 
 

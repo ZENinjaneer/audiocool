@@ -67,7 +67,9 @@ APP_HOST=audiocool.audiocool.test
 KEYCLOAK_HOST=keycloak.audiocool.test
 APP_PORT="${AUDIOCOOL_KIND_APP_PORT:-28480}"
 KEYCLOAK_PORT="${AUDIOCOOL_KIND_KEYCLOAK_PORT:-28481}"
-REALM=demo
+# The realm was called demo before; a kept instance made then is renamed by rename-realm.sh,
+# which moves every person's space to the issuer of the new name.
+REALM=audiocool
 ISSUER="http://$KEYCLOAK_HOST:$KEYCLOAK_PORT/realms/$REALM"
 # Who may sign in to the realm besides the checks' invented people: logins.json (admin, with the
 # password "password"), or a file of the same shape of one's own (fill-realm.py says what's in it).
@@ -288,7 +290,12 @@ kept_folder_ok() {
   fi
   issuer="$(cat "$KEEP/issuer" 2>/dev/null || true)"
   if [ -n "$issuer" ] && [ "$issuer" != "$ISSUER" ]; then
-    echo "$KEEP was made under the issuer $issuer, not $ISSUER: every person's space is keyed by it. Use the Keycloak port and realm it was made with." >&2
+    if [ "${issuer%/realms/*}" = "${ISSUER%/realms/*}" ]; then
+      # (Only the realm's name differs: one made when the realm was called something else.)
+      echo "$KEEP was made under the realm ${issuer##*/realms/} ($issuer), and the realm is called $REALM now: every person's space is keyed by the issuer. deploy/kind/rename-realm.sh renames the kept instance's realm and moves every space to the new issuer (the chart's README, \"Renaming the realm\")." >&2
+    else
+      echo "$KEEP was made under the issuer $issuer, not $ISSUER: every person's space is keyed by it. Use the Keycloak port it was made with." >&2
+    fi
     return 1
   fi
   if [ -n "$issuer" ]; then

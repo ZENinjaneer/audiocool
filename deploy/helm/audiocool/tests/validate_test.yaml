@@ -196,7 +196,7 @@ tests:
   - it: wants keys fetched over https, unless told it is a test cluster
     values: [values/base.yaml]
     set:
-      auth.oidc.jwksUrl: http://keycloak.sso.svc:8080/realms/demo/protocol/openid-connect/certs
+      auth.oidc.jwksUrl: http://keycloak.sso.svc:8080/realms/audiocool/protocol/openid-connect/certs
     asserts:
       - failedTemplate:
           errorPattern: "auth.oidc.jwksUrl is http"
@@ -204,7 +204,7 @@ tests:
   - it: takes http keys in a test cluster
     values: [values/base.yaml]
     set:
-      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/demo
+      auth.oidc.issuerUrl: http://keycloak.test:8080/realms/audiocool
       auth.oidc.insecureHttp: true
     asserts:
       - hasDocuments: {count: 0}
@@ -322,7 +322,7 @@ tests:
   - it: wants the keys from one place
     values: [values/base.yaml]
     set:
-      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/audiocool/protocol/openid-connect/certs
       auth.oidc.jwksFile.configMap: provider-keys
     asserts:
       - failedTemplate:
@@ -331,8 +331,8 @@ tests:
   - it: wants the issuer over https too, wherever the keys come from
     values: [values/base.yaml]
     set:
-      auth.oidc.issuerUrl: http://sso.corp.test/realms/demo
-      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+      auth.oidc.issuerUrl: http://sso.corp.test/realms/audiocool
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/audiocool/protocol/openid-connect/certs
     asserts:
       - failedTemplate:
           errorPattern: "auth.oidc.issuerUrl is http"

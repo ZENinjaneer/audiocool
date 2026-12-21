@@ -21,11 +21,11 @@ tmp:
   sizeLimit: 2Gi
 auth:
   oidc:
-    issuerUrl: http://keycloak.audiocool.test:28481/realms/demo
+    issuerUrl: http://keycloak.audiocool.test:28481/realms/audiocool
     usersGroup: /audiocool-users
     adminsGroup: /audiocool-admins
     # The keys, from inside the cluster (the server's NetworkPolicy lets it reach Keycloak only).
-    jwksUrl: http://keycloak.keycloak.svc.cluster.local:28481/realms/demo/protocol/openid-connect/certs
+    jwksUrl: http://keycloak.keycloak.svc.cluster.local:28481/realms/audiocool/protocol/openid-connect/certs
     # The test Keycloak speaks plain http. Here only: never in the chart's defaults.
     insecureHttp: true
     # The proxy's client, and the test realm's command-line client (whose tokens never carry

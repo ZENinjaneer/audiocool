@@ -112,7 +112,7 @@ from record_check import Chrome, Tab, free_port  # noqa: E402
 REPO = DESKTOP.parent
 #: The kind harness's own (deploy/kind/env.sh): its invented names, ports and realm.
 KIND_APP = "http://audiocool.audiocool.test:28480"
-KIND_ISSUER = "http://keycloak.audiocool.test:28481/realms/demo"
+KIND_ISSUER = "http://keycloak.audiocool.test:28481/realms/audiocool"
 KIND_STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "audiocool-kind"
 CLIP = DESKTOP / "tests" / "data" / "jfk.m4a"
 
@@ -221,7 +221,7 @@ class StandInProvider:
 
         self.jwt = jwt
         self.origin = f"http://keycloak.stand-in.test:{port}"
-        self.issuer = f"{self.origin}/realms/demo"
+        self.issuer = f"{self.origin}/realms/audiocool"
         self.passwords = passwords
         self.redirect_uri, self.app_origin = redirect_uri, app_origin
         self.subjects = {user: str(uuid.uuid4()) for user in PEOPLE}
@@ -267,7 +267,7 @@ class StandInProvider:
             self.pending[form_id] = request
         action = f"{self.issuer}/login-actions/authenticate?session_code={form_id}"
         said = f'<div id="input-error" role="alert">{html.escape(error)}</div>' if error else ""
-        return page("Sign in to demo", f"""<h1 id="kc-page-title">Sign in to your account</h1>{said}
+        return page("Sign in to audiocool", f"""<h1 id="kc-page-title">Sign in to your account</h1>{said}
 <form id="kc-form-login" action="{html.escape(action)}" method="post">
 <label for="username">Username or email</label> <input id="username" name="username" autofocus autocomplete="username">
 <label for="password">Password</label> <input id="password" name="password" type="password" autocomplete="current-password">
@@ -277,7 +277,7 @@ class StandInProvider:
     def answer(self, h: Handler) -> tuple[int, dict, bytes]:
         url = urllib.parse.urlsplit(h.path)
         query = dict(urllib.parse.parse_qsl(url.query))
-        path = url.path.removeprefix("/realms/demo")
+        path = url.path.removeprefix("/realms/audiocool")
         body = h.body()
         if path == "/.well-known/openid-configuration":
             doc = {"issuer": self.issuer, "authorization_endpoint": f"{self.issuer}/protocol/openid-connect/auth",
@@ -320,7 +320,7 @@ class StandInProvider:
 <form id="kc-logout-form" method="post" action="{self.issuer}/protocol/openid-connect/logout">{hidden}
 <button id="kc-logout" name="confirmLogout" type="submit">Logout</button></form>""")
             self.end(cookie_of(h.headers, "KEYCLOAK_SESSION"))
-            gone = "KEYCLOAK_SESSION=; Path=/realms/demo/; Max-Age=0; HttpOnly; SameSite=Lax"
+            gone = "KEYCLOAK_SESSION=; Path=/realms/audiocool/; Max-Age=0; HttpOnly; SameSite=Lax"
             if back:
                 return 302, {"Location": back, "Set-Cookie": gone}, b""
             status, headers, text = page("Signing out", "<p>You are logged out.</p>")
@@ -332,7 +332,7 @@ class StandInProvider:
         with self.lock:
             self.codes[code] = (session, time.time())
         back = request["redirect_uri"] + "?" + urllib.parse.urlencode({"state": request.get("state", ""), "code": code})
-        return 302, {"Location": back, "Set-Cookie": f"KEYCLOAK_SESSION={session}; Path=/realms/demo/; HttpOnly; SameSite=Lax"}, b""
+        return 302, {"Location": back, "Set-Cookie": f"KEYCLOAK_SESSION={session}; Path=/realms/audiocool/; HttpOnly; SameSite=Lax"}, b""
 
 
 class StandInProxy:

@@ -754,6 +754,122 @@ deletes the packed library. It leaves a Job that is copying to end, with the ser
 says how to start the server once the Job has ended.
 `deploy/kind/check-copy-in.sh` checks it.
 
+## Renaming the realm
+
+Each person's space is keyed by the issuer and their subject (`auth.oidc.issuerUrl`, and their
+token's `sub`). A realm renamed in Keycloak keeps every person's subject: Keycloak keeps the
+users' ids, passwords and groups, the groups' ids and paths, the clients and their secrets, and
+the teams client's permissions. But its issuer is another (`.../realms/<new name>`), and Keycloak
+refuses the tokens it gave under the old name, the refresh tokens too. Given the new issuer as it
+is, the server would make everybody a new, empty space. So every space of the old issuer is
+moved to its key under the new one first, with the server stopped, by `python -m
+audiocool_desktop.spaces reissue` in the server's image (of this version or a later one).
+Everybody signs in once more afterwards and finds all of theirs: their meetings, what is shared
+with them (by name or through a team) and what they share, the admins' openings of their
+meetings, their voice library, their settings, and their phone's pairing code and their agents'
+token as they were.
+
+The move changes, in the settings volume, each space's folder under `spaces/` (renamed to its new
+key, its `space.json` rewritten) and the job queue's owners in `jobs.db`; in the library volume,
+each space's folder under `spaces/` (renamed) and each meeting's `audiocool-desktop.json` (which
+says whose it is). Nothing else of a meeting is touched and nothing is deleted. Make a safety
+copy of those first. While it runs it keeps a record (`spaces/.reissue.json` in the settings
+volume): stopped half-way, it is run again with the same `--from` and `--to` and finishes, and
+until then the server doesn't open the spaces. Run again after it has ended, it moves nothing.
+It refuses, changing nothing, a move to a key that has a folder already (somebody who signed in
+under the new issuer before the move, say), and a run while the job queue's database looks open
+(a server still running). It says what it did, or would do, by the spaces' keys and counts only:
+no name and no title. The same steps the other way round (`--from` the new issuer, `--to` the
+old, and the realm's name put back) undo it.
+
+1. The move as a dry run, while everything runs: a pod of the server's image (`image.repository`
+   and `image.tag`) with its two volumes, the chart's claims `<release>-settings` and
+   `<release>-library` or the `existingClaim`s. It meets the restricted pod security standard,
+   and goes beside the server's pod, as volumes one node at a time can mount need:
+
+   ```yaml
+   # reissue.yaml
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: audiocool-reissue
+     labels: {app.kubernetes.io/component: reissue}
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     enableServiceLinks: false
+     securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+     affinity:
+       podAffinity:
+         preferredDuringSchedulingIgnoredDuringExecution:
+           - weight: 100
+             podAffinityTerm:
+               topologyKey: kubernetes.io/hostname
+               labelSelector:
+                 matchLabels: {app.kubernetes.io/name: audiocool, app.kubernetes.io/instance: audiocool, app.kubernetes.io/component: server}
+     containers:
+       - name: reissue
+         image: registry.example.com/audiocool/audiocool-desktop:<tag>
+         command: [python, -m, audiocool_desktop.spaces, reissue]
+         args: [--from, "https://sso.example.com/realms/<old name>", --to, "https://sso.example.com/realms/<new name>",
+                --home, /settings, --library, /library, --dry-run]
+         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+         volumeMounts:
+           - {name: settings, mountPath: /settings}
+           - {name: library, mountPath: /library}
+     volumes:
+       - {name: settings, persistentVolumeClaim: {claimName: audiocool-settings}}
+       - {name: library, persistentVolumeClaim: {claimName: audiocool-library}}
+   ```
+
+   ```sh
+   kubectl -n audiocool apply -f reissue.yaml
+   kubectl -n audiocool wait --for=jsonpath='{.status.phase}'=Succeeded pod/audiocool-reissue --timeout=300s
+   kubectl -n audiocool logs audiocool-reissue      # each space's key now and to come, with what is in it
+   kubectl -n audiocool delete pod audiocool-reissue
+   ```
+
+2. Stop the proxy, so that nobody signs in or is let through from then on, then the server:
+
+   ```sh
+   kubectl -n audiocool scale deploy/audiocool-oauth2-proxy --replicas=0
+   kubectl -n audiocool scale deploy/audiocool --replicas=0
+   kubectl -n audiocool wait --for=delete pod -l app.kubernetes.io/component=oauth2-proxy --timeout=300s
+   kubectl -n audiocool wait --for=delete pod -l app.kubernetes.io/component=server --timeout=300s
+   ```
+
+3. Rename the realm in Keycloak: its admin console's Realm settings, Name; or its admin API,
+   `PUT /admin/realms/<old name>` with `{"realm": "<new name>"}`. A Keycloak that imports the realm
+   from a file as it starts needs that file to name the new realm before it next starts: under the
+   old name it would import the realm afresh beside the renamed one, with the same ids, which
+   Keycloak refuses, and stop.
+
+4. The move: the same pod without `--dry-run` (`kubectl logs` then says each space's counts before
+   and after, which are the same). A pod that failed says why in its log; put it right and run it
+   again, which goes on from where it stopped.
+
+5. The release under the new issuer, once the proxy has been stopped for its cookie refresh
+   (`oauth2Proxy.cookieRefresh`, 4 minutes). A browser's cookie from before is then renewed at
+   its first use, which Keycloak refuses, and the person is sent to sign in; brought back sooner,
+   the proxy would pass on that cookie's token of the old issuer, which the server answers with
+   "sign in again" until the cookie is that old. Give the new issuer, and the new realm's name in
+   every other value that has it (`auth.oidc.jwksUrl`, `app.signOutUrl`,
+   `oauth2Proxy.endSessionUrl`, where they are set): the upgrade starts the proxy and the server
+   again, one pod each, as the chart has them.
+
+   ```sh
+   helm upgrade audiocool deploy/helm/audiocool -n audiocool --reuse-values \
+       --set auth.oidc.issuerUrl=https://sso.example.com/realms/<new name>
+   ```
+
+What a browser kept of a person's meetings (the notices they put away, how they hear a
+recording) is kept under their space's key, and so is gone once after the move. An AudioCool
+page left open through it says the person is signed out, with *Sign in again*, which goes to the
+new realm's sign-in page. A sign-in page left open from before the rename leads nowhere (Keycloak
+has no realm of that name any more): opening AudioCool again gives the new one.
+`deploy/kind/rename-realm.sh` does all of this on a kept kind instance, its own Keycloak's realm
+included ("An instance people keep", below).
+
 ## Trying it on this machine
 
 `deploy/kind/` makes a one-node kind cluster with ingress-nginx, a Keycloak with a realm of
@@ -883,7 +999,7 @@ export AUDIOCOOL_KIND_CLUSTER=audiocool-gpu AUDIOCOOL_KIND_STATE=~/.local/state/
 deploy/kind/up.sh --gpu
 deploy/kind/check.sh                # and then check-gpu.sh, as the server asks for GPUs
 desktop/.venv/bin/python desktop/tools/cluster_check.py --app http://audiocool.audiocool.test:28490 \
-    --issuer http://keycloak.audiocool.test:28491/realms/demo --state ~/.local/state/audiocool-gpu
+    --issuer http://keycloak.audiocool.test:28491/realms/audiocool --state ~/.local/state/audiocool-gpu
 ```
 
 (The kubeconfig follows the state folder.) Restarting docker to give it the GPUs restarts the
@@ -950,6 +1066,8 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
 - **The same instance again.** Spaces are keyed by the issuer and each person's subject, so the
   folder records the issuer (`issuer`) and the cluster (`cluster-name`) it was made for, and
   `up.sh` refuses it under another issuer (another Keycloak port or realm) or for another cluster.
+  The realm was called `demo` before it was called `audiocool`: `up.sh` refuses an instance made
+  then, and says to rename its realm (below).
   The subjects are Keycloak's ids, in its database. **The state folder is part of the instance**:
   the proxy's client secret and cookie secret and Keycloak's admin password are there, and
   Keycloak's database holds the same; `up.sh` refuses a folder that has been a cluster's when the
@@ -990,6 +1108,23 @@ deploy/kind/login.sh off ada grace mallory     # the checks' people, once the ch
   Keycloak again for a setting its import doesn't reach. Ticked, a sign-in lasts through 12
   hours away and a week at most; unticked, as Keycloak's defaults have it, through 30 minutes
   with no AudioCool page open (or the computer asleep) and 10 hours at most.
+- **Renaming the realm.** `deploy/kind/rename-realm.sh --check` says, with everything running and
+  changing nothing, what renaming the realm of an instance made under another name would do: the
+  realm's name now and to come at Keycloak, and each space's key now and to come with what is in
+  it (counts only). `deploy/kind/rename-realm.sh` with the arguments `up.sh` is run with
+  (`--gpu ...`) does it, the way "Renaming the realm" above says: the move made as a dry run in a
+  pod of the server's image (`AUDIOCOOL_IMAGE`, the one `up.sh` is to run, loaded into the node
+  first), the proxy and the server stopped, the realm renamed through Keycloak's admin API
+  (`login.sh rename --from OLD`) and its file in the Secret `keycloak-realm` given the new name at
+  once, every space moved in that pod, the folder's `issuer` written anew, the proxy kept stopped
+  for its cookie refresh, and `up.sh` run last, which brings Keycloak, the proxy and the server
+  back under the new issuer. It changes the folder's `settings/` (the spaces' folders and
+  `space.json`, `jobs.db`), `library/spaces/` (the spaces' folders and each meeting's
+  `audiocool-desktop.json`), `keycloak/` (the realm's name) and `issuer`, and the state folder's
+  `realm.json`: back those up first, with the state folder. A run stopped part of the way is run
+  again with the same arguments and goes on from there; until the realm is renamed, a run that
+  fails starts the proxy and the server again as they were, and after it they stay stopped until
+  a run gets to the end.
 - **`down.sh`** deletes the cluster and its network and leaves the folder and the state folder as
   they are; `up.sh` with the same two makes the same instance again (with the GPUs it is given
   then, which is also how it gets more of them). To delete such an instance on purpose, after

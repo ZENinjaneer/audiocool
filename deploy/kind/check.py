@@ -15,7 +15,7 @@ her own space. Only Python's standard library; the names *.audiocool.test are se
 here.
 
     python3 -I check.py --state DIR --app http://audiocool.audiocool.test:28480 \\
-        --issuer http://keycloak...:28481/realms/demo --clip desktop/tests/data/jfk.m4a
+        --issuer http://keycloak...:28481/realms/audiocool --clip desktop/tests/data/jfk.m4a
     python3 -I check.py ... --copied ID [--copied ID ...]     (after check-copy-in.sh)
     python3 -I check.py ... --meeting MEETING.wav [--speakers N]   (check-gpu.sh MEETING.wav)
 

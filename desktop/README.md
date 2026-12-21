@@ -896,6 +896,33 @@ which the next run deletes before it copies that meeting again. `python -m audio
 --subject ...` prints the folder name a person's space has. Copying the two folders by hand
 works too.
 
+**When the issuer changes.** A Keycloak realm that is renamed keeps every person's `sub`, and
+gives them another issuer (`.../realms/<new name>`): under it, the server would key everybody's
+space anew. With the server stopped, every space of the old issuer is moved to its key under the
+new one, and the server is then started with the new `AUDIOCOOL_OIDC_ISSUER`:
+
+```sh
+python -m audiocool_desktop.spaces reissue --dry-run \
+    --from https://sso.example.com/realms/example --to https://sso.example.com/realms/renamed \
+    --home /srv/audiocool/settings --library /srv/audiocool/library     # what it would move
+python -m audiocool_desktop.spaces reissue \
+    --from https://sso.example.com/realms/example --to https://sso.example.com/realms/renamed \
+    --home /srv/audiocool/settings --library /srv/audiocool/library
+```
+
+Each space's folders are renamed to its new key, in both folders, and what names the issuer or
+the key is rewritten: the space's `space.json`, each meeting's `audiocool-desktop.json` (whose it
+is) and the job queue's owners. The pairing code, the agent token, the voice library, the shares
+(which name people by their `sub`, and teams by their path) and the admins' openings stay as they
+are. It says what it did, or would do, by keys and counts only,
+and checks that each space has after the move what it had before. While it runs it keeps a record
+(`spaces/.reissue.json` in the settings folder), and the server refuses to open the spaces until
+it has ended: one stopped half-way is run again the same way and finishes. Run again once done, it
+moves nothing. It refuses, with nothing changed, a move to a key that has a folder already, and a
+run while the job queue's database looks open (`--server-stopped` says the server is stopped
+all the same). On a cluster, "Renaming the realm" in `deploy/helm/audiocool/README.md` says how,
+with the proxy's cookies.
+
 ### Sharing a meeting
 
 On a server people sign in to, a meeting's owner can share it with other people there and with
@@ -3607,7 +3634,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/engines/live.py` | live text: the interface, the phrase finder, and the engine that recognizes the open phrase again as it grows |
 | `audiocool_desktop/tls.py` | the self-signed certificate for `--https-self-signed` |
 | `audiocool_desktop/auth.py` | sign-in through a provider: the token a request carries, its checks, the provider's keys, groups |
-| `audiocool_desktop/spaces.py` | each signed-in person's space: its folders, settings, pairing code and agent token; copying a single-user library in |
+| `audiocool_desktop/spaces.py` | each signed-in person's space: its folders, settings, pairing code and agent token; copying a single-user library in; moving every space to another issuer |
 | `audiocool_desktop/sharing.py` | meetings shared between people: the shares in a sidecar, what each role may do, the checks on a share, the admins' openings, the index of what is shared with whom |
 | `audiocool_desktop/model_volume.py` | filling a folder with the models for a server that doesn't download (a container's `/models`): fetching, checking, bundles |
 | `audiocool_desktop/netinfo.py` | LAN address detection |

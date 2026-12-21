@@ -106,7 +106,7 @@ from cluster_check import (  # noqa: E402
 from record_check import Chrome, Tab  # noqa: E402
 
 CLIP = DESKTOP / "tests" / "data" / "jfk.m4a"
-APP_HOST, KEYCLOAK_HOST, REALM = "audiocool.audiocool.test", "keycloak.audiocool.test", "demo"
+APP_HOST, KEYCLOAK_HOST, REALM = "audiocool.audiocool.test", "keycloak.audiocool.test", "audiocool"
 #: The fake engine's model, and what its transcripts say ("First half by fake-best.").
 FAKE_MODEL = "fake-best"
 #: A recording that starts with no sound, to see the live state it starts in.

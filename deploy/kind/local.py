@@ -29,7 +29,7 @@ from types import ModuleType
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-ISSUER = "https://sso.audiocool.test/realms/demo"
+ISSUER = "https://sso.audiocool.test/realms/audiocool"
 AUDIENCE = "audiocool"
 USERS, ADMINS, OTHERS = "/audiocool-users", "/audiocool-admins", "/other-team"
 #: The test realm's people (realm.json), each with the groups it gives them.

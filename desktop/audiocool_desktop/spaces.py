@@ -22,7 +22,10 @@ section 5.7: those two together are what identifies a person). On disk:
 
 So a person's things are folders that can be copied, and a single-user library and its voice
 library can be moved in as somebody's (``copy_in``, and ``python -m audiocool_desktop.spaces``).
-Each session's sidecar also records whose it is (Library's ``owner``).
+Each session's sidecar also records whose it is (Library's ``owner``), and so does each job of the
+queue (jobs.py's ``owner``: the space's key). When the provider's issuer changes (a Keycloak
+realm renamed keeps every person's subject, and gives them another issuer), every space of the
+old issuer is moved to its key under the new one, with the server stopped (``reissue``).
 
 A meeting can be shared with other people and groups (sharing.py): its sidecar says with whom.
 ``shares`` (a sharing.ShareIndex, filled as the spaces are opened and kept as their libraries
@@ -311,6 +314,15 @@ class Spaces:
         self._opened_lock = threading.Lock()
         self.home.mkdir(parents=True, exist_ok=True)
         self.library.mkdir(parents=True, exist_ok=True)
+        unfinished = _read_journal(self.home / JOURNAL)
+        if unfinished is not None:
+            # A move of every space from one issuer to another (``reissue``) was stopped halfway:
+            # some spaces are under the new key, some under the old. Opened now, a person of one
+            # not moved yet would be given a new, empty space at the key the move is to put
+            # theirs at, and the move could then finish for nobody.
+            raise RuntimeError(f"{self.home / JOURNAL}: a move of every space from {unfinished['from']} to {unfinished['to']} "
+                               "(python -m audiocool_desktop.spaces reissue) was begun and hasn't ended: run it again with the "
+                               "same --from and --to to finish it, then start the server")
         for folder in sorted(self.home.iterdir()):
             if not (folder.is_dir() and KEY.fullmatch(folder.name)):
                 continue
@@ -722,6 +734,319 @@ def _people_in(path: Path) -> int:
     return len(found) if isinstance(found, list) else 0
 
 
+# -- moving every space of one issuer to another --------------------------------------------------
+
+
+#: The record of a move from one issuer to another that has begun and not ended (``reissue``), in
+#: the spaces' folder of the settings folder: the issuers, and each space's key before and after
+#: with what it held then (``tally``). While it is there, no server opens the spaces (Spaces).
+JOURNAL = ".reissue.json"
+#: The job queue's database, in the settings folder: each job says whose it is by its space's key.
+JOBS_DB = "jobs.db"
+#: The files SQLite keeps beside a database in WAL mode while it is open (jobs.py has the queue's
+#: so), and deletes as the last connection closes it.
+OPEN_DB = ("-wal", "-shm")
+#: What ``tally`` counts of a space.
+TALLIED = ("sessions", "files", "people", "pictures", "clips", "shares", "jobs")
+
+
+class Refused(ValueError):
+    """A move ``reissue`` won't make, with nothing changed: what is wrong, said to the operator."""
+
+
+class Stuck(RuntimeError):
+    """A move that ``reissue`` began and can't go on with as things are: what it found, said to
+    the operator. What it had done stays, and its record (JOURNAL) with it, so that nothing opens
+    the spaces before somebody has looked."""
+
+
+def _read_journal(path: Path) -> dict | None:
+    """The record of a move that hasn't ended (JOURNAL), or None where there is none. One that is
+    there but can't be read raises Stuck: half the spaces may be moved."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Stuck(f"{path} can't be read ({e.strerror}): a move from one issuer to another may be half done") from None
+    try:
+        journal = json.loads(text)
+        if not (isinstance(journal, dict) and isinstance(journal.get("from"), str) and isinstance(journal.get("to"), str)
+                and isinstance(journal.get("spaces"), list)
+                and all(isinstance(s, dict) and KEY.fullmatch(str(s.get("from"))) and KEY.fullmatch(str(s.get("to")))
+                        for s in journal["spaces"])):
+            raise ValueError("not a move's record")
+    except ValueError:
+        raise Stuck(f"{path} isn't the record of a move this version can read: a move from one issuer to another may be "
+                    "half done") from None
+    return journal
+
+
+#: A file that config.atomic_write_text was writing when it was stopped (killed, say), which
+#: takes the place of nothing: not counted (``tally``), so that a move stopped while it wrote a
+#: sidecar counts the same files when it is finished.
+_WRITING = re.compile(r"\..+\.[0-9a-f]{8}\.tmp")
+
+
+def _files_in(folder: Path) -> int:
+    """How many files are in a folder and every folder in it (0 where it isn't there), but for
+    any that a write was stopped in the middle of (_WRITING)."""
+    if not folder.is_dir():
+        return 0
+    return sum(1 for p in folder.rglob("*") if p.is_file() and not p.is_symlink() and not _WRITING.fullmatch(p.name))
+
+
+def _job_counts(db: Path) -> dict[str, int]:
+    """How many jobs the queue's database has of each owner (a space's key), changing nothing.
+    (Opened as the server opens it, as SQLite keeps a database in WAL mode only that way; closed
+    again, by the last connection to it, SQLite takes the two files it keeps beside it away.)"""
+    if not db.is_file():
+        return {}
+    import sqlite3
+
+    con = sqlite3.connect(str(db), timeout=30)
+    try:
+        if "owner" not in {row[1] for row in con.execute("PRAGMA table_info(jobs)")}:
+            return {}  # a queue from before there were owners: the single-user app's jobs
+        return {owner: n for owner, n in con.execute("SELECT owner, COUNT(*) FROM jobs GROUP BY owner") if owner}
+    finally:
+        con.close()
+
+
+def tally(home: Path, library: Path, key: str, jobs: dict[str, int] | None = None) -> dict:
+    """What the space ``key`` holds, in counts only (TALLIED), on a server whose settings folder
+    is ``home`` and library folder ``library``: its sessions (folders the library reads), the files
+    of its two folders together, the people of its voice library, their pictures and the speech
+    of their prints and samples (clips), whom its sessions are shared with (shares, each person
+    or group once a session), and its jobs (``jobs``: the queue's counts by owner, _job_counts).
+    Nothing that names anybody or anything."""
+    from . import people
+    from .library import SIDECAR
+
+    settings, sessions = Path(home) / SPACES / key, Path(library) / SPACES / key
+    found = {name: 0 for name in TALLIED}
+    if sessions.is_dir():
+        for folder in sessions.iterdir():
+            if not folder.is_dir() or folder.name.startswith(".") or _session_id(folder) is None:
+                continue
+            found["sessions"] += 1
+            try:
+                sidecar = json.loads((folder / SIDECAR).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            found["shares"] += len(sharing.shares_of(sidecar))
+    found["files"] = _files_in(settings) + _files_in(sessions)
+    found["people"] = _people_in(settings / people.FILE)
+    found["pictures"] = _files_in(settings / people.PICTURES)
+    found["clips"] = _files_in(settings / people.CLIPS)
+    found["jobs"] = (jobs or {}).get(key, 0)
+    return found
+
+
+def _spaces_of(home: Path, issuer: str) -> tuple[list[tuple[str, dict]], int]:
+    """The spaces of the settings folder ``home`` that are the issuer's (``issuer``, in
+    canonical_issuer's form), each in its own folder (key, space.json), by key; and how many other
+    spaces there are (another issuer's, or a folder whose space.json is missing or isn't its own,
+    which the server skips too)."""
+    root = Path(home) / SPACES
+    theirs, others = [], 0
+    for folder in sorted(root.iterdir()) if root.is_dir() else ():
+        if not (folder.is_dir() and KEY.fullmatch(folder.name)):
+            continue
+        profile = _read_profile(folder)
+        if profile is not None and canonical_issuer(profile["issuer"]) == issuer and space_key(issuer, profile["subject"]) == folder.name:
+            theirs.append((folder.name, profile))
+        else:
+            others += 1
+    return theirs, others
+
+
+def server_left_open(home: Path) -> str | None:
+    """Why the settings folder ``home`` looks as if a server had it open, where it does; None
+    where it doesn't. SQLite keeps two files beside the queue's database while it is open in WAL
+    mode (OPEN_DB), and the last connection to close it takes them away: asked once the database
+    has been opened and closed here (_job_counts), they are there only while another connection
+    has it open, a server's (one that was killed rather than stopped leaves them, and the close
+    here takes them away)."""
+    there = [JOBS_DB + end for end in OPEN_DB if (Path(home) / (JOBS_DB + end)).exists()]
+    if not there:
+        return None
+    return f"{' and '.join(there)} {'are' if len(there) > 1 else 'is'} in {home}: a server seems to have its job queue open"
+
+
+def _reown(folder: Path, old: str, new: str, subject: str) -> bool:
+    """A session's sidecar made to say that it is the person ``subject``'s of the issuer ``new``,
+    where it says they are of ``old`` (Library's ``owner``); whether it was written. A session
+    without a sidecar, or with one the library won't read either, is left as it is: the library
+    writes its owner as it reads it."""
+    from .library import OWNER, SIDECAR
+
+    path = folder / SIDECAR
+    try:
+        sidecar = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    owner = sidecar.get(OWNER) if isinstance(sidecar, dict) else None
+    if not (isinstance(owner, dict) and isinstance(owner.get("issuer"), str) and canonical_issuer(owner["issuer"]) == old
+            and owner.get("subject") == subject):
+        return False
+    sidecar[OWNER] = {"issuer": new, "subject": subject}
+    # (As the library writes it: Library._write_sidecar.)
+    atomic_write_text(path, json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
+    return True
+
+
+def _move_space(home: Path, library: Path, old: str, new: str, move: dict) -> None:
+    """Moves one space from its key under the issuer ``old`` to its key under ``new`` (``move``:
+    the keys, ``from`` and ``to``), each step of it done only where it isn't done already, so that
+    a move stopped at any point is finished by doing it again: its library folder is renamed,
+    then each of its sessions' sidecars says whose it is under ``new``, then its settings folder is
+    renamed, and last its space.json says the issuer ``new``. Until then the space's space.json
+    names the old issuer, and the server, which keys a space by its space.json, wouldn't take the
+    folder for the new key's (the journal keeps it from opening any, all the same). Nothing is
+    deleted: a folder is renamed, a file written in place of itself. Stuck where both keys have a
+    folder, or neither has a settings folder with the person's space.json."""
+    a, b = move["from"], move["to"]
+    homes, libraries = Path(home) / SPACES, Path(library) / SPACES
+    profile = _read_profile(homes / a) or _read_profile(homes / b)
+    if profile is None:
+        raise Stuck(f"neither {homes / a} nor {homes / b} has a space.json that can be read")
+    subject = profile["subject"]
+    if space_key(old, subject) != a or space_key(new, subject) != b:
+        raise Stuck(f"the space.json of the space {a} (or {b}) is another person's than the move's record says")
+    for root in (libraries, homes):
+        if (root / a).exists() and (root / b).exists():
+            raise Stuck(f"both {root / a} and {root / b} are there: something made one since the move began (a server "
+                        "started meanwhile?); look at both before going on")
+    if (libraries / a).exists():
+        (libraries / a).rename(libraries / b)
+    if (libraries / b).is_dir():
+        for folder in sorted((libraries / b).iterdir()):
+            if folder.is_dir() and not folder.name.startswith("."):
+                _reown(folder, old, new, subject)
+    if (homes / a).exists():
+        (homes / a).rename(homes / b)
+    profile = _read_profile(homes / b)
+    if profile is None:
+        raise Stuck(f"{homes / b / PROFILE} can't be read")
+    if canonical_issuer(profile["issuer"]) != new:
+        profile["issuer"] = new
+        _write_profile(homes / b, profile)
+
+
+def _move_jobs(db: Path, moves: list[tuple[str, str]]) -> int:
+    """The queue's jobs of each space moved (``moves``: its key before and after) made the new
+    key's, all at once (one transaction); how many there were. A queue from before there were
+    owners holds the single-user app's jobs only, and none is changed."""
+    if not db.is_file():
+        return 0
+    import sqlite3
+
+    con = sqlite3.connect(str(db), timeout=30)
+    try:
+        if "owner" not in {row[1] for row in con.execute("PRAGMA table_info(jobs)")}:
+            return 0
+        with con:
+            return sum(con.execute("UPDATE jobs SET owner=? WHERE owner=?", (b, a)).rowcount for a, b in moves)
+    finally:
+        con.close()
+
+
+def reissue(old: str, new: str, home: Path, library: Path, dry_run: bool = False, server_stopped: bool = False) -> dict:
+    """Moves every space of the provider's issuer ``old`` to its key under the issuer ``new`` (a
+    Keycloak realm renamed: its people keep their subjects, and get another issuer), on a server
+    whose settings folder is ``home`` and library folder ``library``. Run it with the server
+    stopped. Each space keeps everything it holds, as it is: its two folders are renamed to the new
+    key (in each volume: nothing is copied), its space.json says the new issuer, each of its
+    sessions' sidecars says it is the person's under it (``owner``), and its jobs in the queue
+    (``jobs.db``) are the new key's. Whom a meeting is shared with, who shared it and the admins'
+    openings of it name people by their subjects, and groups by their paths, which stay: so do
+    they. The pairing code and agent token are in the space's config.json, which moves with it.
+    Spaces of other issuers are left as they are.
+
+    What it touches: ``home``/spaces/ (each space's folder renamed, its space.json written, and
+    JOURNAL while it works), ``home``/jobs.db (one column of the moved spaces' jobs), and
+    ``library``/spaces/ (each space's folder renamed, its sessions' sidecars written). Nothing
+    else, and nothing is deleted.
+
+    Before anything is changed, a move whose new key has a folder already, in either place, is
+    refused (Refused), as is one with the folders looking open by a server (``server_left_open``)
+    unless ``server_stopped`` says it is stopped. Then the move is written down (JOURNAL), and
+    while that is there no server opens the spaces; it goes once every space has moved and been
+    counted again. A move stopped at any point (the pod killed, the volume full) is finished by
+    running it again, with the same issuers, which does only what is left. Stuck where something
+    has changed under it since it began. A second run finds no space of ``old``, and changes
+    nothing.
+
+    ``dry_run`` changes nothing, and says what would be done. Returns what was done, or would
+    be: the issuers, and for each space its key before and after and what it held (``tally``) before
+    and after, in counts only."""
+    old, new = canonical_issuer(old or ""), canonical_issuer(new or "")
+    if not old or not new:
+        raise Refused("give the issuer the spaces are under now (--from) and the one they are to be under (--to)")
+    if old == new:
+        raise Refused(f"the two issuers are the same ({old})")
+    home, library = Path(home).expanduser(), Path(library).expanduser()
+    homes = home / SPACES
+    if not homes.is_dir():
+        raise Refused(f"{home} has no {SPACES}/ folder: is it the settings folder of a server people sign in to?")
+    journal = _read_journal(homes / JOURNAL)
+    if journal is not None and (canonical_issuer(journal["from"]), canonical_issuer(journal["to"])) != (old, new):
+        raise Refused(f"a move of every space from {journal['from']} to {journal['to']} was begun and hasn't ended: "
+                      "run that one again first, to finish it")
+    jobs = _job_counts(home / JOBS_DB)
+    theirs, others = _spaces_of(home, old)
+    if journal is not None:
+        moves = journal["spaces"]
+    else:
+        moves = [{"from": key, "to": space_key(new, profile["subject"]), "before": tally(home, library, key, jobs)}
+                 for key, profile in theirs]
+        taken = [m["to"] for m in moves if (homes / m["to"]).exists() or (library / SPACES / m["to"]).exists()]
+        if taken:
+            raise Refused(f"{len(taken)} of the {len(moves)} spaces would move to a key that has a folder already: "
+                          f"{', '.join(taken)} (somebody signed in under the new issuer before the move?). Nothing was moved")
+    # (``others``: the spaces left as they are, another issuer's or a folder the server skips too.)
+    report: dict[str, Any] = {"from": old, "to": new, "dryRun": dry_run, "resumed": journal is not None, "others": others,
+                              "spaces": [{"from": m["from"], "to": m["to"], "before": m.get("before")} for m in moves],
+                              "jobsMoved": 0, "left": 0}
+    if dry_run or not moves:
+        return report
+    if not server_stopped:
+        why = server_left_open(home)
+        if why is not None:
+            raise Refused(f"{why}. Stop the server before moving the spaces; if it is stopped, say so with --server-stopped")
+    if journal is None:
+        atomic_write_text(homes / JOURNAL, json.dumps({"version": 1, "from": old, "to": new, "startedAt": now_ms(),
+                                                       "spaces": moves}, indent=2) + "\n", mode=0o600)
+    for move in moves:
+        _move_space(home, library, old, new, move)
+    report["jobsMoved"] = _move_jobs(home / JOBS_DB, [(m["from"], m["to"]) for m in moves])
+    # Counted again: each space has what it had, at its new key, and nothing is left at its old.
+    jobs = _job_counts(home / JOBS_DB)
+    for shown, move in zip(report["spaces"], moves):
+        shown["after"] = after = tally(home, library, move["to"], jobs)
+        before = move.get("before")
+        left = [str(root / SPACES / move["from"]) for root in (home, library) if (root / SPACES / move["from"]).exists()]
+        if left or jobs.get(move["from"]):
+            raise Stuck(f"the space {move['from']} still has {', '.join(left) or 'jobs in the queue'} after its move")
+        if isinstance(before, dict) and any(after[name] != before.get(name) for name in TALLIED):
+            raise Stuck(f"the space {move['to']} holds other counts than {move['from']} did before its move: "
+                        + ", ".join(f"{name} {before.get(name)} then, {after[name]} now" for name in TALLIED
+                                    if after[name] != before.get(name)))
+    (homes / JOURNAL).unlink()
+    # A space of the old issuer that the move stopped before didn't name (a server ran in between
+    # and made it) is left for the next run, which moves it as any other.
+    report["left"] = len(_spaces_of(home, old)[0])
+    return report
+
+
+def _counted(found: dict | None) -> str:
+    """``tally``'s counts, said in a line."""
+    if not found:
+        return "(not counted)"
+    return ", ".join(f"{found.get(name, 0)} {name}" for name in TALLIED)
+
+
 def chosen_issuer(given: str | None, environ: dict | None = None) -> str:
     """The issuer the tool works with: the one given, else $AUDIOCOOL_OIDC_ISSUER, the server's.
     One given that isn't the server's (in canonical_issuer's form) is refused, as nobody signing
@@ -756,7 +1081,19 @@ def main(argv: list[str] | None = None) -> int:
     copy.add_argument("--from-library", required=True, help="the single-user app's library folder")
     copy.add_argument("--library", required=True, help="the server's library folder (AUDIOCOOL_LIBRARY)")
     copy.add_argument("--username", help="whose the space is to be: one that somebody else has signed in to is refused")
+    move = sub.add_parser("reissue", help="move every space of one issuer to its key under another (a Keycloak realm renamed); "
+                                          "run it with the server stopped")
+    move.add_argument("--from", dest="old", required=True, help="the issuer the spaces are under now (a trailing slash makes "
+                                                                 "no difference)")
+    move.add_argument("--to", dest="new", required=True, help="the issuer they are to be under: the server's from now on")
+    move.add_argument("--home", required=True, help="the server's settings folder (AUDIOCOOL_HOME)")
+    move.add_argument("--library", required=True, help="the server's library folder (AUDIOCOOL_LIBRARY)")
+    move.add_argument("--dry-run", action="store_true", help="change nothing: say what would be moved, in counts and keys")
+    move.add_argument("--server-stopped", action="store_true", help="go on though the job queue's database looks open")
+    move.add_argument("--json", action="store_true", help="say it as JSON (the report reissue returns) rather than in words")
     args = p.parse_args(argv)
+    if args.command == "reissue":
+        return _reissue_main(args)
     try:
         issuer = chosen_issuer(args.issuer)
     except ValueError as e:
@@ -789,6 +1126,47 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Made the space {report['key']}: it is the person's when they sign in.", file=sys.stderr)
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _reissue_main(args: argparse.Namespace) -> int:
+    """``reissue`` from the command line: what it did, or would do, by keys and counts only, on
+    stdout, in words or (``--json``) as the report; 2 for a move refused, with nothing changed,
+    and 3 for one that can't go on, either said on stderr. (One stream for what it did: where the
+    two are read as one, as a pod's log is, nothing of one comes in the middle of the other.)"""
+    say = functools.partial(print, file=sys.stderr)
+    try:
+        report = reissue(args.old, args.new, Path(args.home), Path(args.library), dry_run=args.dry_run,
+                         server_stopped=args.server_stopped)
+    except Refused as e:
+        say(f"Can't move the spaces: {e}")
+        return 2
+    except Stuck as e:
+        say(f"The move can't go on: {e}. What it had done stays as it is, and so does its record "
+            f"({Path(args.home) / SPACES / JOURNAL}), which keeps the server from opening the spaces until it has ended.")
+        return 3
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    say = print
+    spaces = report["spaces"]
+    if not spaces:
+        say(f"No space here is under {report['from']}: nothing to move ({report['others']} other space(s) left as they are).")
+    elif report["dryRun"]:
+        say(("A move begun earlier hasn't ended: the next run finishes it, moving " if report["resumed"] else "Would move ")
+            + f"{len(spaces)} space(s) from {report['from']} to {report['to']}; nothing is changed now:")
+        for each in spaces:
+            say(f"  {each['from']} -> {each['to']}: {_counted(each['before'])}")
+        say(f"Left as they are: {report['others']} other space(s) (another issuer's, or a folder the server doesn't open either).")
+    else:
+        say(("Finished the move begun earlier: " if report["resumed"] else "Moved ")
+            + f"{len(spaces)} space(s) from {report['from']} to {report['to']}, and {report['jobsMoved']} job(s) of theirs:")
+        for each in spaces:
+            say(f"  {each['from']} -> {each['to']}: before {_counted(each['before'])}; after {_counted(each['after'])}")
+        say(f"Left as they are: {report['others']} other space(s).")
+        if report["left"]:
+            say(f"{report['left']} space(s) of {report['from']} that the move begun earlier didn't name are still to be "
+                "moved: run it again.")
     return 0
 
 

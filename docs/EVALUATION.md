@@ -33,6 +33,7 @@ has no measurement on open data behind it, the page says so
 - [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster)
 - [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)
 - [What Keycloak's admin API gives the teams client](#what-keycloaks-admin-api-gives-the-teams-client)
+- [A realm renamed, on a kind cluster](#a-realm-renamed-on-a-kind-cluster)
 - [Automated tests](#automated-tests)
 - [What is not measured](#what-is-not-measured)
 
@@ -3365,6 +3366,108 @@ search (100), which has a unit test only.
 the look at roles once in its first version and twice in the one that searches by name (the
 second time in the image of the tree as handed on). Not agent-checked. Not person-checked.
 
+## A realm renamed, on a kind cluster
+
+**Question.** Each person's space is keyed by the issuer and their subject, and the issuer is the
+realm's address, so renaming a realm (the kind realm `demo` became `audiocool`) moves every space
+to a new key. Whether `deploy/kind/rename-realm.sh`, and the move it runs (`python -m
+audiocool_desktop.spaces reissue`), carry across all that people have on an instance they keep:
+their meetings, voice libraries, settings, pairing codes and agent tokens, the meetings they share
+and are shared, and an admin's openings written down. Whether a browser that still holds the
+proxy's cookie from before ends at the new realm's sign-in form, not at an error or in a loop. And
+what Keycloak 26.8.2 keeps of a realm it renames.
+
+**Data.** The test realm's invented people ada (an admin) and grace, and a team made for the check.
+For each, a made-up library of one meeting made from the JFK clip (public domain), with an
+invented person in its voice library who has a picture and the speech of a print, moved into their
+space with `copy-in.sh`. Then, through the server's API: a pairing code and an agent token each,
+and a meeting sent with each phone's code (the JFK clip again); ada's copied-in meeting shared with
+grace and her phone's with the team; grace's phone's shared with ada as an editor; and ada opening
+grace's copied-in meeting as an admin, which is written down on its page. No recording of anybody.
+
+**Method.** On 21 December 2026.
+
+- What Keycloak keeps: a Keycloak 26.8.2 container of its own (`start-dev`, on 127.0.0.1, removed
+  afterwards) with `deploy/kind/realm.json` imported as `demo`, renamed through the admin API
+  (`PUT /admin/realms/demo` with `{"realm": "audiocool"}`), and read back before and after by a
+  script that printed ids and yes or no only. Then it was started again with the old realm file
+  still given it to import.
+- A kind cluster in kept mode (`AUDIOCOOL_KIND_KEEP`), made by `up.sh` of main at `b691a53` (the
+  realm `demo`) with that commit's cpu image, and filled as above. Then, from this change's tree with
+  a cpu image built from it: `rename-realm.sh --check`, then `rename-realm.sh`. A check followed,
+  going through the sign-in pages as a browser does, standard library only. For each person, with a
+  cookie kept from just before the run, it looked at what the page's API answers and where the app
+  sends the browser, and signed in there with the person's password. It compared what each sees with
+  what they saw before: their meetings and pages, the shares both ways, their people with each
+  picture's and clip's SHA-256, settings and teams, the phone's list by the old pairing code and the
+  agent's by the old agent token. Last, it asked for the old realm's address.
+- The undo, the same steps the other way (the realm renamed back, the move back, `up.sh` of
+  `b691a53`), and the same comparison under `demo`, at the old keys. Then the rename twice more. The
+  last time, two headless Chromes (muted) were signed in before it: grace's on a blank page holding
+  its cookie, and ada's on the app's page, left open through the run.
+- The suites: `pytest` of the desktop and of `deploy/tests`, and `helm unittest`. Each new test
+  was also run against the code before the change, and the move's tests against seven ways of
+  breaking the move (each of its refusals and steps left out in turn).
+
+The scripts of the check, the undo and the browsers are not in the repository.
+
+**Result.**
+
+- Keycloak kept the realm's id, every login's id (so every subject), the groups' ids and paths,
+  every client's id and secret, the teams client's service account and permissions, Remember me,
+  and the sessions. It changed the issuer (the old realm's discovery answered 404) and the
+  addresses of its own clients. A refresh token from before was refused at the new realm (400,
+  "Invalid token issuer"). Started again with the old realm file, Keycloak's import failed on the
+  file's fixed group ids, which the renamed realm holds, and Keycloak exited. So the script gives
+  Keycloak's realm file the new name straight after the rename.
+- `--check` changed nothing. It gave both spaces' keys now and to come, each with 2 sessions, 11
+  files, 1 person in the voice library with 1 picture and 1 clip, and 1 or 2 shares, and the
+  proxy's cookie refresh (240 s).
+- Three runs from `demo` to `audiocool`. Each renamed the realm, keeping its id, and moved both
+  spaces, each with the same counts after its move as before. The first broke after the move
+  (below) and was finished by running it again, in 40 s; the second and third took 5 min 4 s and
+  5 min 5 s. The proxy and the server were stopped for about 5 minutes. In the third run that was
+  4 min 57 s: the move a few seconds, the wait for the proxy's cookie refresh 248 s, and `up.sh`
+  about 40 s.
+- After each run the check passed 31 of 31. Each person's old cookie got 401 from the page's API,
+  as the proxy cleared it, and not the server's "sign in again". The app sent each person to the
+  new realm's sign-in form, where their password signed them in. Each had a new key and the same
+  meetings, pages (ada's opening written down on grace's), people, pictures and clips, settings
+  and teams. The old pairing codes and agent tokens worked. grace opened ada's two meetings (one
+  through the team) and ada opened grace's.
+- The undo passed 21 of 21: the same keys as before the first run, and everything as before.
+- In Chrome (7 of 7), a minute after the run, ada's page, left open, showed the app's own "You are
+  signed out" card with "Sign in again". Reloaded, it was the new realm's sign-in form. grace's
+  browser, opening the app with its old cookie, was at the same form. Both signed in with their
+  passwords and were in the app.
+- Found and mended on the way:
+  - The move wrote its words on standard error and its report on standard output, and the two came
+    out of `kubectl logs` out of order. Its words are all on standard output now, and the report
+    is given only with `--json`.
+  - An edit to `rename-realm.sh` by the agent while the script ran broke that run after the move,
+    and the instance was left stopped. The next run finished it, as it is meant to. The script is
+    now read whole before it starts, which a test checks.
+  - The browser check's own connections to Chrome dropped twice in its long wait. That was the
+    check's fault: its client reads a page's events only when asked.
+- The new tests failed against the code before the change. Each of the seven breakages of the move
+  failed one to seven of its ten tests.
+
+**What was not measured.**
+
+- A GPU instance.
+- More people, more meetings, or jobs in the queue: none moved in these runs, and the move of jobs
+  has tests only.
+- A site's own Keycloak, and a realm renamed in Keycloak's console.
+- Another version of Keycloak than 26.8.2.
+- More than one node.
+- A real phone: its pairing code was tried through the API only.
+- The team instance (not touched).
+
+Each step was run once, but for the rename (three times).
+
+**Marks.** Agent-run, 21 December 2026, by the agent that wrote the change. Not agent-checked. Not
+person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
@@ -3378,7 +3481,7 @@ nothing about how accurate a model is.
 | Desktop, the one slow test | the phone's calls end to end with the real default model | the JFK clip |
 | Desktop, in a real browser: `tools/session_check.py`, `tools/record_check.py`, `tools/meeting_check.py`, `tools/talkover_check.py` | a session's page, the Record page and a meeting recorded from a browser, gone through in headless Chrome; the Stats tab's figures for who started while somebody else spoke, and the transcript's marks | drawn meetings, made by the tools; an invented meeting, with a tone for each person |
 | Desktop, signed in, in a real browser: `tools/signin_check.py`, `tools/cluster_check.py`, `tools/two_people_check.py` | what each person's pages offer; a person's whole way through a deployment, and two people at once, one recording, against a cluster or a stand-in ([Signing in, through a browser](#signing-in-through-a-browser), [The chart, on a kind cluster](#the-chart-on-a-kind-cluster)) | invented people, the JFK clip |
-| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
+| The chart and its scripts: `helm unittest deploy/helm/audiocool`, and `pytest deploy/tests` with the desktop's Python | the chart's renders and refusals; the copy-in script, the kind cluster's config and the GPUs it keeps, the device plugin's pinning, `host-setup.sh --check`, a kept instance's folders, logins, lockout and teams and the rename of its realm (with stand-ins for docker, kubectl and Keycloak), the packer and the kind scripts' package mode | made by the tests |
 | The chart on a kind cluster: `deploy/kind/check.sh`, `check-copy-in.sh`, `check-gpu.sh` | sign-in, people kept apart, teams and shared meetings through the whole stack, and Keycloak's admin API kept from the realm's people ([Teams kept in Keycloak, on a kind cluster](#teams-kept-in-keycloak-on-a-kind-cluster), [Meetings shared, on a kind cluster](#meetings-shared-on-a-kind-cluster), [Keycloak's admin API kept from the realm's people, on a kind cluster](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)), the pods, the volume, the network; a library moved in; the GPUs in the pod, and Pandemonium on a meeting given to `check-gpu.sh` ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster), [Speaker by speaker and summaries, in a cluster](#speaker-by-speaker-and-summaries-in-a-cluster)) | invented people, the JFK clip, a made-up library; the meeting, of the one who runs it (not in the repository) |
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite:

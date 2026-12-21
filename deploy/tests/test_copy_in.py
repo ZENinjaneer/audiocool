@@ -18,7 +18,7 @@ import pytest
 
 DEPLOY = Path(__file__).resolve().parents[1]
 DESKTOP = DEPLOY.parent / "desktop"
-ISSUER = "https://sso.example.com/realms/demo"
+ISSUER = "https://sso.example.com/realms/audiocool"
 SUBJECT = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 spec = importlib.util.spec_from_file_location("copy_in", DEPLOY / "helm" / "audiocool" / "files" / "copy-in.py")

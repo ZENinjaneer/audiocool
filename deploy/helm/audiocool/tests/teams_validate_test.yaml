@@ -96,6 +96,6 @@ tests:
     set:
       teams.enabled: true
       teams.existingSecret: audiocool-teams
-      teams.keycloakUrl: https://sso.corp.test/realms/demo
+      teams.keycloakUrl: https://sso.corp.test/realms/audiocool
     asserts:
       - failedTemplate: {errorPattern: "teams.keycloakUrl is Keycloak's address without the realm"}

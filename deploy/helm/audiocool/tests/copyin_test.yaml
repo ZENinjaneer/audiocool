@@ -19,7 +19,7 @@ tests:
       - isKind: {of: Job}
       - matchRegex: {path: metadata.name, pattern: "^ac-audiocool-copy-in-[0-9a-f]{8}$"}
       - equal: {path: "spec.template.spec.containers[0].command", value: [python, /etc/audiocool/copy-in/copy-in.py, receive]}
-      - contains: {path: "spec.template.spec.containers[0].args", content: "--issuer=https://sso.corp.test/realms/demo"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--issuer=https://sso.corp.test/realms/audiocool"}
       - contains: {path: "spec.template.spec.containers[0].args", content: "--subject=0f8fad5b-d9cb-469f-a165-70867728950e"}
       - contains: {path: "spec.template.spec.containers[0].args", content: "--home=/settings"}
       - contains: {path: "spec.template.spec.containers[0].args", content: "--library=/library"}

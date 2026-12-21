@@ -15,7 +15,7 @@ tests:
       - isKind: {of: Deployment}
       - equal: {path: "spec.template.spec.containers[0].image", value: "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6"}
       - contains: {path: "spec.template.spec.containers[0].args", content: "--upstream=http://ac-audiocool:8765/"}
-      - contains: {path: "spec.template.spec.containers[0].args", content: "--oidc-issuer-url=https://sso.corp.test/realms/demo"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--oidc-issuer-url=https://sso.corp.test/realms/audiocool"}
       - contains: {path: "spec.template.spec.containers[0].args", content: "--redirect-url=https://audiocool.corp.test/oauth2/callback"}
       # Nobody is turned away by the proxy for their groups: the server does that, and sees the
       # browser sign-in of somebody who has left the users group, which stops their codes at once.
@@ -154,7 +154,7 @@ tests:
     asserts:
       - contains:
           path: "spec.template.spec.containers[0].args"
-          content: "--backend-logout-url=https://sso.corp.test/realms/demo/protocol/openid-connect/logout?id_token_hint={id_token}"
+          content: "--backend-logout-url=https://sso.corp.test/realms/audiocool/protocol/openid-connect/logout?id_token_hint={id_token}"
       # Sign out goes back to the page by a relative address: no other host is let in as a redirect.
       - contains: {path: "spec.template.spec.containers[0].args", content: "--whitelist-domain=audiocool.corp.test"}
       - notContains: {path: "spec.template.spec.containers[0].args", content: "--whitelist-domain=sso.corp.test"}

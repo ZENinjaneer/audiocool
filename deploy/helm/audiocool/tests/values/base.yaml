@@ -4,7 +4,7 @@ image:
 host: audiocool.corp.test
 auth:
   oidc:
-    issuerUrl: https://sso.corp.test/realms/demo
+    issuerUrl: https://sso.corp.test/realms/audiocool
     usersGroup: /audiocool-users
     adminsGroup: /audiocool-admins
 oauth2Proxy:

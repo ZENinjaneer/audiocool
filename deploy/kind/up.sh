@@ -240,7 +240,7 @@ k create namespace keycloak --dry-run=client -o yaml | k apply -f - >/dev/null
 # The realm's passwords and client secret are read from their files by the script, not given to it,
 # and so are the logins' ($LOGINS, env.sh; none in a kept instance).
 (umask 077; python3 -I "$KIND_DIR/fill-realm.py" "$STATE" "$APP_PORT" ${LOGINS:+"$LOGINS"} < "$KIND_DIR/realm.json" > "$STATE/realm.json")
-k -n keycloak create secret generic keycloak-realm --from-file=demo-realm.json="$STATE/realm.json" --dry-run=client -o yaml | k apply -f - >/dev/null
+k -n keycloak create secret generic keycloak-realm --from-file="$REALM-realm.json"="$STATE/realm.json" --dry-run=client -o yaml | k apply -f - >/dev/null
 k -n keycloak create secret generic keycloak-admin --from-file=password="$STATE/keycloak-admin" --dry-run=client -o yaml | k apply -f - >/dev/null
 # Keycloak imports the realm only as it starts: the realm's sum in its pod's annotations starts it
 # again when the realm has changed (other logins, say), and leaves it be when it hasn't. (A kept

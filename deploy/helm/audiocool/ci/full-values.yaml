@@ -5,10 +5,10 @@ image:
 host: audiocool.corp.test
 auth:
   oidc:
-    issuerUrl: https://sso.corp.test/realms/demo
+    issuerUrl: https://sso.corp.test/realms/audiocool
     usersGroup: /audiocool-users
     adminsGroup: /audiocool-admins
-    jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+    jwksUrl: https://keycloak.sso.svc:8443/realms/audiocool/protocol/openid-connect/certs
     clients: audiocool,audiocool-cli
     caBundle:
       configMap: corp-ca

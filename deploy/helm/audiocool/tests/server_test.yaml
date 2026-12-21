@@ -59,9 +59,9 @@ tests:
 
   - it: is told how to verify a sign-in, and to take only the proxy's tokens
     set:
-      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs
+      auth.oidc.jwksUrl: https://keycloak.sso.svc:8443/realms/audiocool/protocol/openid-connect/certs
     asserts:
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_ISSUER, value: "https://sso.corp.test/realms/demo"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_ISSUER, value: "https://sso.corp.test/realms/audiocool"}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_AUDIENCE, value: audiocool}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_USERS_GROUP, value: /audiocool-users}}
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_ADMINS_GROUP, value: /audiocool-admins}}
@@ -69,7 +69,7 @@ tests:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_OIDC_CLIENTS, value: audiocool}}
       - contains:
           path: "spec.template.spec.containers[0].env"
-          content: {name: AUDIOCOOL_OIDC_JWKS_URL, value: "https://keycloak.sso.svc:8443/realms/demo/protocol/openid-connect/certs"}
+          content: {name: AUDIOCOOL_OIDC_JWKS_URL, value: "https://keycloak.sso.svc:8443/realms/audiocool/protocol/openid-connect/certs"}
       - notContains:
           path: "spec.template.spec.containers[0].env"
           content: {name: AUDIOCOOL_OIDC_INSECURE_HTTP, value: "yes"}
@@ -142,10 +142,10 @@ tests:
   - it: takes the lapse and the sign-out address it is given
     set:
       app.tokensLapseDays: 7
-      app.signOutUrl: https://sso.corp.test/realms/demo/account
+      app.signOutUrl: https://sso.corp.test/realms/audiocool/account
     asserts:
       - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_TOKENS_LAPSE_DAYS, value: "7"}}
-      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNOUT_URL, value: "https://sso.corp.test/realms/demo/account"}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_SIGNOUT_URL, value: "https://sso.corp.test/realms/audiocool/account"}}
 
   - it: signs out at the address people open it by
     set:
