@@ -314,27 +314,39 @@ class StreamManager:
             stream.owner, stream.library, stream.queue, stream.keep_pictures = space.owner, space.library, space.queue, space.keep_pictures
         return stream
 
-    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
-               roles: list[str] | None = None, space: OwnStreams | None = None, shares: list[dict] | None = None) -> Stream:
-        """Starts a stream into ``session_id``, or into a new session. ``roles`` says what its
-        two channels are, where the sender knows. ``space``: the space it is made in; ``shares``,
-        whom a new session is shared with there (Library.set_sharing)."""
-        library = self.library if space is None else space.library
+    def room_for(self, owner: str | None = None) -> None:
+        """Raises BadInput where another stream can't be started now: by the person whose space's
+        key is ``owner`` (their own limit, within the server's, and nothing said of what anybody
+        else is recording), or on the single-user app (None). Asked before a team's library is
+        made for one (server.py), and again as it starts (``create``)."""
         with self._lock:
-            if space is not None:
-                # In a person's space: their own limit, within the server's, and nothing said
-                # of what anybody else is recording.
-                if sum(1 for s in self._streams.values() if s.owner == space.owner) >= self.max_own:
+            if owner is not None:
+                if sum(1 for s in self._streams.values() if s.owner == owner) >= self.max_own:
                     raise BadInput(f"{self.max_own} of your recordings are streaming already; end one of them first")
                 if len(self._streams) >= self.max_streams:
                     raise BadInput("this server can't take another recording just now; try again shortly")
             elif len(self._streams) >= self.max_streams:
                 raise BadInput(f"{self.max_streams} recordings are streaming already; end one of them first")
+
+    def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
+               roles: list[str] | None = None, space: OwnStreams | None = None, shares: list[dict] | None = None,
+               team: dict | None = None) -> Stream:
+        """Starts a stream into ``session_id``, or into a new session. ``roles`` says what its
+        two channels are, where the sender knows. ``space``: the space it is made in; ``shares``,
+        whom a new session is shared with there (Library.set_sharing), and ``team``, in a team's
+        library, who added it (Library.start_recording). Signed in, the stream's record says
+        whose it is (``recorder``: the space's key), so that one into a team's library is still
+        its recorder's when a restart picks it up (``recover``)."""
+        library = self.library if space is None else space.library
+        with self._lock:
+            self.room_for(space.owner if space is not None else None)
             stream_id = secrets.token_hex(8)
             about = {"id": stream_id, "format": PCM, "sampleRate": sample_rate, "channels": channels, "source": source}
             if roles:
                 about["channelRoles"] = list(roles)
-            entry, rec = library.start_recording(session_id, about, title, shares=shares)
+            if space is not None:
+                about["recorder"] = space.owner
+            entry, rec = library.start_recording(session_id, about, title, shares=shares, team=team)
             try:
                 writer = adts.Writer(entry.folder / rec["file"], sample_rate, channels)
             except BaseException:
@@ -532,10 +544,13 @@ class StreamManager:
         job = stream.queue(stream.session_id, stream.rec_id)
         return {**answer, "durationMs": duration, "jobs": [job] if job else []}
 
-    def forget_session(self, session_id: str, owner: str | None = None) -> None:
-        """Lets go of the streams into a session that is being deleted (``owner``: of that space)."""
+    def forget_session(self, session_id: str, owner: str | None = None, library: Library | None = None) -> None:
+        """Lets go of the streams into a session that is being deleted (``owner``: of that space;
+        ``library``: into that library, whoever records them, a team's library being recorded
+        into by one of its members)."""
         for stream in self.all():
-            if stream.session_id == session_id and (owner is None or stream.owner == owner):
+            if stream.session_id == session_id and (stream.library is library if library is not None
+                                                    else owner is None or stream.owner == owner):
                 with stream.lock:
                     stream.closed, stream.session = "deleted", None
                     stream.writer.abandon()
@@ -602,6 +617,10 @@ class StreamManager:
         stream = Stream(stream_id, entry.id, rec, entry.folder, rate, channels, str(about.get("source") or ""), writer, base=offset, lines=lines, roles=roles)
         stream.last_seen = time.monotonic() - idle
         self._own(stream, space)
+        recorder = about.get("recorder")
+        if space is not None and space.others_record and isinstance(recorder, str) and recorder and recorder != space.owner:
+            # Into a team's library, by one of its members: still theirs to send the rest of.
+            stream.owner = recorder
         with self._lock:
             self._streams[stream.id] = stream
         log.info("Picked up stream %s into %s/%s at offset %d (%d ms)", stream.id, entry.folder.name, rec["file"], offset, stream.position_ms)
@@ -797,13 +816,19 @@ class OwnStreams:
     """The streams as one person's space sees them (spaces.py): the calls of ``StreamManager``
     that the app and the server make, for that space's streams alone, made in its library. A
     stream of another space is no such stream to it, whatever its id. Whether any stream is
-    running (``busy``) is everybody's: the one live engine hears all of them."""
+    running (``busy``) is everybody's: the one live engine hears all of them.
+
+    A person recording into a team's library has streams of theirs made in the team's library,
+    queued for the team's jobs (the server makes one of these for it, with the team's
+    ``library`` and ``queue``). A team's own (``others_record``) picks up after a restart the
+    streams its members were recording into it, as theirs."""
 
     def __init__(self, manager: StreamManager, owner: str, library: Library, queue: Callable[[str, str], dict | None],
-                 keep_pictures: Callable[[], bool]):
+                 keep_pictures: Callable[[], bool], others_record: bool = False):
         if not owner:
             raise ValueError("a space's streams need its key")
         self.manager, self.owner, self.library, self.queue, self.keep_pictures = manager, owner, library, queue, keep_pictures
+        self.others_record = others_record
 
     @property
     def busy(self) -> bool:
@@ -826,8 +851,8 @@ class OwnStreams:
         return stream
 
     def create(self, sample_rate: int, channels: int, source: str = "", session_id: str | None = None, title: str | None = None,
-               roles: list[str] | None = None, shares: list[dict] | None = None) -> Stream:
-        return self.manager.create(sample_rate, channels, source, session_id, title, roles, space=self, shares=shares)
+               roles: list[str] | None = None, shares: list[dict] | None = None, team: dict | None = None) -> Stream:
+        return self.manager.create(sample_rate, channels, source, session_id, title, roles, space=self, shares=shares, team=team)
 
     def append(self, stream_id: str, offset: int | None, data: bytes) -> Stream:
         return self.manager.append(self.get(stream_id).id, offset, data)
@@ -854,7 +879,7 @@ class OwnStreams:
         return self.manager.end(stream_id, closed, owner=self.owner)
 
     def forget_session(self, session_id: str) -> None:
-        self.manager.forget_session(session_id, owner=self.owner)
+        self.manager.forget_session(session_id, owner=self.owner, library=self.library)
 
     def end_all(self, closed: str = "ended") -> None:
         self.manager.end_all(closed, owner=self.owner)

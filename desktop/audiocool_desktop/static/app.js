@@ -472,20 +472,31 @@
    * (its title, its lines' words, the names of its voices in this meeting, its action items;
    * finding its slides, summarizing it again), but neither deletes it nor changes its sharing,
    * nor has a voice of it remembered in anybody's voice library, nor does what would match its
-   * voices against its owner's voice library (``match``: transcribing it again, telling its
-   * voices apart, reading its screen, saying who said a line, taking or turning down a name
-   * suggested), which is its owner's alone. A viewer opens, reads, plays and exports it. An
+   * voices against its owner's voice library: transcribing it again, telling its voices apart and
+   * reading its screen (``rerun``), and saying who said a line and taking or turning down a name
+   * suggested (``match``), which are its owner's alone. A viewer opens, reads, plays and exports it. An
    * admin opening somebody else's may delete it and change its sharing, and changes nothing in
    * it. Where the server says so (``mayEdit``, ``mayManage``: deleting and sharing) its word is
    * taken over the role's. A session whose answer has no ``access`` is the person's own (the
-   * single-user app); sharing is only where people sign in (``signedIn``). */
+   * single-user app); sharing is only where people sign in (``signedIn``).
+   *
+   * A meeting in a team's library (``access.team``) is the team's: everybody on it (``member``)
+   * changes what is in it as an editor does, and also transcribes it again, tells its voices
+   * apart and reads its screen (``rerun``: these run in the team's library, against its own voice
+   * library, nobody's), and its owners and the server's admins (``mayManage``) also delete it,
+   * share it beyond the team and move it out (``move``). A person's own meeting is moved into one
+   * of their teams by them (``move`` too). Nobody in a team's meeting says who said a line, takes
+   * a suggestion or has a voice remembered (``match``, ``remember``: they go by a person's voice
+   * library). Those who run its jobs again also cancel them (``cancel``). */
   function sessionRights(access, signedIn) {
     const role = !access ? 'owner' : typeof access.role === 'string' ? access.role : '';
-    const owner = role === 'owner';
-    const edit = access && typeof access.mayEdit === 'boolean' ? access.mayEdit : owner || role === 'editor';
+    const owner = role === 'owner', team = !!(access && access.team && access.team.id);
+    const edit = access && typeof access.mayEdit === 'boolean' ? access.mayEdit : owner || role === 'editor' || role === 'member';
     const manage = access && typeof access.mayManage === 'boolean' ? access.mayManage : owner || role === 'admin';
+    const rerun = owner || (team && role === 'member' && edit);
     // (Where people sign in, the server says nobody which folder it keeps a session in.)
-    return { role, owner, edit, match: owner, remember: owner, delete: manage, share: !!signedIn && manage, cancel: owner, folder: owner && !signedIn, dropScreen: owner };
+    return { role, owner, team, edit, rerun, match: owner, remember: owner, delete: manage, share: !!signedIn && manage, cancel: rerun, folder: owner && !signedIn, dropScreen: owner,
+      move: !!signedIn && (owner || (team && manage)) };
   }
 
   /** Whether a person (``rights``, sessionRights) may take back the name a voice has from the
@@ -547,8 +558,9 @@
   }
 
   /** A space's key and a session's id, as the server makes them (spaces.KEY and
-   * sessionfmt.SESSION_ID): neither has a dot or a slash in it. */
-  const SPACE_KEY = /^u[0-9a-f]{32}$/;
+   * sessionfmt.SESSION_ID): neither has a dot or a slash in it. A person's space is "u" and a
+   * team's library "t", each followed by 32 hex digits. */
+  const SPACE_KEY = /^[ut][0-9a-f]{32}$/;
   const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
   /** The meeting a #/shared/<space>/<id> address names, from its parts as parseHash decoded them:
    * {space, sid}, or null where it isn't one (more parts or fewer, ".", "..", a slash inside a
@@ -599,13 +611,19 @@
 
   /** What a session's page says of whose it is and what the person may do with it, where it
    * isn't their own: "Grace Hopper's · shared with you · you can view it", "… · shared with
-   * research · you can edit it", or for an admin, that its owner is shown the opening. '' for
-   * their own. ``groups``: the person's (signedIn.groups), which say which is the users group. */
+   * research · you can edit it", or for an admin, that its owner is shown the opening. A team's
+   * meeting is the team's: "research's · in the team's library · you can edit it" (and for its
+   * owners, that they also move it, share it and delete it). '' for their own. ``groups``: the
+   * person's (signedIn.groups), which say which is the users group. */
   function accessWords(access, groups) {
     if (!access || !access.role || access.role === 'owner') return '';
-    const owner = access.owner || {};
-    const whose = owner.name || owner.username ? `${owner.name || owner.username}'s` : 'Somebody else\'s';
-    if (access.role === 'admin') return `${whose} · opened as an admin: its owner is shown that you did`;
+    const owner = access.owner || {}, team = access.team && access.team.id ? access.team : null;
+    const name = team ? team.name || groupName(team.path) : owner.name || owner.username;
+    const whose = name ? `${name}'s` : 'Somebody else\'s';
+    if (access.role === 'admin') return `${whose} · opened as an admin: ${team ? 'everybody on the team' : 'its owner'} is shown that you did`;
+    if (access.role === 'member') {
+      return `${whose} · in the team's library · you can ${access.mayManage === true ? 'edit it, move it, share it and delete it' : access.mayEdit === false ? 'view it' : 'edit it'}`;
+    }
     const via = typeof access.via === 'string' && access.via && access.via !== 'person' ? `shared with ${groupInWords(access.via, groups)}` : 'shared with you';
     return `${whose} · ${via} · you ${ROLE_WORDS[access.role] || 'can view'} it`;
   }
@@ -674,6 +692,33 @@
   function withChoice(shares, value, groups) {
     return [...(Array.isArray(shares) ? shares : []).filter((x) => x && x.kind !== 'group'), ...choiceShares(value, groups)];
   }
+  /** What a share is sent as: what says whom it is with, and what they may do. */
+  const shareOut = (x) => (x.kind === 'group' ? { kind: 'group', path: x.path, name: x.name || groupName(x.path), role: x.role }
+    : { kind: 'person', subject: x.subject || x.id, username: x.username || '', name: x.name || '', role: x.role });
+  /** Whether two shares are with the same person (by their lasting id, else their username) or
+   * the same group (by its path). */
+  function sameShare(a, b) {
+    if (!a || !b || (a.kind === 'group') !== (b.kind === 'group')) return false;
+    if (a.kind === 'group') return !!a.path && a.path === b.path;
+    const one = a.subject || a.id || '', other = b.subject || b.id || '';
+    return one || other ? one === other : !!a.username && a.username === b.username;
+  }
+  /** Whom the meetings ticked in the Library are shared with (``meetings``: [{id, shares}]): each
+   * person and group once, with the ids of the meetings shared with them, the groups first, then
+   * by name (``groups``: the person's, signedIn.groups): [{share, ids}]. */
+  function sharedAmong(meetings, groups) {
+    const found = [];
+    for (const m of Array.isArray(meetings) ? meetings : []) {
+      for (const x of m && Array.isArray(m.shares) ? m.shares : []) {
+        const hit = x && found.find((f) => sameShare(f.share, x));
+        if (hit && !hit.ids.includes(m.id)) hit.ids.push(m.id);
+        else if (x && !hit) found.push({ share: x, ids: [m.id] });
+      }
+    }
+    const rank = (x) => (x.kind === 'group' ? 0 : 1);
+    return found.sort((a, b) => rank(a.share) - rank(b.share) || shareName(a.share, groups).localeCompare(shareName(b.share, groups)));
+  }
+
   /** The people a session is shared with by name (its ``shares``), in a few words: "Grace
    * Example", "Grace Example and Alan Example", "Grace Example and 2 others"; '' for nobody. They
    * keep it whatever is answered to "Who can see it?" (withChoice). */
@@ -738,6 +783,70 @@
    * was chosen for who can see it then (the value of shareChoices). Its page asks again (once). */
   let justRecorded = null;
   function recorded(sessionId, choice) { justRecorded = sessionId ? { sessionId, choice: choice || '' } : null; }
+
+  // A team's library: on a server people sign in to with teams on, each team has a library of
+  // its own beside each person's, its meetings the team's and nobody else's. Everybody on the
+  // team opens them and changes what is in them; its owners and the server's admins also delete
+  // them, share them beyond the team and move them out. A person moves their own meetings into
+  // any team they are on, and records or uploads straight into one. A team's meeting opens at
+  // #/shared/<team's key>/<id>, as a shared one does, and the server answers there with what the
+  // person may do (``access.team``).
+
+  /** The teams the person is on, with their libraries, as /ui/api/team-libraries last said:
+   * {teams: [{id, name, path, space, owner, mayManage, sessions}], partial}; null until asked,
+   * and no teams where they are off (404) or can't be had (``failed``, the server's words). */
+  let teamLibraries = null;
+  async function loadTeamLibraries() {
+    // (Only a server people sign in to has teams: the single-user app isn't asked.)
+    if (!INFO) { try { await loadInfo(); } catch (e) { /* as if nobody were signed in, this once */ } }
+    if (!(INFO && INFO.signedIn)) return (teamLibraries = { teams: [], partial: false, failed: '' });
+    try {
+      const got = await api('/team-libraries');
+      teamLibraries = { teams: (got && Array.isArray(got.teams) ? got.teams : []).filter((t) => t && t.id), partial: !!(got && got.partial), failed: '' };
+    } catch (e) {
+      if (e.status === 404 || !teamLibraries) teamLibraries = { teams: [], partial: e.status !== 404, failed: e.status === 404 ? '' : e.message };
+    }
+    return teamLibraries;
+  }
+  /** A team as the page names it. */
+  const teamName = (t) => (t && (t.name || groupName(t.path))) || 'a team';
+  /** Where a team's list is in the Library. */
+  const teamHash = (t) => `#/library/team/${encodeURIComponent(t.id)}`;
+  /** Where the sessions of a list may be moved (``from``: the team whose list it is, null for the
+   * person's own; ``teams``: the person's, teamLibraries): their own into any of their teams, a
+   * team's (by its owners and admins) into another of them or into the person's own Library.
+   * [{to, words, said, hint}]: ``to`` as POST /ui/api/move takes it, ``words`` in the menu and
+   * ``said`` in a sentence. */
+  function moveTargets(teams, from) {
+    const into = (Array.isArray(teams) ? teams : []).filter((t) => t && t.id && !(from && t.id === from.id)).map((t) => ({ to: { team: t.id }, words: teamName(t), said: teamName(t),
+      hint: `${teamName(t)}'s library: everybody on the team can open it and change what is in it, and the team's owners can also move it, share it and delete it.` }));
+    return from ? [...into, { to: { library: true }, words: 'My Library', said: 'your Library', hint: 'Your own Library: yours alone, but for whom it is shared with now.' }] : into;
+  }
+  /** Where a new recording or upload goes (``teams``: the person's, teamLibraries): their own
+   * Library, or one of their teams', so that a team's meeting never sits in their own Library
+   * first. [[value, words]], the value '' for their own and a team's id for one of theirs. */
+  function whereChoices(teams) {
+    return [['', 'My Library'], ...(Array.isArray(teams) ? teams : []).filter((t) => t && t.id).map((t) => [t.id, `${teamName(t)} (team library)`])];
+  }
+  /** "Shared by you": the person's own sessions (``sessions``, /ui/api/sessions's, each with its
+   * ``shares``) by whom they are shared with, each session under each of them, with what they
+   * can do: the teams first, then the person's other groups, everybody with a login, and the
+   * people, each by name (``groups``: the person's, signedIn.groups). [{key, label, kind, rows:
+   * [{s, role}]}], ``kind`` "group" or "person". */
+  function sharedByYou(sessions, groups) {
+    const parts = new Map(), mine = Array.isArray(groups) ? groups : [];
+    for (const s of Array.isArray(sessions) ? sessions : []) {
+      for (const x of s && Array.isArray(s.shares) ? s.shares : []) {
+        const group = x && x.kind === 'group';
+        const key = !x ? '' : group ? (x.path ? `group ${x.path}` : '') : x.subject || x.username ? `person ${x.subject || x.username}` : '';
+        if (!key) continue;
+        const g = group ? mine.find((y) => y && y.path === x.path) || {} : null;
+        if (!parts.has(key)) parts.set(key, { key, label: shareName(x, mine), kind: group ? 'group' : 'person', rank: !group ? 3 : g.users === true ? 2 : g.team === true ? 0 : 1, rows: [] });
+        parts.get(key).rows.push({ s, role: x.role === 'editor' ? 'editor' : 'viewer' });
+      }
+    }
+    return [...parts.values()].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label)).map(({ key, label, kind, rows }) => ({ key, label, kind, rows }));
+  }
 
   // ---------------------------------------------------------------------------------------
   // The account menu: on a server people sign in to
@@ -946,62 +1055,406 @@
     return names.join(', ') + (more > 0 ? ` and ${more} more` : '');
   }
 
-  /** A session as a row of a list: when, what and who, how long, and its state. */
-  function sessionCard(s, when = whenLabel(s.createdAt)) {
+  /** A session as a row of a list: when, what and who, how long, and its state. ``opts``: where it
+   * opens (``href``: its own page unless given), a line under who was in it (``also``: who added
+   * it to a team's library, say), and in the Library's select mode (``pick``: true or false,
+   * whether it is ticked) a row that ticks it instead of opening it. */
+  function sessionCard(s, when = whenLabel(s.createdAt), opts = {}) {
     const recs = s.recordings.length;
-    const who = peopleLine(s);
+    const who = [peopleLine(s), opts.also].filter(Boolean).join(' · ');
     const facts = [recs ? fmtDuration(s.durationMs) : null, s.noteCount ? plural(s.noteCount, 'note') : null, recs > 1 ? `${recs} recordings` : null].filter(Boolean).join(' · ');
-    return html`<a class="session-card" href="#/session/${encodeURIComponent(s.id)}" title="${fmtDateTime(s.createdAt)}">
-      <span class="session-when">${when}</span>
+    const body = html`<span class="session-when">${when}</span>
       <span class="session-main">${s.thumbnail ? html`<img class="session-thumb" src="${s.thumbnail}" alt="" loading="lazy">` : ''}
         <div><div class="session-title">${s.title || 'Untitled'}</div>${who ? html`<div class="session-people">${who}</div>` : ''}</div></span>
       <span class="session-facts">${facts}</span>
-      <span class="session-status">${statusBadge(s)}</span>
-    </a>`;
+      <span class="session-status">${statusBadge(s)}</span>`;
+    if (typeof opts.pick === 'boolean') {
+      return html`<label class="session-card pick ${opts.pick ? 'picked' : ''}" title="${fmtDateTime(s.createdAt)}">
+        <input type="checkbox" class="pick-box" data-pick="${s.id}" ${opts.pick ? 'checked' : ''} aria-label="Select ${s.title || 'Untitled'}">${body}</label>`;
+    }
+    return html`<a class="session-card" href="${opts.href || `#/session/${encodeURIComponent(s.id)}`}" title="${fmtDateTime(s.createdAt)}">${body}</a>`;
   }
 
-  /** Signed in, the Library has two lists: the person's own sessions, and those shared with them
-   * (``shared``: how many, where that is known). */
+  /** Draws ``box`` again (``draw``) with the keyboard where it was: on the tick of the same session. */
+  function keepFocus(box, draw) {
+    const was = document.activeElement && box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.pick : null;
+    draw();
+    if (was != null) box.querySelector(`[data-pick="${CSS.escape(was)}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** Signed in, the Library has the person's own sessions, a list for each team they are on (its
+   * library, as teamLibraries last said: ``which`` is then the team's id), those shared with them
+   * (``shared``: how many, where that is known) and those of their own they share with others. */
   const libraryTabs = (which, shared) => html`<nav class="rec-tabs lib-tabs" aria-label="Whose sessions">
     <a class="rec-tab ${which === 'mine' ? 'active' : ''}" href="#/library" ${which === 'mine' ? raw('aria-current="page"') : ''}>Yours</a>
-    <a class="rec-tab ${which === 'shared' ? 'active' : ''}" href="#/library/shared" ${which === 'shared' ? raw('aria-current="page"') : ''}>Shared with you<span id="shared-count">${shared ? ` · ${shared}` : ''}</span></a></nav>`;
+    ${(teamLibraries ? teamLibraries.teams : []).map((t) => html`<a class="rec-tab team-tab ${which === t.id ? 'active' : ''}" href="${teamHash(t)}" data-team-tab="${t.id}" title="${teamName(t)}'s library: the team's sessions" ${which === t.id ? raw('aria-current="page"') : ''}>${icon('team')}${teamName(t)}</a>`)}
+    <a class="rec-tab ${which === 'shared' ? 'active' : ''}" href="#/library/shared" ${which === 'shared' ? raw('aria-current="page"') : ''}>Shared with you<span id="shared-count">${shared ? ` · ${shared}` : ''}</span></a>
+    <a class="rec-tab ${which === 'by-you' ? 'active' : ''}" href="#/library/by-you" ${which === 'by-you' ? raw('aria-current="page"') : ''}>Shared by you</a></nav>`;
+  /** The tabs drawn again as the teams become known (once asked, not waited for). */
+  function libraryTabsAgain(el, which) {
+    const nav = $('.lib-tabs', el);
+    if (!nav) return;
+    const count = $('#shared-count', el) ? $('#shared-count', el).textContent : '';
+    nav.outerHTML = out(libraryTabs(which, 0));
+    if ($('#shared-count', el)) $('#shared-count', el).textContent = count;
+  }
   /** A moment the server gives in ms or as an ISO time, in ms (0 where it gives neither). */
   const whenMs = (v) => (typeof v === 'number' ? v : Date.parse(v) || 0);
 
+  /** How "Shared with you" can be grouped: by day, as the person's own are; by the person who
+   * shared each meeting; or by the way it came to them, a team (or another group) or by name. */
+  const SHARED_BY = { date: 'By date', person: 'By person', team: 'By team' };
+  /** Who shared a meeting with the person (``s``, one of /ui/api/shared's: ``sharedBy``, else its
+   * owner), as "Shared with you" groups and filters them: {key, words}, by their username. */
+  function sharerOf(s) {
+    const by = s && s.sharedBy && (s.sharedBy.username || s.sharedBy.name) ? s.sharedBy : null;
+    const o = by || (s && s.owner) || {};
+    return { key: `person ${o.username || o.name || ''}`, words: o.name || o.username || 'Somebody else' };
+  }
+  /** The way a meeting came to the person: through a group (``via``, its path), or shared with
+   * them by name: {key, words, rank}, the rank putting those by name first, then the teams, their
+   * other groups, and everybody with a login last (``groups``: the person's, signedIn.groups). */
+  function cameThrough(s, groups) {
+    const via = s && typeof s.via === 'string' && s.via && s.via !== 'person' ? s.via : '';
+    if (!via) return { key: 'via person', words: 'With you directly', rank: 0 };
+    const g = (Array.isArray(groups) ? groups : []).find((x) => x && x.path === via) || {};
+    return { key: `via ${via}`, words: groupWords(via, groups), rank: g.users === true ? 3 : g.team === true ? 1 : 2 };
+  }
+  /** The choices of whose meetings "Shared with you" shows (``list``, its meetings): all of them,
+   * each person whose some of them are, and each way they came, with how many each:
+   * {people: [[value, words]], ways: [[value, words]]}, a value '' for all of them. */
+  function sharedFilters(list, groups) {
+    const people = new Map(), ways = new Map();
+    for (const s of Array.isArray(list) ? list : []) {
+      const o = sharerOf(s), w = cameThrough(s, groups);
+      people.set(o.key, { ...o, n: (people.has(o.key) ? people.get(o.key).n : 0) + 1 });
+      ways.set(w.key, { ...w, n: (ways.has(w.key) ? ways.get(w.key).n : 0) + 1 });
+    }
+    const named = (x) => [x.key, `${x.words} (${x.n})`];
+    return { people: [...people.values()].sort((a, b) => a.words.localeCompare(b.words)).map(named),
+      ways: [...ways.values()].sort((a, b) => a.rank - b.rank || a.words.localeCompare(b.words)).map(named) };
+  }
+  /** Whether a meeting is among those a choice of sharedFilters shows. */
+  function sharedShown(s, only, groups) {
+    return !only || sharerOf(s).key === only || cameThrough(s, groups).key === only;
+  }
+  /** "Shared with you" in groups (``by``, one of SHARED_BY; ``list`` newest first, and each
+   * group's meetings in that order): [{key, label, rows}]. By day, the label is the day's
+   * (``dayLabel`` of the meeting's start); by person, the name of each who shared them, in the
+   * order of their names; by team, the way they came, in cameThrough's order. */
+  function sharedGroups(list, by, groups, dayLabel) {
+    const parts = new Map();
+    for (const s of Array.isArray(list) ? list : []) {
+      const g = by === 'person' ? sharerOf(s) : by === 'team' ? cameThrough(s, groups) : { key: dayLabel(whenMs(s.startedAt)), rank: 0 };
+      if (!parts.has(g.key)) parts.set(g.key, { key: g.key, label: g.words || g.key, rank: g.rank || 0, rows: [] });
+      parts.get(g.key).rows.push(s);
+    }
+    const all = [...parts.values()];
+    if (by === 'person' || by === 'team') all.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+    return all.map(({ key, label, rows }) => ({ key, label, rows }));
+  }
+
+  // -- the Library's select mode -----------------------------------------------------------
+  //
+  // Signed in, the sessions of the person's own list, and of a team's list for the team's owners
+  // and the server's admins, can be ticked (or all those the list shows at once). The bar over
+  // the list then offers what the person may do to them: share them with a person or a group, as
+  // viewers or editors, each one's other shares staying as they are; stop sharing them with one
+  // of those they are shared with; and move them, the person's own into one of their teams, a
+  // team's into another team or into the person's own Library. The server does each session on
+  // its own (POST /ui/api/sharing and /ui/api/move), so that one refused leaves the others done,
+  // and the bar says what was done and, for each it refused, why, in its words.
+
+  /** What one of the bar's actions came to, in words: what was done to how many (``done``), and
+   * why each the server refused was refused (``refused``: [{title, why}]). ``what``: {act: 'share',
+   * whom, role}, {act: 'unshare', whom} or {act: 'move', to}, ``whom`` and ``to`` in words.
+   * {said, refused: [line]}, ``said`` '' where nothing was done. */
+  function bulkSaid(what, done, refused) {
+    const n = plural(done, 'session');
+    const said = !done ? '' : what.act === 'share' ? `${what.whom} ${ROLE_WORDS[what.role] || 'can view'} ${n} now`
+      : what.act === 'unshare' ? `${n} ${done === 1 ? 'isn’t' : 'aren’t'} shared with ${what.whom} any more` : `${n} moved to ${what.to}`;
+    return { said, refused: (Array.isArray(refused) ? refused : []).map((x) => `“${(x && x.title) || 'Untitled'}”: ${sentence(x && x.why) || 'Refused.'}`) };
+  }
+
+  /** What the server's answer to one of the bar's requests (``got``: {results: [{space, id, ok,
+   * changed, error}]}) says of each session asked for (``list``, named in the request as
+   * ``refs``, {space, id}): {done, ok, refused}, ``ok`` the ids of those it took, ``done`` those
+   * of them that count as done (for Stop sharing, only those that were shared with them), and
+   * ``refused`` [{title, why}] for each of the rest, in the server's words. */
+  function bulkOutcome(list, refs, got, act) {
+    const results = got && Array.isArray(got.results) ? got.results : [], done = [], ok = [], refused = [];
+    (Array.isArray(list) ? list : []).forEach((s, i) => {
+      const ref = (refs && refs[i]) || {};
+      const x = results.find((y) => y && y.id === s.id && (!ref.space || !y.space || y.space === ref.space));
+      if (x && x.ok === true) { ok.push(s.id); if (act !== 'unshare' || x.changed !== false) done.push(s.id); }
+      else refused.push({ title: s.title, why: (x && x.error) || 'the server said nothing of it' });
+    });
+    return { done, ok, refused };
+  }
+
+  /** The select mode of one of the Library's lists, drawn into its ``#pick-bar``. ``how``:
+   * ``all()`` and ``shown()``, the sessions of the list (each with its ``shares``) and those its
+   * filter shows now; ``ref(s)``, a session as the server's bulk routes name it ({space, id});
+   * ``share``, whether the person may share them; ``targets()``, where they may be moved
+   * (moveTargets; none: no Move); ``notWith``, a group the search for whom to share with leaves
+   * out (a team's own, for a team's sessions); ``changed()``, which draws the list again (ticks
+   * and all); ``reload()``, which asks for the list again once something is done. */
+  function libraryPicker(el, how) {
+    const picked = new Set();
+    let on = false, busy = false, said = null, found = [], among = [], searching = 0, searchTimer = 0;
+    const groups = () => myGroups(INFO);
+    const ticked = () => how.all().filter((s) => picked.has(s.id));
+    const bar = () => $('#pick-bar', el);
+    const roleSelect = html`<select class="select sm-select" id="bulk-role" aria-label="What they can do">${Object.entries(ROLE_WORDS).map(([v, w]) => html`<option value="${v}">${w[0].toUpperCase()}${w.slice(1)}</option>`)}</select>`;
+
+    /** The bar: how many are ticked, all of those shown at once, the actions, and what the last one did. */
+    function draw() {
+      const box = bar();
+      if (!box) return;
+      box.hidden = !on;
+      if (!on) { box.innerHTML = ''; return; }
+      const targets = how.targets();
+      box.innerHTML = out(html`<div class="card pick-bar" role="region" aria-label="The sessions selected">
+        <label class="toggle"><input type="checkbox" id="pick-all"><span id="pick-all-words"></span></label>
+        <strong class="pick-count" id="pick-count"></strong>
+        <span class="pick-acts">
+        ${how.share ? html`<span class="menu"><button class="btn sm" type="button" data-menu id="bulk-share">${icon('share')}Share with…</button>
+            <div class="menu-pop share-pop left" id="bulk-share-pop" role="dialog" aria-label="Share the sessions selected" hidden></div></span>
+          <span class="menu"><button class="btn sm" type="button" data-menu id="bulk-unshare">${icon('lock')}Stop sharing with…</button>
+            <div class="menu-pop share-pop left" id="bulk-unshare-pop" role="dialog" aria-label="Stop sharing the sessions selected" hidden></div></span>` : ''}
+        ${targets.length ? html`<span class="menu"><button class="btn sm" type="button" data-menu id="bulk-move">${icon('folder')}Move to…</button>
+            <div class="menu-pop left" id="bulk-move-pop" role="dialog" aria-label="Move the sessions selected" hidden></div></span>` : ''}
+        </span><span class="grow"></span>
+        <button class="btn sm ghost" type="button" id="pick-done">Done</button></div>
+        <div class="pick-said" id="pick-said" role="status"></div>`);
+      sync();
+      drawSaid();
+    }
+    /** What the bar says of what is ticked, kept up as ticks change (the menus stay as they are). */
+    function sync() {
+      const box = bar();
+      if (!box || !on) return;
+      const shown = how.shown(), n = ticked().length, all = shown.length > 0 && shown.every((s) => picked.has(s.id));
+      const every = $('#pick-all', box);
+      every.checked = all;
+      every.indeterminate = !all && shown.some((s) => picked.has(s.id));
+      every.disabled = !shown.length;
+      $('#pick-all-words', box).textContent = `All ${shown.length}`;
+      $('#pick-count', box).textContent = n ? `${n} selected` : 'Tick sessions, or all of them';
+      $$('#bulk-share, #bulk-unshare, #bulk-move', box).forEach((b) => { b.disabled = !n || busy; });
+    }
+    function drawSaid() {
+      const box = $('#pick-said', el);
+      if (!box) return;
+      box.innerHTML = out(!said ? '' : said.busy ? html`<div class="result">${said.busy}</div>`
+        : html`${said.said ? html`<div class="result ok"><strong>${said.said}</strong></div>` : ''}
+          ${said.refused.length ? html`<div class="result err" id="pick-refused"><strong>${said.said ? `Not done for ${plural(said.refused.length, 'session')}` : 'Nothing was done'}</strong>
+            <ul class="small">${said.refused.map((line) => html`<li>${line}</li>`)}</ul></div>` : ''}`);
+    }
+
+    /** Sends ``ask`` (POST ``path``, with the sessions ticked as ``meetings``) and says what came
+     * of it (bulkOutcome); those moved are no longer ticked. */
+    async function run(what, path, ask) {
+      const list = ticked();
+      if (!list.length || busy) return;
+      busy = true;
+      closeMenus();
+      said = { busy: `${what.act === 'move' ? 'Moving' : what.act === 'share' ? 'Sharing' : 'Changing'} ${plural(list.length, 'session')}…` };
+      sync();
+      drawSaid();
+      const refs = list.map(how.ref);
+      let outcome;
+      try {
+        outcome = bulkOutcome(list, refs, await api(path, { method: 'POST', json: { ...ask, meetings: refs } }), what.act);
+      } catch (e) { outcome = { done: [], ok: [], refused: list.map((s) => ({ title: s.title, why: e.message })) }; }
+      if (what.act === 'move') outcome.ok.forEach((id) => picked.delete(id));
+      busy = false;
+      said = bulkSaid(what, outcome.done.length, outcome.refused);
+      if (said.said) toast(said.said);
+      drawSaid();
+      sync();
+      await how.reload();
+    }
+    async function shareWith(x) {
+      if (!x) return;
+      const role = ($('#bulk-role', el) || { value: 'viewer' }).value, whom = shareName(x, groups()), n = ticked().length;
+      if (!confirm(`Share ${plural(n, 'session')} with ${whom}? ${role === 'editor' ? 'They can open them and change what is in them.' : 'They can open, play and export them.'} The other people and groups each is shared with keep it as they have it.`)) return;
+      await run({ act: 'share', whom, role }, '/sharing', { add: shareOut({ ...x, role }) });
+    }
+    async function stopSharing(x) {
+      if (!x) return;
+      const whom = x.kind === 'group' ? groupInWords(x.path, groups()) : shareName(x, groups());
+      if (!confirm(`Stop sharing the ${plural(ticked().length, 'session')} selected with ${whom}? Everybody else each is shared with keeps it.`)) return;
+      const remove = x.kind === 'group' ? { kind: 'group', path: x.path } : { kind: 'person', subject: x.subject || x.id };
+      await run({ act: 'unshare', whom }, '/sharing', { remove });
+    }
+    async function move(t) {
+      const n = ticked().length;
+      if (!t || !confirm(`Move ${plural(n, 'session')} to ${t.said}? ${t.hint}`)) return;
+      await run({ act: 'move', to: t.said }, '/move', { to: t.to });
+    }
+
+    /** Share with…: a search for a person or a group, and what they may do. */
+    function openShare() {
+      const pop = $('#bulk-share-pop', el);
+      found = [];
+      pop.innerHTML = out(html`<div class="share-body">
+        <h3>Share ${plural(ticked().length, 'session')} with</h3>
+        <div class="share-add"><input class="input" id="bulk-find" type="search" placeholder="A name, a username, a team…" aria-label="A person or a group to share them with" autocomplete="off" spellcheck="false">
+          ${roleSelect}</div>
+        <div class="share-found" id="bulk-found"></div>
+        <p class="small muted">Each one's other people and groups keep it as they have it; where one is shared with whom you pick already, they get what is chosen here.</p></div>`);
+      setTimeout(() => $('#bulk-find', pop)?.focus({ preventScroll: true }), 0);
+    }
+    async function lookFor(q) {
+      const mine = ++searching, words = q.trim().toLowerCase(), box = $('#bulk-found', el);
+      const me = (INFO && INFO.signedIn) || {};
+      const inGroups = !words ? [] : shareableGroups(groups()).filter((g) => g.path !== how.notWith && `${g.users === true ? EVERYONE : ''} ${g.name || ''} ${g.path}`.toLowerCase().includes(words))
+        .map((g) => ({ kind: 'group', path: g.path, name: g.name || groupName(g.path) }));
+      let people = [];
+      if (words.length >= 2) { try { people = loginsOf(await api(`${LOGINS}?q=${encodeURIComponent(q.trim())}`)); } catch (e) { people = []; } }
+      if (mine !== searching || !box) return;
+      found = [...inGroups, ...people.filter((p) => !(me.username && p.username === me.username)).map((p) => ({ kind: 'person', id: p.id, subject: p.id, username: p.username, name: p.name }))].slice(0, 12);
+      box.innerHTML = out(found.length ? found.map((x, i) => html`<button type="button" data-bulk-add="${i}"><span class="share-who">${icon(x.kind === 'group' ? 'team' : 'user')}<span><span class="share-name">${shareName(x, groups())}</span>
+          <span class="desc">${x.kind === 'group' ? x.path : x.username || ''}</span></span></span><span class="desc">${x.kind === 'group' ? 'your group' : ''}</span></button>`)
+        : words.length >= 2 ? html`<p class="muted small">Nobody with a login here, and none of your groups, matches “${q.trim()}”.</p>` : '');
+    }
+    /** Stop sharing with…: whom the sessions ticked are shared with (as the list last had it). */
+    function openUnshare() {
+      const pop = $('#bulk-unshare-pop', el), list = ticked();
+      among = sharedAmong(list.map((s) => ({ id: s.id, shares: Array.isArray(s.shares) ? s.shares : [] })), groups());
+      pop.innerHTML = out(html`<div class="share-body"><h3>Stop sharing ${plural(list.length, 'session')} with</h3>
+        ${among.length ? html`<div class="share-found">${among.map((x, i) => html`<button type="button" data-bulk-drop="${i}"><span class="share-who">${icon(x.share.kind === 'group' ? 'team' : 'user')}<span><span class="share-name">${shareName(x.share, groups())}</span>
+            <span class="desc">${list.length > 1 ? `${x.ids.length} of the ${list.length}` : ROLE_WORDS[x.share.role] || ''}</span></span></span></button>`)}</div>`
+          : html`<p class="muted small">${list.length > 1 ? 'None of them is' : 'It isn’t'} shared with anybody.</p>`}</div>`);
+    }
+    /** Move to…: where they may go. */
+    function openMove() {
+      const pop = $('#bulk-move-pop', el), targets = how.targets();
+      pop.innerHTML = out(html`<div class="share-body"><h3>Move ${plural(ticked().length, 'session')} to</h3>
+        <div class="share-found">${targets.map((t, i) => html`<button type="button" data-bulk-move="${i}"><span class="share-who">${icon(t.to.team ? 'team' : 'user')}<span><span class="share-name">${t.words}</span>
+          <span class="desc">${t.hint || ''}</span></span></span></button>`)}</div></div>`);
+    }
+
+    /** Listens to the bar and the list (once each: they are drawn again inside, and made anew
+     * only with the page's head). */
+    function bind() {
+      const box = bar(), list = $('#sessions', el);
+      if (list && !list.dataset.picks) {
+        list.dataset.picks = '1';
+        list.addEventListener('change', (e) => {
+          const id = e.target.dataset && e.target.dataset.pick;
+          if (id == null) return;
+          if (e.target.checked) picked.add(id); else picked.delete(id);
+          e.target.closest('.session-card').classList.toggle('picked', e.target.checked);
+          sync();
+        });
+      }
+      if (!box || box.dataset.bound) return;
+      box.dataset.bound = '1';
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b || b.disabled) return;
+        if (b.id === 'pick-done') { stop(); return; }
+        // (Opened, its menu is drawn afresh; the page's own click on [data-menu] opens it after.)
+        const pop = b.parentElement.querySelector('.menu-pop');
+        if (b.id === 'bulk-share' && pop.hidden) openShare();
+        if (b.id === 'bulk-unshare' && pop.hidden) openUnshare();
+        if (b.id === 'bulk-move' && pop.hidden) openMove();
+        if (b.dataset.bulkAdd != null) shareWith(found[Number(b.dataset.bulkAdd)]);
+        if (b.dataset.bulkDrop != null) stopSharing((among[Number(b.dataset.bulkDrop)] || {}).share);
+        if (b.dataset.bulkMove != null) move(how.targets()[Number(b.dataset.bulkMove)]);
+      });
+      box.addEventListener('input', (e) => {
+        if (e.target.id !== 'bulk-find') return;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => lookFor(e.target.value), 250);
+      });
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { closeMenus(); return; }
+        if (e.key === 'Enter' && e.target.id === 'bulk-find') e.preventDefault();
+      });
+      box.addEventListener('change', (e) => {
+        if (e.target.id !== 'pick-all') return;
+        for (const s of how.shown()) { if (e.target.checked) picked.add(s.id); else picked.delete(s.id); }
+        how.changed();
+        sync();
+      });
+    }
+    /** Select mode on or off: the bar and the ticks, and the Select button pressed or not. */
+    function toggle(now) {
+      on = now;
+      said = null;
+      if (!on) { picked.clear(); closeMenus(); }
+      $('#pick-on', el)?.setAttribute('aria-pressed', on ? 'true' : 'false');
+      draw();
+      bind();
+      how.changed();
+    }
+    const start = () => toggle(true), stop = () => toggle(false);
+    return {
+      get on() { return on; },
+      /** A session's row: in select mode, one that ticks it. */
+      card: (s, opts = {}) => sessionCard(s, undefined, on ? { ...opts, pick: picked.has(s.id) } : opts),
+      /** The list was asked for again: what has gone from it is no longer ticked. */
+      kept() { const ids = new Set(how.all().map((s) => s.id)); for (const id of [...picked]) if (!ids.has(id)) picked.delete(id); sync(); },
+      start, stop, draw, bind, sync,
+    };
+  }
+
   /** Signed in: the sessions shared with the person (/ui/api/shared), whose each is and what they
-   * may do with it, by day as their own are. Each opens at #/shared/<space>/<id>. */
-  async function sharedLibrary(el) {
+   * may do with it, by day as their own are, by whose each is or by the way it came to them
+   * (``?by=`` of the address, SHARED_BY), and of everybody's or of one person's or way's alone
+   * (``?only=``, sharedFilters). Each opens at #/shared/<space>/<id>. */
+  async function sharedLibrary(el, r) {
     el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
     let last = null, wanted = '', failed = '';
+    let by = SHARED_BY[r.params.get('by')] ? r.params.get('by') : 'date', only = r.params.get('only') || '';
     const matches = (s) => {
       const text = `${s.title || ''} ${s.owner ? `${s.owner.name || ''} ${s.owner.username || ''}` : ''}`.toLowerCase();
-      return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+      return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word)) && sharedShown(s, only, myGroups(INFO));
+    };
+    /** The address says how the list is grouped and whose it shows, so that it comes back so. */
+    const keepInAddress = () => {
+      const p = new URLSearchParams();
+      if (by !== 'date') p.set('by', by);
+      if (only) p.set('only', only);
+      history.replaceState(null, '', `#/library/shared${p.toString() ? `?${p}` : ''}`);
     };
     const row = (s) => {
-      const at = whenMs(s.startedAt), who = s.owner ? s.owner.name || s.owner.username : '';
-      const via = typeof s.via === 'string' && s.via && s.via !== 'person' ? `shared with ${groupInWords(s.via, myGroups(INFO))}` : 'shared with you';
+      // (One in a team's library is the team's; who shared it is said where it isn't its owner.)
+      const at = whenMs(s.startedAt), who = s.team && s.team.id ? `${teamName(s.team)}'s library` : s.owner && (s.owner.name || s.owner.username) ? `${s.owner.name || s.owner.username}'s` : 'Somebody else\'s';
+      const by = s.sharedBy && (s.sharedBy.name || s.sharedBy.username), byOwner = s.sharedBy && s.owner && s.sharedBy.username && s.sharedBy.username === s.owner.username;
+      const via = `${typeof s.via === 'string' && s.via && s.via !== 'person' ? `shared with ${groupInWords(s.via, myGroups(INFO))}` : 'shared with you'}${by && !byOwner ? ` by ${by}` : ''}`;
       return html`<a class="session-card" href="#/shared/${encodeURIComponent(s.space)}/${encodeURIComponent(s.id)}" title="${at ? fmtDateTime(at) : ''}">
         <span class="session-when">${at ? whenLabel(at) : ''}</span>
-        <span class="session-main"><div><div class="session-title">${s.title || 'Untitled'}</div><div class="session-people">${who ? `${who}'s` : 'Somebody else\'s'} · ${via}</div></div></span>
+        <span class="session-main"><div><div class="session-title">${s.title || 'Untitled'}</div><div class="session-people">${who} · ${via}</div></div></span>
         <span class="session-facts">${s.durationMs ? fmtDuration(s.durationMs) : ''}</span>
         <span class="session-status"><span class="badge ${s.role === 'editor' ? 'accent' : ''}" title="${s.role === 'editor' ? 'You can change what is in it' : 'You can open, play and export it'}">${s.role === 'editor' ? 'Can edit' : 'Can view'}</span></span></a>`;
     };
+    /** The choice of whose meetings are shown: drawn again as the list changes, and one whose
+     * meetings have all gone falls back to everybody's. */
+    function drawOnly() {
+      const sel = $('#shared-only', el);
+      if (!sel) return;
+      const { people, ways } = sharedFilters(last || [], myGroups(INFO));
+      if (only && ![...people, ...ways].some(([v]) => v === only)) { only = ''; keepInAddress(); }
+      const options = (list) => list.map(([v, words]) => html`<option value="${v}" ${v === only ? 'selected' : ''}>${words}</option>`);
+      sel.innerHTML = out(html`<option value="">Everybody's</option><optgroup label="Whose">${options(people)}</optgroup><optgroup label="Shared through">${options(ways)}</optgroup>`);
+      sel.value = only;
+      $('#shared-choose', el).hidden = !(last || []).length;
+    }
     function draw() {
       const list = (last || []).filter(matches), box = $('#sessions', el);
       if (!box) return;
+      if (document.activeElement !== $('#shared-only', el)) drawOnly();
       if (!(last || []).length) {
         box.innerHTML = out(html`<div class="card empty" id="shared-none">${raw(`<svg class="big" viewBox="0 0 24 24">${ICONS.team.replace(/<\/?svg[^>]*>/g, '')}</svg>`)}<h2>Nothing is shared with you yet</h2>
           <p>A meeting somebody shares with you, or with a team you are in, is listed here, with whose it is and whether you can edit it.</p>${failed ? html`<p class="small">${failed}</p>` : ''}</div>`);
         return;
       }
-      if (!list.length) { box.innerHTML = out(html`<p class="muted">No shared session's title or owner matches “${wanted}”.</p>`); return; }
-      const groups = [];
-      for (const s of list) {
-        const g = groupLabel(whenMs(s.startedAt));
-        if (!groups.length || groups[groups.length - 1].label !== g) groups.push({ label: g, rows: [] });
-        groups[groups.length - 1].rows.push(row(s));
-      }
-      box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`));
+      if (!list.length) { box.innerHTML = out(html`<p class="muted">${wanted ? html`No shared session's title or owner matches “${wanted}”${only ? ' among these' : ''}.` : 'None of them.'}</p>`); return; }
+      box.innerHTML = out(sharedGroups(list, by, myGroups(INFO), groupLabel).map((g) => html`<h2 class="group-label" data-shared-group="${g.key}">${g.label}</h2><div class="card sessions">${g.rows.map(row)}</div>`));
     }
     async function load() {
       let list;
@@ -1021,14 +1474,177 @@
           <div class="page-head">
             <div><h1>Library</h1><div class="sub" id="lib-sub"></div></div>
             <div class="spacer"></div>
-            <div class="lib-tools"><label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or owner" aria-label="Filter the shared sessions by title or owner" spellcheck="false"></label></div>
+            <div class="lib-tools">
+              <span class="lib-choose" id="shared-choose" hidden>
+                <select class="select sm-select" id="shared-by" aria-label="Group the shared sessions">${Object.entries(SHARED_BY).map(([v, words]) => html`<option value="${v}" ${v === by ? 'selected' : ''}>${words}</option>`)}</select>
+                <select class="select sm-select" id="shared-only" aria-label="Whose shared sessions to show"></select></span>
+              <label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or owner" aria-label="Filter the shared sessions by title or owner" spellcheck="false"></label></div>
           </div>
           ${libraryTabs('shared', list.length)}
           <div id="sessions"></div>`);
         $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(); });
+        $('#shared-by', el).addEventListener('change', (e) => { by = SHARED_BY[e.target.value] ? e.target.value : 'date'; keepInAddress(); draw(); });
+        $('#shared-only', el).addEventListener('change', (e) => { only = e.target.value; keepInAddress(); draw(); });
       }
       $('#shared-count', el).textContent = list.length ? ` · ${list.length}` : '';
       $('#lib-sub', el).textContent = list.length ? `${plural(list.length, 'session')} shared with you · ${fmtDuration(list.reduce((a, s) => a + (s.durationMs || 0), 0))} of audio` : 'Shared with you';
+      draw();
+    }
+    await load();
+    loadTeamLibraries().then(() => libraryTabsAgain(el, 'shared')).catch(() => { /* no teams' tabs, then */ });
+    return { cleanup: poll(load, 5000) };
+  }
+
+  /** Signed in: the person's own sessions that are shared with others (each session's
+   * ``shares`` in /ui/api/sessions), by the team, group or person each is shared with
+   * (sharedByYou), with whether they can view it or edit it. Each opens its own page. */
+  async function sharedByYouLibrary(el) {
+    el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    let last = '', data = null, wanted = '';
+    const matches = (s) => wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => (s.title || '').toLowerCase().includes(word));
+    const row = (s, role) => html`<a class="session-card" href="#/session/${encodeURIComponent(s.id)}" title="${fmtDateTime(s.createdAt)}">
+      <span class="session-when">${whenLabel(s.createdAt)}</span>
+      <span class="session-main"><div><div class="session-title">${s.title || 'Untitled'}</div>${peopleLine(s) ? html`<div class="session-people">${peopleLine(s)}</div>` : ''}</div></span>
+      <span class="session-facts">${s.recordings.length ? fmtDuration(s.durationMs) : ''}</span>
+      <span class="session-status"><span class="badge ${role === 'editor' ? 'accent' : ''}" title="${role === 'editor' ? 'They can change what is in it' : 'They can open, play and export it'}">${role === 'editor' ? 'Can edit' : 'Can view'}</span></span></a>`;
+    function draw() {
+      const box = $('#sessions', el);
+      if (!box || !data) return;
+      const all = sharedByYou(data.sessions, myGroups(INFO));
+      if (!all.length) {
+        box.innerHTML = out(html`<div class="card empty" id="shared-by-none">${raw(`<svg class="big" viewBox="0 0 24 24">${ICONS.share.replace(/<\/?svg[^>]*>/g, '')}</svg>`)}<h2>You share none of yours</h2>
+          <p>A session of yours that you share with a team, a group or a person, from its page or by ticking it in your list, is listed here under whom it is shared with.</p></div>`);
+        return;
+      }
+      const parts = all.map((g) => ({ ...g, rows: g.rows.filter((x) => matches(x.s)) })).filter((g) => g.rows.length);
+      if (!parts.length) { box.innerHTML = out(html`<p class="muted">No title of those you share matches “${wanted}”.</p>`); return; }
+      box.innerHTML = out(parts.map((g) => html`<h2 class="group-label shared-by-group" data-shared-by="${g.key}">${icon(g.kind === 'group' ? 'team' : 'user')}${g.label}<span class="count"> · ${plural(g.rows.length, 'session')}</span></h2>
+        <div class="card sessions">${g.rows.map((x) => row(x.s, x.role))}</div>`));
+    }
+    async function load() {
+      const got = await api('/sessions');
+      const sig = JSON.stringify(got);
+      if (sig === last) return;
+      last = sig;
+      data = { sessions: (got && Array.isArray(got.sessions) ? got.sessions : []).filter((s) => s && Array.isArray(s.shares) && s.shares.length) };
+      if (!$('#sessions', el)) {
+        el.innerHTML = out(html`
+          <div class="page-head">
+            <div><h1>Library</h1><div class="sub" id="lib-sub"></div></div>
+            <div class="spacer"></div>
+            <div class="lib-tools"><label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title" aria-label="Filter the sessions you share by title" spellcheck="false"></label></div>
+          </div>
+          ${libraryTabs('by-you', 0)}
+          <div id="sessions"></div>`);
+        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(); });
+      }
+      $('#lib-sub', el).textContent = data.sessions.length ? `${plural(data.sessions.length, 'session')} of yours shared with others` : 'Shared by you';
+      draw();
+    }
+    await load();
+    api('/shared').then((d) => { const c = $('#shared-count', el), n = d && Array.isArray(d.sessions) ? d.sessions.length : 0; if (c) c.textContent = n ? ` · ${n}` : ''; }).catch(() => { /* the tab is there all the same */ });
+    loadTeamLibraries().then(() => libraryTabsAgain(el, 'by-you')).catch(() => { /* no teams' tabs, then */ });
+    return { cleanup: poll(load, 5000) };
+  }
+
+  /** What a team's list says of what the person may do with its sessions (``t``, one of
+   * teamLibraries': ``owner``, ``mayManage``). */
+  function teamAbout(t) {
+    const name = teamName(t);
+    if (t && t.mayManage && t.owner) return `You are one of its owners: everybody on ${name} can open these and change what is in them, and you can also move them, share them beyond the team and delete them.`;
+    if (t && t.mayManage) return `As an admin, you can move these, share them beyond the team and delete them; everybody on ${name} can open them and change what is in them.`;
+    return `Everybody on ${name} can open these and change what is in them; its owners can also move them, share them beyond the team and delete them.`;
+  }
+
+  /** Signed in, with teams on: a team's library (``id``, its group's id), one of those of
+   * /ui/api/team-libraries, by day as the person's own are, each session with who put it there,
+   * opening at #/shared/<team's key>/<id>. Its owners and the server's admins tick sessions to
+   * share them beyond the team, stop sharing them, or move them to another team or into their own
+   * Library. */
+  async function teamLibrary(el, id) {
+    el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    let wanted = '', sig = '';
+    const team = () => (teamLibraries ? teamLibraries.teams.find((t) => t.id === id) : null) || null;
+    const sessions = () => (team() && Array.isArray(team().sessions) ? team().sessions : []);
+    const matches = (s) => {
+      const text = `${s.title || ''} ${s.people ? s.people.names.join(' ') : ''} ${s.addedBy ? `${s.addedBy.name || ''} ${s.addedBy.username || ''}` : ''}`.toLowerCase();
+      return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+    };
+    let picker = null;
+    const added = (s) => (s.addedBy && (s.addedBy.name || s.addedBy.username) ? `added by ${s.addedBy.name || s.addedBy.username}` : '');
+    const row = (s) => {
+      const opts = { href: sessionHash(s.id, { space: s.space }), also: added(s) };
+      return picker ? picker.card(s, opts) : sessionCard(s, undefined, opts);
+    };
+    function draw() {
+      const box = $('#sessions', el), t = team();
+      if (!box || !t) return;
+      const list = sessions().filter(matches);
+      if (!sessions().length) {
+        box.innerHTML = out(html`<div class="card empty" id="team-none">${raw(`<svg class="big" viewBox="0 0 24 24">${ICONS.team.replace(/<\/?svg[^>]*>/g, '')}</svg>`)}<h2>Nothing is in ${teamName(t)}'s library yet</h2>
+          <p>A session moved here from somebody's own Library, or recorded or uploaded straight into it, is the team's: everybody on the team can open it and change what is in it, and its owners can also move it, share it beyond the team and delete it.</p>
+          <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/?team=${encodeURIComponent(t.id)}">${icon('mic')}Record into it</a><a class="btn" href="#/import?team=${encodeURIComponent(t.id)}">${icon('upload')}Upload into it</a><a class="btn" href="#/library">${icon('folder')}Move yours here</a></div></div>`);
+        return;
+      }
+      if (!list.length) { box.innerHTML = out(html`<p class="muted">No session's title, people or who added it match “${wanted}”.</p>`); return; }
+      const groups = [];
+      for (const s of list) {
+        const g = groupLabel(s.createdAt);
+        if (!groups.length || groups[groups.length - 1].label !== g) groups.push({ label: g, rows: [] });
+        groups[groups.length - 1].rows.push(row(s));
+      }
+      keepFocus(box, () => { box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`)); });
+    }
+    async function load() {
+      await loadTeamLibraries();
+      const t = team();
+      const now = JSON.stringify([t, teamLibraries && teamLibraries.partial, teamLibraries && teamLibraries.failed]);
+      if (now === sig) return;
+      sig = now;
+      if (!t) {
+        if (picker && picker.on) picker.stop();
+        el.innerHTML = out(html`<div class="page-head"><div><h1>Library</h1><div class="sub">A team's library</div></div></div>
+          ${libraryTabs(id, 0)}
+          <div class="card empty" id="team-gone">${icon('alert')}<h2>You aren't on this team</h2>
+            <p>${teamLibraries && teamLibraries.failed ? `The teams can't be had just now: ${teamLibraries.failed}` : 'It isn\'t one of the teams you are on, or it has gone. A team you were put on just now counts from your next sign-in.'}</p>
+            <a class="btn" href="#/library">Back to the library</a></div>`);
+        return;
+      }
+      if (!picker && t.mayManage) {
+        picker = libraryPicker(el, {
+          all: sessions, shown: () => sessions().filter(matches), ref: (s) => ({ space: s.space, id: s.id }), share: true, notWith: t.path,
+          targets: () => moveTargets(teamLibraries ? teamLibraries.teams : [], team()), changed: () => draw(), reload: () => load(),
+        });
+      }
+      const list = sessions(), total = list.reduce((a, s) => a + (s.durationMs || 0), 0);
+      if (!$('#sessions', el)) {
+        el.innerHTML = out(html`
+          <div class="page-head">
+            <div><h1>Library</h1><div class="sub" id="lib-sub"></div></div>
+            <div class="spacer"></div>
+            <div class="lib-tools">
+              <label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or person" aria-label="Filter the team's sessions by title or person" spellcheck="false"></label>
+              ${picker ? html`<button class="btn" type="button" id="pick-on" title="Tick sessions to share them beyond the team, stop sharing them or move them">${icon('check')}Select</button>` : ''}
+              <a class="btn primary" href="#/?team=${encodeURIComponent(t.id)}" title="Record a session straight into ${teamName(t)}'s library">${icon('mic')}Record</a>
+              <a class="btn" href="#/import?team=${encodeURIComponent(t.id)}" title="Upload audio or video straight into ${teamName(t)}'s library">${icon('upload')}Import</a>
+            </div>
+          </div>
+          ${libraryTabs(id, 0)}
+          <p class="small muted team-about" id="team-about"></p>
+          <div id="pick-bar" hidden></div>
+          <div id="sessions"></div>`);
+        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(); if (picker) picker.sync(); });
+        if (picker) {
+          $('#pick-on', el).addEventListener('click', () => (picker.on ? picker.stop() : picker.start()));
+          picker.draw();
+          picker.bind();
+        }
+        api('/shared').then((d) => { const c = $('#shared-count', el), n = d && Array.isArray(d.sessions) ? d.sessions.length : 0; if (c) c.textContent = n ? ` · ${n}` : ''; }).catch(() => { /* the tab is there all the same */ });
+      }
+      if (picker) picker.kept();
+      $('#lib-sub', el).textContent = `${teamName(t)}'s library · ${plural(list.length, 'session')}${total ? ` · ${fmtDuration(total)} of audio` : ''}`;
+      $('#team-about', el).textContent = `${teamAbout(t)}${teamLibraries.partial ? ' Some of your teams may be missing: the sign-in service can\'t be asked just now.' : ''}`;
+      libraryTabsAgain(el, id);
       draw();
     }
     await load();
@@ -1039,8 +1655,10 @@
     el.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
     if (!INFO) { try { await loadInfo(); } catch (e) { /* drawn without it */ } }
     const signedIn = !!(INFO && INFO.signedIn);
-    if (signedIn && r.args[0] === 'shared') return sharedLibrary(el);
-    // (How many are shared with the person, for the second list's tab: asked once, not waited for.)
+    if (signedIn && r.args[0] === 'shared') return sharedLibrary(el, r);
+    if (signedIn && r.args[0] === 'by-you') return sharedByYouLibrary(el);
+    if (signedIn && r.args[0] === 'team') return teamLibrary(el, r.args[1]);
+    // (How many are shared with the person, and their teams, for the tabs: asked once, not waited for.)
     let sharedCount = 0;
     if (signedIn) {
       api('/shared').then((d) => {
@@ -1048,13 +1666,21 @@
         const c = $('#shared-count', el);
         if (c) c.textContent = sharedCount ? ` · ${sharedCount}` : '';
       }).catch(() => { /* the tab is there all the same */ });
+      loadTeamLibraries().then(() => { libraryTabsAgain(el, 'mine'); if (picker) picker.draw(); }).catch(() => { /* no teams' tabs, then */ });
     }
-    let last = '';
+    let last = '', lastData = null;
     let wanted = ''; // what is typed in the filter: rows are shown whose title or people have every word of it
     const matches = (s) => {
       const text = `${s.title || ''} ${s.people ? s.people.names.join(' ') : ''}`.toLowerCase();
       return wanted.toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
     };
+    const sessions = () => (lastData ? lastData.sessions : []);
+    // Signed in, sessions are ticked to be shared, or moved into one of the person's teams.
+    const picker = signedIn ? libraryPicker(el, {
+      all: sessions, shown: () => sessions().filter(matches), ref: (s) => ({ id: s.id }), share: true,
+      targets: () => moveTargets(teamLibraries ? teamLibraries.teams : [], null),
+      changed: () => draw(lastData), reload: () => load(),
+    }) : null;
     function draw(data) {
       const list = data.sessions.filter(matches);
       const box = $('#sessions', el);
@@ -1064,18 +1690,21 @@
       for (const s of list) {
         const g = groupLabel(s.createdAt);
         if (!groups.length || groups[groups.length - 1].label !== g) groups.push({ label: g, rows: [] });
-        groups[groups.length - 1].rows.push(sessionCard(s));
+        groups[groups.length - 1].rows.push(picker ? picker.card(s) : sessionCard(s));
       }
-      box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`));
+      keepFocus(box, () => { box.innerHTML = out(groups.map((g) => html`<h2 class="group-label">${g.label}</h2><div class="card sessions">${g.rows}</div>`)); });
     }
     async function load() {
       const data = await api('/sessions');
       const sig = JSON.stringify(data);
       if (sig === last) return;
       last = sig;
+      lastData = data;
       const list = data.sessions;
       const total = list.reduce((a, s) => a + s.durationMs, 0);
+      if (picker) picker.kept();
       if (!list.length) {
+        if (picker && picker.on) picker.stop();
         el.innerHTML = out(html`
           <div class="page-head"><div><h1>Library</h1><div class="sub">No sessions yet</div></div></div>
           ${signedIn ? libraryTabs('mine', sharedCount) : ''}
@@ -1096,13 +1725,20 @@
             <div class="spacer"></div>
             <div class="lib-tools">
               <label class="lib-filter">${icon('search')}<input class="input" id="lib-filter" type="search" placeholder="Filter by title or person" aria-label="Filter sessions by title or person" spellcheck="false"></label>
+              ${picker ? html`<button class="btn" type="button" id="pick-on" title="Tick sessions to share them, stop sharing them or move them to a team">${icon('check')}Select</button>` : ''}
               <a class="btn primary" href="#/">${icon('mic')}Record</a>
               <a class="btn" href="#/import">${icon('upload')}Import</a>
             </div>
           </div>
           ${signedIn ? libraryTabs('mine', sharedCount) : ''}
+          <div id="pick-bar" hidden></div>
           <div id="sessions"></div>`);
-        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(JSON.parse(last)); });
+        $('#lib-filter', el).addEventListener('input', (e) => { wanted = e.target.value.trim(); draw(lastData); if (picker) picker.sync(); });
+        if (picker) {
+          $('#pick-on', el).addEventListener('click', () => (picker.on ? picker.stop() : picker.start()));
+          picker.draw();
+          picker.bind();
+        }
       }
       $('#lib-sub', el).textContent = `${plural(list.length, 'session')} · ${fmtDuration(total)} of audio`;
       draw(data);
@@ -1392,13 +2028,18 @@
     try {
       data = sharedAnswer(await api(base), sid, base);
     } catch (e) {
-      el.innerHTML = out(space ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you</h2>
+      // (A team's library has a key of its own: "t" and the rest.)
+      el.innerHTML = out(space && space[0] === 't' ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't in a library of yours</h2>
+        <p>It may have been moved out of its team's library or deleted, or you are no longer on the team (${e.message}).</p><a class="btn" href="#/library">Back to the library</a></div>`
+        : space ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you</h2>
         <p>It may no longer be shared with you or your teams, or it was deleted (${e.message}).</p><a class="btn" href="#/library/shared">Shared with you</a></div>`
         : html`<div class="card empty">${icon('alert')}<h2>Session not found</h2>
         <p>It may have been deleted, or the library folder changed (${e.message}).</p><a class="btn" href="#/library">Back to the library</a></div>`);
       return null;
     }
     if (!INFO) await loadInfo();
+    // (Signed in, the teams it may be moved into: asked as it opens, not waited for.)
+    if (INFO && INFO.signedIn) loadTeamLibraries().then(() => drawMove()).catch(() => { /* no Move, then */ });
     /** What the person may do with it (sessionRights), as the server last said. */
     const may = () => sessionRights(data.access, INFO && INFO.signedIn);
     /** Who it is shared with ({shares}), for its owner and an admin, once asked (null before). */
@@ -1463,19 +2104,23 @@
       linePop = null; // and so does a line's menu
       const can = may();
       // The "⋯" menu has only what the person may do; somebody who may only view it has none.
-      // (Transcribing again is its owner's: it matches the voices against their voice library.)
+      // (Transcribing again is its owner's, and in a team's library everybody's on the team: it
+      // matches the voices against the voice library of the library it is in, ``rerun``.)
       const more = [
-        can.match && recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : '',
+        can.rerun && recs.length && transcribed ? html`${transcribeForm(true)}<div class="hr"></div>` : '',
         can.edit && slidesFindable() ? html`<button type="button" data-find-slides>${icon('slide')}<span>${slidesLookedFor() ? 'Find the slides again' : 'Find the slides'}<span class="desc">What was shared, in the screen video kept of ${s().recordings.length > 1 ? 'each recording' : 'this meeting'}</span></span></button>` : '',
         can.folder ? html`<button type="button" id="copy-folder">${icon('folder')}<span>Copy folder path<span class="desc mono">${data.folder}</span></span></button>` : '',
-        can.delete ? html`${can.folder ? html`<div class="hr"></div>` : ''}<button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">${can.owner ? 'Removes the folder from the library' : 'Removes it from its owner\'s library'}</span></span></button>` : '',
+        can.delete ? html`${can.folder ? html`<div class="hr"></div>` : ''}<button type="button" id="delete" class="danger">${icon('trash')}<span>Delete session…<span class="desc">${can.owner ? 'Removes the folder from the library' : teamOf() ? 'Removes it from the team\'s library' : 'Removes it from its owner\'s library'}</span></span></button>` : '',
       ].filter(Boolean);
-      const whose = accessWords(data.access, myGroups(INFO)), trail = can.owner ? trailWords(data.adminOpens) : '';
+      const added = data.addedBy && (data.addedBy.name || data.addedBy.username) ? `added by ${data.addedBy.name || data.addedBy.username}${data.addedAt ? `, ${fmtDate(whenMs(data.addedAt))}` : ''}` : '';
+      const whose = [accessWords(data.access, myGroups(INFO)), teamOf() ? added : ''].filter(Boolean).join(' · '), trail = seesTrail() ? trailWords(data.adminOpens) : '';
+      const back = backTo();
       el.innerHTML = out(html`
         <div class="session-head">
-          <a class="back" href="${space ? '#/library/shared' : '#/library'}">${icon('left')}${space ? 'Shared with you' : 'Library'}</a>
+          <a class="back" href="${back.href}">${icon('left')}${back.words}</a>
           <h1 class="title-edit" id="title" contenteditable="${can.edit ? 'true' : 'false'}" spellcheck="false" title="${can.edit ? 'Click to rename' : 'Only its owner, and people it is shared with as editors, rename it'}">${sess.title || 'Untitled'}</h1>
           <div class="actions">
+            <div class="menu" id="move-menu" hidden></div>
             ${can.share ? html`<div class="menu">
               <button class="btn" type="button" data-menu id="share-btn" aria-haspopup="dialog">${icon(sharedWith() ? 'team' : 'lock')}<span id="share-label">${shareLabel()}</span></button>
               <div class="menu-pop share-pop" id="share-pop" role="dialog" aria-label="Who can see this session" hidden></div>
@@ -1554,6 +2199,56 @@
     /** How many it is shared with, as last asked (0 before), and the Share button's words. */
     const sharedWith = () => (sharing && Array.isArray(sharing.shares) ? sharing.shares.length : 0);
     const shareLabel = () => (sharedWith() ? `Shared with ${sharedWith()}` : 'Share');
+    /** The team whose library it is in, as the server says ({id, name, path}), or null. */
+    const teamOf = () => (data && data.access && data.access.team && data.access.team.id ? data.access.team : null);
+    /** Whether the admins' visits to it are the person's to see: its owner's, and in a team's
+     * library everybody's on the team (the server sends them to those alone: ``adminOpens``). */
+    const seesTrail = () => may().owner || (!!teamOf() && may().role === 'member');
+    /** Where the page's Back goes: a team's list for a meeting of one of the person's teams,
+     * "Shared with you" for one shared with them (or opened as an admin), else the Library. */
+    function backTo() {
+      const team = teamOf();
+      if (team && may().role === 'member') return { href: teamHash(team), words: teamName(team) };
+      return space ? { href: '#/library/shared', words: 'Shared with you' } : { href: '#/library', words: 'Library' };
+    }
+
+    // -- moving it: its owner into one of their teams, a team's owners and admins out of it ---
+    /** Where it may be moved (moveTargets), as the person's teams were last known. */
+    const moveOffer = () => (may().move ? moveTargets(teamLibraries ? teamLibraries.teams : [], teamOf()) : []);
+    /** The Move button, where it may be moved somewhere: drawn again as the teams become known. */
+    function drawMove() {
+      const box = $('#move-menu', el);
+      if (!box || (box.firstElementChild && !$('#move-pop', box).hidden)) return;
+      const targets = moveOffer(), team = teamOf();
+      box.hidden = !targets.length;
+      box.innerHTML = out(!targets.length ? '' : html`<button class="btn" type="button" data-menu id="move-btn" aria-haspopup="dialog">${icon('folder')}${team ? 'Move…' : 'Move to a team…'}</button>
+        <div class="menu-pop share-pop move-pop" id="move-pop" role="dialog" aria-label="Move this session" hidden><div class="share-body">
+          <h3>Move it to</h3>
+          <div class="share-found">${targets.map((t, i) => html`<button type="button" data-move-to="${i}"><span class="share-who">${icon(t.to.team ? 'team' : 'user')}<span><span class="share-name">${t.words}</span>
+            <span class="desc">${t.hint}</span></span></span></button>`)}</div>
+          <p class="small muted">${team ? `It is ${teamName(team)}'s now. Moved, it keeps whom it is shared with, its names and its transcript.`
+            : 'Moved into a team, it is the team\'s and no longer yours: it keeps whom it is shared with, its names and its transcript, and nothing of your voice library goes with it.'}</p></div></div>`);
+      $('#move-pop', box)?.addEventListener('click', (e) => {
+        e.stopPropagation(); // (a click in the panel keeps it open, and is nobody else's)
+        const b = e.target.closest('[data-move-to]');
+        if (b && !b.disabled) moveTo(moveOffer()[Number(b.dataset.moveTo)], b);
+      });
+    }
+    /** Moves it (POST /ui/api/move) and opens it where it is now; the server's words where it won't. */
+    async function moveTo(t, b) {
+      if (!t || !confirm(`Move “${s().title || 'Untitled'}” to ${t.said}? ${t.hint}`)) return;
+      b.disabled = true;
+      try {
+        const got = await api('/move', { method: 'POST', json: { meetings: [space ? { space, id: sid } : { id: sid }], to: t.to } });
+        const x = got && Array.isArray(got.results) ? got.results[0] : null;
+        if (!x || !x.ok) throw new Error((x && x.error) || 'the server said nothing of it');
+        const to = x.moved || {}, me = INFO && INFO.signedIn;
+        gone = true; // (what this page asks for is no longer there: it is opened where it is now)
+        closeMenus();
+        toast(`Moved to ${t.said}`);
+        location.hash = sessionHash(to.id || sid, to.space && !(me && me.key === to.space) ? { space: to.space } : null);
+      } catch (e) { b.disabled = false; toast(sentence(e.message), 'err'); }
+    }
 
     function bindHead() {
       const title = $('#title', el);
@@ -1587,7 +2282,7 @@
         closeMenus();
         const whose = may().owner ? '' : `${accessWords(data.access, myGroups(INFO)).split(' · ')[0]} `;
         if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}${keptWords((data.who || {}).keptFrom)}\n\nThis can't be undone (the phone keeps its copy).`)) return;
-        try { await api(base, { method: 'DELETE' }); toast('Session deleted'); location.hash = space ? '#/library/shared' : '#/library'; } catch (e) { toast(e.message, 'err'); }
+        try { await api(base, { method: 'DELETE' }); toast('Session deleted'); location.hash = backTo().href; } catch (e) { toast(e.message, 'err'); }
       });
       const shareBtn = $('#share-btn', el);
       if (shareBtn) {
@@ -1600,6 +2295,7 @@
       }
       $('#trail-more', el)?.addEventListener('click', (e) => { e.stopPropagation(); closeMenus(); openShare(true); $('#share-pop', el).hidden = false; });
       if (ended) renderEnded();
+      drawMove();
     }
 
     // -- sharing: who can see it, for its owner and an admin ---------------------------
@@ -1643,18 +2339,18 @@
       if (!pop) return;
       const shares = (sharing && sharing.shares) || [];
       const typed = $('#share-find', pop) ? $('#share-find', pop).value : '';
-      const opens = may().owner ? adminTrail(data.adminOpens) : [];
+      const opens = seesTrail() ? adminTrail(data.adminOpens) : [];
       const named = (x) => shareName(x, myGroups(INFO));
       const who = (x) => html`<span class="share-who">${icon(x.kind === 'group' ? 'team' : 'user')}<span><span class="share-name">${named(x)}</span>
         <span class="desc">${x.kind === 'group' ? (x.path && x.path !== `/${named(x)}` ? x.path : 'a group') : x.username || ''}</span></span></span>`;
       const roleSelect = (attrs, value) => html`<select class="select sm-select" ${raw(attrs)}>${Object.entries(ROLE_WORDS).map(([v, w]) => html`<option value="${v}" ${value === v ? 'selected' : ''}>${w[0].toUpperCase()}${w.slice(1)}</option>`)}</select>`;
       pop.innerHTML = out(html`<div class="share-body">
         <h3>Who can see it</h3>
-        <p class="small muted">${may().owner ? 'You, ' : 'Its owner, '}and the people and groups here: a viewer can open, play and export it; an editor can also change what is in it. Only its owner and admins delete it or change who can see it.</p>
+        <p class="small muted">${teamOf() ? `Everybody on ${teamName(teamOf())}, ` : may().owner ? 'You, ' : 'Its owner, '}and the people and groups here: a viewer can open, play and export it; an editor can also change what is in it. Only ${teamOf() ? 'the team\'s owners' : 'its owner'} and admins delete it or change who can see it.</p>
         <div class="share-list">${shares.length ? shares.map((x, i) => html`<div class="share-row">${who(x)}
             ${roleSelect(`data-share-role="${i}" aria-label="What ${esc(named(x))} can do" ${shareBusy ? 'disabled' : ''}`, x.role)}
             <button class="icon-btn sm" type="button" data-share-drop="${i}" aria-label="Stop sharing with ${named(x)}" title="Stop sharing with ${named(x)}" ${shareBusy ? 'disabled' : ''}>${icon('x')}</button></div>`)
-          : html`<div class="share-row none">${icon('lock')}<span>Only ${may().owner ? 'you' : 'its owner'}.</span></div>`}</div>
+          : html`<div class="share-row none">${icon('lock')}<span>Only ${teamOf() ? `the team, ${teamName(teamOf())}` : may().owner ? 'you' : 'its owner'}.</span></div>`}</div>
         <h3>Add a person or a group</h3>
         <div class="share-add"><input class="input" id="share-find" type="search" placeholder="A name, a username, a team…" aria-label="A person or a group to share it with" autocomplete="off" spellcheck="false" value="${typed}">
           ${roleSelect('id="share-new-role" aria-label="What they can do"', shareRole)}</div>
@@ -1662,7 +2358,7 @@
         ${opens.length ? html`<div class="share-trail" id="share-trail"><h3>Opened by an admin</h3>
           <ul class="plain small">${opens.slice(0, 20).map((x) => html`<li>${trailLine(x)}</li>`)}</ul>
           ${opens.length > 20 ? html`<p class="muted small">And ${plural(opens.slice(20).reduce((n, x) => n + x.times, 0), 'time')} before.</p>` : ''}
-          <p class="muted small">Admins of this server can open every session. Their visits to yours are listed here, one line for each admin and day with how many times.</p></div>` : ''}
+          <p class="muted small">Admins of this server can open every session. Their visits to ${teamOf() ? 'the team\'s' : 'yours'} are listed here, one line for each admin and day with how many times.</p></div>` : ''}
       </div>`);
     }
     /** Sends who it is to be shared with, and draws the panel and the button as the server then
@@ -1684,9 +2380,6 @@
     }
     /** Whom a share is with in the middle of a sentence ("not shared with everyone with a login here any more"). */
     const groupInWordsOf = (x) => (x.kind === 'group' ? groupInWords(x.path, myGroups(INFO)) : shareName(x, myGroups(INFO)));
-    /** What a share is sent as: what says whom it is with, and what they may do. */
-    const shareOut = (x) => (x.kind === 'group' ? { kind: 'group', path: x.path, name: x.name || groupName(x.path), role: x.role }
-      : { kind: 'person', subject: x.subject || x.id, username: x.username || '', name: x.name || '', role: x.role });
     /** Looks for people (the logins of the users group) and the person's own groups by what is
      * typed. ``enter``: Enter was pressed before this was found, and adds what it finds where
      * enterPicks says so, if the box still says the same and the panel is open. */
@@ -1697,7 +2390,9 @@
       // (The person's own groups, the teams first and everybody with a login last, found by their
       // names and paths, the users group by its words too; never the admins group.)
       const mineToo = myGroups(INFO);
-      const groups = !words ? [] : shareableGroups(mineToo).filter((g) => `${g.users === true ? EVERYONE : ''} ${g.name || ''} ${g.path}`.toLowerCase().includes(words))
+      // (A team's meeting is the team's own already: not its team, nor the person, who is on it.)
+      const team = teamOf();
+      const groups = !words ? [] : shareableGroups(mineToo).filter((g) => !(team && g.path === team.path) && `${g.users === true ? EVERYONE : ''} ${g.name || ''} ${g.path}`.toLowerCase().includes(words))
         .map((g) => ({ kind: 'group', path: g.path, name: g.name || groupName(g.path) }));
       let people = [];
       if (words.length >= 2) {
@@ -1705,7 +2400,7 @@
       }
       if (mine !== shareSearch) return;
       // (Not the owner: it is theirs already.)
-      const owner = (data.access && data.access.owner) || (INFO && INFO.signedIn) || {};
+      const owner = (!team && data.access && data.access.owner) || (INFO && INFO.signedIn) || {};
       shareFound = [...groups, ...people.filter((p) => !(owner.username && p.username === owner.username)).map((p) => ({ kind: 'person', id: p.id, subject: p.id, username: p.username, name: p.name }))]
         .filter((x) => !taken(x)).slice(0, 12);
       shareFoundFor = q.trim();
@@ -1818,7 +2513,7 @@
       };
       if (picker && note) { picker.addEventListener('change', showLimits); showLimits(); }
       const tb = $('#transcribe', el);
-      if (tb && may().match) tb.addEventListener('click', async () => {
+      if (tb && may().rerun) tb.addEventListener('click', async () => {
         // What a person corrected is said before it is replaced: the words, and who said lines.
         const given = data.summary.recordings.reduce((n, x) => n + (x.speakersCorrected || 0), 0), edited = data.summary.recordings.some((x) => x.edited);
         if ((edited || given) && !confirm(`Transcribing again replaces the transcript${edited ? ', including the lines you corrected' : ''}.${given
@@ -1846,7 +2541,7 @@
       const engine = speakerEngine();
       const rc = recapOf();
       // A tab is there when it has something to show (Notes too: notes are taken while recording).
-      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can && may().match)) && 'speakers', statRows().people.length && 'stats',
+      tabsThere = [summaryThere() && 'summary', actionsThere() && 'actions', (order.length || scr || (engine && engine.can && may().rerun)) && 'speakers', statRows().people.length && 'stats',
         s().notes.length && 'notes', 'details'].filter(Boolean);
       // The panel opens on the summary where there is one (or one is being written): it is what
       // a meeting is opened for. Otherwise on its first other tab; where that would be Speakers
@@ -2866,13 +3561,14 @@
       const { order, slots } = voiceColours();
       const scr = rec() && data.who.screens[rec().id];
       const engine = speakerEngine();
-      if (!order.length && !scr && !(engine && engine.can && may().match)) { box.innerHTML = ''; return; }
+      if (!order.length && !scr && !(engine && engine.can && may().rerun)) { box.innerHTML = ''; return; }
       const st = statRows();
       const statOf = (v) => st.people.find((p) => p.voices.includes(v)) || null;
       // Somebody the session is shared with to view it reads the names and hears the samples:
-      // naming is for those who may change it, and confirming names and telling the voices apart
-      // for its owner alone (``match``: they go by the owner's voice library).
-      const edit = may().edit, match = may().match;
+      // naming is for those who may change it, confirming names for its owner alone (``match``:
+      // they go by the owner's voice library), and telling the voices apart for its owner and,
+      // in a team's library, everybody on the team (``rerun``).
+      const edit = may().edit, match = may().match, rerun = may().rerun;
 
       // Who spoke how much, as one bar over the list: the list's dots are its key.
       const inOrder = [...st.people].sort((a, b) => Math.min(...a.voices) - Math.min(...b.voices));
@@ -2969,7 +3665,7 @@
         ${order.length || unheard.length ? '' : html`<p class="muted small">No speakers are told apart in this recording yet.</p>`}
         ${engine && engine.can ? html`<div class="side-foot"><span class="small muted">${engine.busy ? `${engine.name} is listening for who speaks when.`
           : recInfo().speakersFrom === 'screen' ? `These speakers were told apart by the screen alone: people who share a tile are one speaker. ${engine.name} can tell them apart by their voices.`
-            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${match ? tellVoices(engine) : ''}</div>` : ''}
+            : engine.done ? `The voices were told apart by ${engine.name}.` : `${engine.name} can tell the voices apart by their sound.`}</span>${rerun ? tellVoices(engine) : ''}</div>` : ''}
         ${scr ? html`<div class="side-foot"><span class="small muted">${read && read.detector ? 'Names can come from the screen of this recorded call.' : read ? 'No meeting was found on this recording’s screen.' : 'This recording’s screen hasn’t been read yet.'}</span>
           <button class="link small" type="button" data-detail="d-screen">The screen${read && read.detector ? `: ${plural(read.tiles.length, 'tile')}` : ''}</button></div>` : ''}`);
     }
@@ -3086,7 +3782,7 @@
           <li>Each line goes to whoever the meeting app marked as speaking when it was said, by the name on their tile; ${info.modelName} doesn't tell voices apart.</li>
           <li>The app marks the loudest source, which isn't always the person speaking, and is slow to move its mark: words where two people change over can be given to the wrong one.</li>
           <li>A tile that is a room with several people is one speaker here. ${speakerEngine() ? `${speakerEngine().name} separates them by their voices.` : 'A model that tells voices apart (Pandemonium, if it is set up) separates them.'}</li></ul>
-          ${speakerEngine() && speakerEngine().can && can.match ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
+          ${speakerEngine() && speakerEngine().can && can.rerun ? html`<div class="row wrap">${tellVoices(speakerEngine())}</div>` : ''}` : '';
         const fromVoices = info.speakersFrom && info.speakersFrom !== 'screen' ? html`<p><strong>${info.speakersName}</strong> told the speakers apart.</p><ul>
           <li>Each word was given to the voice ${info.speakersName} heard speaking then, and the lines were cut where the voice changes.</li>
           <li>Its voices are machine guesses: one person can be split into two voices or two merged into one, and where people talk at once the words go to one of them.</li></ul>` : '';
@@ -3111,7 +3807,7 @@
               <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
           }
           parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
-            <div class="row wrap">${scr.kept ? html`${can.match ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
+            <div class="row wrap">${scr.kept ? html`${can.rerun ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
               ${can.dropScreen ? html`<button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : ''}` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
         }
         // What was shared on the screen: whether it has been looked for, what was found, and the
@@ -3227,9 +3923,12 @@
           || 'recap' in b.dataset || b.dataset.done != null || b.id === 'read-screen' || 'findSlides' in b.dataset || 'openTranscribe' in b.dataset
           || b.classList.contains('edit-btn') || !!b.closest('.line-pop:not(.over-pop)');
         // And what would match its voices against its owner's voice library is the owner's alone
-        // (``match``), as is taking back a name that wasn't given through a share (mayTakeBack).
-        const matches = b.dataset.accept != null || b.dataset.reject != null || 'tellVoices' in b.dataset || b.id === 'read-screen' || 'openTranscribe' in b.dataset;
-        if ((changes && !may().edit) || (matches && !may().match) || (b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))
+        // (``match``: a suggestion taken or turned down), but for running its jobs again, which in
+        // a team's library everybody on the team does too (``rerun``), as is taking back a name
+        // that wasn't given through a share (mayTakeBack).
+        const matches = b.dataset.accept != null || b.dataset.reject != null;
+        const reruns = 'tellVoices' in b.dataset || b.id === 'read-screen' || 'openTranscribe' in b.dataset;
+        if ((changes && !may().edit) || (matches && !may().match) || (reruns && !may().rerun) || (b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))
           || (b.id === 'drop-screen' && !may().dropScreen)) return;
         if (b.classList.contains('tab')) { showTab(b.dataset.pane || b.dataset.side); return; }
         if (b.dataset.detail) { showDetail(b.dataset.detail); return; }
@@ -3389,7 +4088,7 @@
         }
         if (info.speakersFrom === 'screen') {
           found.push({ kind: 'info', key: 'by-screen', head: 'Speakers told apart by the screen alone.', more: 'A tile several people share is one speaker.', link: 'Details', detail: 'd-transcript',
-            action: speakerEngine() && speakerEngine().can && may().match ? tellVoices(speakerEngine()) : '' });
+            action: speakerEngine() && speakerEngine().can && may().rerun ? tellVoices(speakerEngine()) : '' });
         } else if (info.speakersFrom) {
           found.push({ kind: 'info', key: `voices:${info.speakersFrom}`, head: `Speakers by ${info.speakersName}.`, more: 'Its voices are machine guesses.', link: 'Details', detail: 'd-transcript' });
         }
@@ -3424,7 +4123,7 @@
         box.innerHTML = out(html`<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
           <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</div>
           ${!info.transcriptSource && data.summary.lastError ? html`<div class="failed">The last attempt failed: ${data.summary.lastError}</div>` : ''}
-          ${!info.transcriptSource && info.hasAudio && may().match ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
+          ${!info.transcriptSource && info.hasAudio && may().rerun ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
         bindTranscribe();
         return;
       }
@@ -3963,9 +4662,9 @@
             <span class="muted">${said.length ? ` · ${said.join(' · ')}` : ''}</span>
             <div class="progress ${run && done === 0 ? 'indet' : ''}"><div style="width:${run ? Math.max(done, 2) : 0}%"></div></div></div>
           ${may().cancel ? html`<button class="btn sm" type="button" id="cancel-job">Cancel</button>` : ''}</div>`);
-        // (The jobs are its owner's, in their queue: theirs to cancel.)
+        // (Cancelled through the meeting's routes: its owner's, and in a team's library everybody's who runs its jobs again.)
         $('#cancel-job', box)?.addEventListener('click', async () => {
-          try { for (const a of active) await api(`/jobs/${a.id}`, { method: 'DELETE' }); toast('Cancelled'); refresh(true); } catch (e) { toast(e.message, 'err'); }
+          try { for (const a of active) await api(`${base}/jobs/${a.id}`, { method: 'DELETE' }); toast('Cancelled'); refresh(true); } catch (e) { toast(e.message, 'err'); }
         });
         return;
       }
@@ -4004,7 +4703,11 @@
           gone = true;
           audio.pause();
           el.classList.remove('view-session');
-          el.innerHTML = out(html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you any more</h2>
+          // (A team's: moved out of its library, deleted, or the person is no longer on the team.)
+          const team = may().role === 'member' ? teamOf() : null;
+          el.innerHTML = out(team ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't in ${teamName(team)}'s library any more</h2>
+            <p>It was moved out of it or deleted, or you are no longer on the team.</p><a class="btn" href="${teamHash(team)}">${teamName(team)}</a></div>`
+            : html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't shared with you any more</h2>
             <p>Its owner stopped sharing it with you or your team, or it was deleted.</p><a class="btn" href="#/library/shared">Shared with you</a></div>`);
         }
         throw e;
@@ -4311,26 +5014,41 @@
   // ---------------------------------------------------------------------------------------
   // Import
 
-  function resultHtml(res) {
+  function resultHtml(res, into = null) {
     const parts = [];
     if (res.added) parts.push(`${res.added} added`);
     if (res.updated) parts.push(`${res.updated} updated`);
     if (res.unchanged) parts.push(`${res.unchanged} already up to date`);
     return html`<div class="result ${res.errors && res.errors.length && !parts.length ? 'err' : 'ok'}">
-      <strong>${parts.join(', ') || 'Nothing imported'}</strong>${parts.length ? html` · <a href="#/library">open the library</a>` : ''}
+      <strong>${parts.join(', ') || 'Nothing imported'}</strong>${parts.length ? html` · <a href="${into ? teamHash(into) : '#/library'}">open ${into ? `${into.name}'s library` : 'the library'}</a>` : ''}
       ${(res.errors || []).map((e) => html`<div class="small" style="color:var(--err)">${e}</div>`)}</div>`;
   }
 
-  /** What became of one audio or video file: its session, new or the one it made before. */
-  function mediaResultHtml(res) {
-    const what = !res.created ? 'already in the library' : res.jobs.length ? 'imported, transcription queued' : 'imported';
-    return html`<div class="result ok"><strong>${res.title}</strong> · ${what} · <a href="#/session/${encodeURIComponent(res.id)}">open</a></div>`;
+  /** What became of one audio or video file: its session, new or the one it made before (in a
+   * team's library, ``into``: {name}, at the address the answer's ``space`` gives it there). */
+  function mediaResultHtml(res, into = null) {
+    const what = !res.created ? `already in ${into ? `${into.name}'s library` : 'the library'}` : `${into ? `imported into ${into.name}'s library` : 'imported'}${res.jobs.length ? ', transcription queued' : ''}`;
+    return html`<div class="result ok"><strong>${res.title}</strong> · ${what} · <a href="${uploadedHash(res, into)}">open</a></div>`;
+  }
+  /** Where a file uploaded opens: in a team's library at its address there, else the person's own. */
+  const uploadedHash = (res, into) => (into && res.space ? sessionHash(res.id, { space: res.space }) : `#/session/${encodeURIComponent(res.id)}`);
+  /** What an upload's address says of where its sessions go and who can see them (``team``: the
+   * team's id, '' for the person's own Library; ``shares``: whom they are shared with there, as
+   * shareChoices' choice stands for them), beside the file's own name and the rest. */
+  function uploadQuery(query, team, shares) {
+    const q = new URLSearchParams(query);
+    if (team) q.set('team', team); else if (Array.isArray(shares) && shares.length) q.set('sharing', JSON.stringify({ shares }));
+    return q;
   }
 
-  routes.import = async (el) => {
+  routes.import = async (el, r) => {
     const s = await api('/settings');
     // Signed in to a server that several people use, files are uploaded: the server's own disk is nobody's to import from.
     const signedIn = !!s.signedIn;
+    // Signed in: where the files go (the person's own Library or one of their teams', offered once
+    // the teams are known; #/import?team=<id>, from a team's list, chooses that team) and, for
+    // their own Library, who can see them.
+    const about = { signedIn: s.signedIn }, asked = (r && r.params && r.params.get('team')) || '';
     el.innerHTML = out(html`
       <div class="page-head"><div><h1>Import</h1><div class="sub">Any audio or video file becomes a session of its own, with its channels kept. Sessions from an AudioCool phone backup (Backup &amp; restore on the phone) update the ones already here; desktop transcripts are kept.</div></div></div>
       <div class="grid-2">
@@ -4349,6 +5067,10 @@
             ${icon('upload')}<div style="margin-top:6px"><strong>Drop audio, video or a backup .zip here</strong> or click to choose</div>
             <input type="file" id="file" multiple hidden>
           </label>
+          ${signedIn ? html`<div class="up-where row wrap">
+            <label class="field" id="up-where-field" hidden>Where they go<select class="select" id="up-where"></select><span class="hint" id="up-where-hint"></span></label>
+            <label class="field" id="up-who-field">Who can see them<select class="select" id="up-who">${shareChoices(myGroups(about)).map(([v, words]) => html`<option value="${v}">${words}</option>`)}</select>
+              <span class="hint">The sessions they make; a file imported before keeps the session it made then, as it is.</span></label></div>` : ''}
           <div id="up-progress" hidden><div class="row small muted"><span id="up-label">Uploading…</span></div><div class="progress"><div id="up-bar" style="width:0"></div></div></div>
           <div id="up-result"></div>
         </section>
@@ -4358,9 +5080,30 @@
         <h2>Or use the backup folder as the library</h2>
         <p class="muted">The library uses the same layout as the phone's backup folder, so you can point it at that folder directly (for example one synced to this PC) in <a href="#/settings/about">Settings</a>.${s.library ? html` Current library: <span class="mono">${s.library}</span>` : ''}</p>
       </section>`);
-    const drop = $('#drop', el), file = $('#file', el), auto = $('#auto', el);
+    const drop = $('#drop', el), file = $('#file', el), auto = $('#auto', el), whereBox = $('#up-where', el), whoBox = $('#up-who', el);
     /** Shows the session a file became, unless this page was left in the meantime. */
-    const open = (res) => { if (drop.isConnected) location.hash = `#/session/${encodeURIComponent(res.id)}`; };
+    const open = (res, into = null) => { if (drop.isConnected) location.hash = uploadedHash(res, into); };
+    /** The team the files go into ({id, name}), or null for the person's own Library. */
+    const into = () => {
+      const t = whereBox && whereBox.value && teamLibraries ? teamLibraries.teams.find((x) => x.id === whereBox.value) : null;
+      return t ? { id: t.id, name: teamName(t) } : null;
+    };
+    const whereSaid = () => {
+      if (!whereBox) return;
+      const t = into();
+      $('#up-where-hint', el).textContent = t ? `${t.name}'s from the start: everybody on the team can open them and change what is in them.` : 'Your own Library.';
+      $('#up-who-field', el).hidden = !!t;
+    };
+    if (whereBox) {
+      whereBox.addEventListener('change', whereSaid);
+      loadTeamLibraries().then((known) => {
+        if (!whereBox.isConnected) return;
+        const choices = whereChoices(known ? known.teams : []);
+        whereBox.innerHTML = out(choices.map(([v, words]) => html`<option value="${v}" ${v === asked ? 'selected' : ''}>${words}</option>`));
+        $('#up-where-field', el).hidden = choices.length < 2;
+        whereSaid();
+      }).catch(() => { /* the person's own Library, then */ });
+    }
     $('#path-form', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       const box = $('#path-result', el);
@@ -4406,18 +5149,18 @@
         const f = queue.shift();
         count += 1;
         prog.hidden = false; bar.style.width = '0'; bar.parentNode.classList.remove('indet'); label.textContent = `Uploading ${f.name}…`;
-        const zip = /\.zip$/i.test(f.name);
-        const query = new URLSearchParams({ name: f.name, modified: f.lastModified || '', transcribe: auto.checked ? '1' : '0' });
+        const zip = /\.zip$/i.test(f.name), team = into(), shares = whoBox ? choiceShares(whoBox.value, myGroups(about)) : [];
+        const query = uploadQuery(zip ? {} : { name: f.name, modified: f.lastModified || '', transcribe: auto.checked ? '1' : '0' }, team ? team.id : '', shares);
         try {
-          const res = await send(f, zip ? '/ui/api/import/zip' : `/ui/api/import/media?${query}`);
-          if (!zip) sessions.push(res);
-          box.insertAdjacentHTML('beforeend', out(zip ? resultHtml(res) : mediaResultHtml(res)));
+          const res = await send(f, `/ui/api/import/${zip ? 'zip' : 'media'}${query.toString() ? `?${query}` : ''}`);
+          if (!zip) sessions.push({ res, team });
+          box.insertAdjacentHTML('beforeend', out(zip ? resultHtml(res, team) : mediaResultHtml(res, team)));
         } catch (err) {
           box.insertAdjacentHTML('beforeend', out(html`<div class="result err">${f.name}: ${err.message}</div>`));
         }
       }
       prog.hidden = true; running = false; file.value = '';
-      if (count === 1 && sessions.length === 1) open(sessions[0]);
+      if (count === 1 && sessions.length === 1) open(sessions[0].res, sessions[0].team);
     };
     file.addEventListener('change', () => upload([...file.files]));
     ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
@@ -5403,11 +6146,20 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     renderAgents();
     // An admin's: everybody's space on this server, whose it is, and taking back the pairing
     // code of a phone or the token of an agent. What is in a space isn't shown, nor any code.
+    // Then each team's library (``teams`` of the same answer), whose meetings an admin opens from
+    // here as anybody's: one that isn't on the team has no other way to them.
+    let teamLibs = [];
     const renderAccounts = async (given) => {
       const box = $('#accounts', el);
       if (!box || !document.body.contains(box)) return;
       let list = given;
-      if (!list) { try { list = (await api('/admin/accounts')).accounts; } catch (err) { return; } }
+      if (!list) {
+        try {
+          const got = await api('/admin/accounts');
+          list = got.accounts;
+          teamLibs = (got && Array.isArray(got.teams) ? got.teams : []).filter((t) => t && typeof t.key === 'string' && SPACE_KEY.test(t.key));
+        } catch (err) { return; }
+      }
       box.innerHTML = out(html`
         <div><h2>People on this server</h2>
           ${fold('accounts', 'Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents.',
@@ -5422,7 +6174,14 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
                 ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div></div>
             ${codes ? html`<div class="small ${stopped ? 'err-text' : 'muted'}" data-codes="${a.key}">${fold(`codes-${a.key}`, codes[0], codes[1], '')}</div>` : ''}
             ${meetingsOpen.has(a.key) ? html`<div class="account-meetings" data-meetings-of="${a.key}">${accountMeetings(a.key)}</div>` : ''}</div>`;
-        })}</div>`);
+        })}</div>
+        ${teamLibs.length ? html`<div><h2>Team libraries</h2>
+          <p class="muted small">Each team's meetings, which everybody on the team opens. An admin opens one from here as anybody's, and everybody on the team is shown on its page that they did.</p></div>
+          <div class="accounts">${teamLibs.map((t) => html`<div class="account" data-team-library="${t.key}">
+            <div class="account-top"><div class="grow"><div><strong>${teamName(t.team)}</strong>${t.team && t.team.path ? html` <span class="muted small">${t.team.path}</span>` : ''}</div>
+                <div class="muted small">${plural(typeof t.sessions === 'number' ? t.sessions : 0, 'meeting')}${whenMs(t.createdAt) ? ` · since ${fmtDate(whenMs(t.createdAt))}` : ''}</div></div>
+              <div class="row wrap account-acts"><button class="btn sm" type="button" data-meetings="${t.key}" aria-expanded="${meetingsOpen.has(t.key) ? 'true' : 'false'}">Meetings</button></div></div>
+            ${meetingsOpen.has(t.key) ? html`<div class="account-meetings" data-meetings-of="${t.key}">${accountMeetings(t.key)}</div>` : ''}</div>`)}</div>` : ''}`);
       const act = (attr, path, method, ask, said) => $$(`[data-${attr}]`, box).forEach((b) => b.addEventListener('click', async () => {
         if (!confirm(ask)) return;
         try { const res = await api(`/admin/accounts/${encodeURIComponent(b.dataset[attr])}/${path}`, { method }); toast(said); renderAccounts(res.accounts); } catch (err) { toast(err.message, 'err'); }
@@ -5452,7 +6211,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (!got.length) return html`<span class="muted small">No meetings.</span>`;
       const sorted = [...got].sort((x, y) => whenMs(y.startedAt) - whenMs(x.startedAt));
       return html`<ul class="plain small">${sorted.map((x) => html`<li><a href="${meetingHash(x, key, me)}">${whenMs(x.startedAt) ? fmtDateTime(whenMs(x.startedAt)) : 'A meeting'}</a>${x.durationMs ? ` · ${fmtDuration(x.durationMs)}` : ''}</li>`)}</ul>
-        ${key === (me && me.key) ? '' : html`<p class="muted small">Opening one is shown to its owner, with your name and when.</p>`}`;
+        ${key === (me && me.key) ? '' : html`<p class="muted small">Opening one is shown to ${key[0] === 't' ? 'everybody on the team' : 'its owner'}, with your name and when.</p>`}`;
     };
     renderAccounts();
     // An admin's, where people sign up themselves: who waits to be let in, and who was turned
@@ -5530,6 +6289,6 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
   // Pages kept in files of their own (record.js) use these and add themselves to `routes`; the
   // first page is shown once every script has run.
   window.AudioCool = { $, $$, html, raw, out, icon, ICONS, api, toast, poll, fmtTime, fmtDuration, plural, isTyping, routes, loadInfo, info: () => INFO, sessionCard, daysAgo,
-    myGroups, shareChoices, choiceShares, groupCalled, recorded };
+    myGroups, shareChoices, choiceShares, groupCalled, recorded, loadTeamLibraries, teams: () => teamLibraries, whereChoices, teamName, sessionHash };
   window.addEventListener('DOMContentLoaded', route);
 })();

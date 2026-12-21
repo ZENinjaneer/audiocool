@@ -35,6 +35,9 @@ person's agent token carries no groups: ``current_groups`` gives that person's g
 has them, kept for at most a minute, or None, which counts as no groups at all. What was shared
 with a team is dropped when the team is deleted and again before a team of that path is made
 (``Teams.drop_shares``: the server's spaces), so that a new team of an old name gets none of it.
+Each team has a library of its own there (spaces.py), which its members reach by the team's path
+as Keycloak has it now (``Teams.lookup``, kept for a minute too); a team is deleted only once its
+library has no meetings (``Teams.meetings_of``).
 
 The teams' work waits on Keycloak in at most WORKERS threads of its own at once (and
 current_groups in at most WORKERS of the server's), and once Keycloak can't be reached it isn't
@@ -52,6 +55,7 @@ the operator's log. Neither ever holds a token or the client's secret.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -501,6 +505,17 @@ class Teams:
         #: Drops what is shared with the group of a path and every group under it (the server's
         #: Spaces.drop_group_shares, given by routes): None, and nothing is dropped.
         self.drop_shares: Callable[[str], Any] | None = None
+        #: How many meetings the library of the team of an id has (the server's
+        #: Spaces.team_meetings, given by routes): a team is deleted only once it has none. None,
+        #: and nothing is counted.
+        self.meetings_of: Callable[[str], int] | None = None
+        #: For deleting the team of an id: a context that says whether it may be deleted now, and
+        #: puts nothing into its library meanwhile (the server's Spaces.team_closing, given by
+        #: routes). None, and nothing waits on it.
+        self.closing: Callable[[str], Any] | None = None
+        self._looked: dict[str, tuple[float, Team | None]] = {}  # lookup's answers, by id
+        self._mine: dict[tuple, tuple[float, tuple[Team, ...]]] = {}  # teams_of's, by subject and token groups
+        self._forgot = 0  # how many times they have been forgotten (forget_teams)
 
     @property
     def parent(self) -> str:
@@ -514,6 +529,16 @@ class Teams:
         at the next search: somebody has been put in it (signups.py's Let in)."""
         with self._guard:
             self._logins = None
+
+    def forget_teams(self, path: str) -> None:
+        """The teams kept by lookup at the path ``path``, or under it, are looked up again at
+        their next use: the team there has been deleted, or one is about to be made there."""
+        path = path.rstrip("/")
+        with self._guard:
+            self._forgot += 1
+            self._looked = {k: v for k, v in self._looked.items()
+                            if not (v[1] is not None and (v[1].path == path or v[1].path.startswith(path + "/")))}
+            self._mine.clear()
 
     def forget_group(self, path: str) -> None:
         """The id kept of the group of a full path (_id_of) is looked up again at its next use:
@@ -656,7 +681,8 @@ class Teams:
         return self._detail(team, caller) if caller.admin or caller.on(team) else None
 
     def delete(self, identity: Identity, team_id: Any) -> None:
-        """Deletes a team, with its owners group: admins only."""
+        """Deletes a team, with its owners group: admins only, and only once the team's library
+        has no meetings (meetings_of), which would be nobody's to reach."""
         team = self._team(team_id)
         with self._lock(team.id):
             caller = self._caller(identity)
@@ -664,7 +690,20 @@ class Teams:
                 if caller.allowed and caller.on(team):
                     raise Forbidden("only an admin can delete a team")
                 raise NotFound("no such team")
-            self._kc("DELETE", f"/groups/{team.id}", ok=(204,), missing="no such team")
+            # (Nothing is put into the team's library while it is counted and the team deleted.)
+            with self.closing(team.id) if self.closing is not None else contextlib.nullcontext(True) as free:
+                if not free:
+                    raise Conflict("a meeting is being put into the team's library just now: try again shortly")
+                if self.meetings_of is not None:
+                    try:
+                        count = int(self.meetings_of(team.id))
+                    except Exception as e:  # noqa: BLE001 (whatever went wrong: told in one line)
+                        raise Unavailable("the team's library can't be read just now, so the team isn't deleted",
+                                          f"the meetings of {team.path} couldn't be counted ({type(e).__name__}: {str(e)[:120]})") from None
+                    if count:
+                        raise Conflict(f"the team's library has {count} meeting{'' if count == 1 else 's'}: "
+                                       "move them out or delete them first")
+                self._kc("DELETE", f"/groups/{team.id}", ok=(204,), missing="no such team")
             log.info("Teams: %s deleted the team %s", caller.username, team.path)
             try:
                 self._drop_shares(team.path)
@@ -691,6 +730,66 @@ class Teams:
                 found.append((not username.startswith(query), username, person))
         found.sort(key=lambda f: f[:2])
         return {"people": [person for _, _, person in found[:LOGINS_SHOWN]]}
+
+    def lookup(self, team_id: Any) -> Team | None:
+        """The team of the id ``team_id`` as Keycloak has it now (its name and path), for the
+        teams' libraries (the server's Spaces.team_now): None where Keycloak says there is no
+        such team. Raises TeamsError where it can't say (Keycloak not answering as it should, or
+        WORKERS of these and current_groups waiting on it already), and the caller goes by what
+        it last knew. Each answer is kept for GROUPS_FRESH seconds, None too; those of a team
+        deleted here, or of the path a team is made at, are forgotten then (forget_teams). It may
+        wait on Keycloak, so call it off the event loop."""
+        if not isinstance(team_id, str) or not ID.fullmatch(team_id):
+            return None
+        now = self._clock()
+        with self._guard:
+            kept, forgot = self._looked.get(team_id), self._forgot
+        if kept is not None and 0 <= now - kept[0] < GROUPS_FRESH:
+            return kept[1]
+        if not self._asking.acquire(blocking=False):
+            raise Unavailable(UNAVAILABLE, f"Keycloak is slow: the team {team_id} isn't asked for now")
+        try:
+            try:
+                found: Team | None = self._team(team_id)
+            except NotFound:
+                found = None
+        finally:
+            self._asking.release()
+        with self._guard:
+            if self._forgot == forgot:  # (not where a team went or came meanwhile: asked again next time)
+                if len(self._looked) >= GROUPS_KEPT:
+                    self._looked = {k: v for k, v in self._looked.items() if 0 <= now - v[0] < GROUPS_FRESH}
+                    if len(self._looked) >= GROUPS_KEPT:
+                        self._looked.clear()
+                self._looked[team_id] = (now, found)
+        return found
+
+    def teams_of(self, identity: Identity) -> list[Team]:
+        """The teams the person ``identity`` names is on, each as Keycloak has it now (its id),
+        of those their token's groups name too, which is what lets them into a team's library:
+        for the list of their teams' libraries (the server's /ui/api/team-libraries). Each answer
+        is kept for GROUPS_FRESH seconds, for that person with those groups; raises TeamsError
+        where Keycloak can't say (and WORKERS of these and current_groups wait on it at most)."""
+        groups = tuple(sorted({g for g in identity.groups if isinstance(g, str)}))
+        mark, now = (identity.subject, groups), self._clock()
+        with self._guard:
+            kept, forgot = self._mine.get(mark), self._forgot
+        if kept is not None and 0 <= now - kept[0] < GROUPS_FRESH:
+            return list(kept[1])
+        if not self._asking.acquire(blocking=False):
+            raise Unavailable(UNAVAILABLE, f"Keycloak is slow: the teams of {identity.username} aren't asked for now")
+        try:
+            found = tuple(team for team in self._teams_of(self._caller(identity)) if in_group(groups, team.path))
+        finally:
+            self._asking.release()
+        with self._guard:
+            if self._forgot == forgot:
+                if len(self._mine) >= GROUPS_KEPT:
+                    self._mine = {k: v for k, v in self._mine.items() if 0 <= now - v[0] < GROUPS_FRESH}
+                    if len(self._mine) >= GROUPS_KEPT:
+                        self._mine.clear()
+                self._mine[mark] = (now, found)
+        return list(found)
 
     def current_groups(self, subject: Any) -> list[str] | None:
         """The full paths of the groups Keycloak has the login ``subject`` (its user id) directly
@@ -849,7 +948,10 @@ class Teams:
             first += PAGE
 
     def _drop_shares(self, path: str) -> None:
-        """What is shared with the group ``path`` and every group under it, dropped (drop_shares)."""
+        """What is shared with the group ``path`` and every group under it, dropped (drop_shares),
+        and the teams kept there forgotten (forget_teams): a team's library that knew that path
+        forgets it too (drop_group_shares), and isn't to be told it again by a team kept of it."""
+        self.forget_teams(path)
         if self.drop_shares is None:
             return
         try:
@@ -1179,6 +1281,8 @@ def routes(api: Any, teams: Teams, spaces: Any = None) -> None:
 
     if isinstance(teams, Teams):  # (not a stand-in for them, as a test may give)
         teams.drop_shares = getattr(spaces, "drop_group_shares", None)
+        teams.meetings_of = getattr(spaces, "team_meetings", None)
+        teams.closing = getattr(spaces, "team_closing", None)
     limiter = anyio.CapacityLimiter(WORKERS)
 
     async def answer(request: Request, work: Callable[..., Any], *args: Any, status: int = 200) -> Response:

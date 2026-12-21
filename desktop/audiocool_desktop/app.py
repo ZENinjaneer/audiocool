@@ -17,7 +17,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import DESKTOP_DIR, audio, channels, gpuhold, gpus, models_cache, naming, people, portraits, recap, screen, screenread, slides, slidetext, talkover, turns
+from . import DESKTOP_DIR, audio, channels, gpuhold, gpus, models_cache, naming, people, portraits, recap, screen, screenread, sharing, slides, slidetext, talkover, turns
 from . import sessionfmt as fmt
 from .config import Config
 from .engines import Registry, is_gpu_failure, share_threads
@@ -240,7 +240,7 @@ class App:
     # -- people's spaces (spaces.py) ---------------------------------------------------------
 
     def for_person(self, owner: str, config: Config, who: dict | None = None,
-                   watch: Callable[[str, dict | None], None] | None = None) -> App:
+                   watch: Callable[[str, dict | None], None] | None = None, team: bool = False) -> App:
         """The App of one person's space, on a server people sign in to: their settings
         (``config``, a PersonConfig), their library of sessions (in ``config.library``, its
         sidecars saying ``who`` owns them), their voice library (``people.json`` in
@@ -250,7 +250,8 @@ class App:
         here, on what is theirs alone: nobody else's sessions are listed, matched, searched or
         changed through it. Its unfinished streams are picked up. ``owner`` is the space's key;
         ``watch`` is told of the library's sessions as they are read, written and go (Library's
-        ``watch``: the index of what is shared, sharing.py)."""
+        ``watch``: the index of what is shared, sharing.py). ``team``: it is a team's library
+        (spaces.py), which its members record into, each stream theirs (OwnStreams)."""
         if self._root is not None:
             raise RuntimeError("a person's space has no spaces of its own")
         if not owner:
@@ -265,10 +266,21 @@ class App:
             _clips_tried=set(), clip_trouble={}, _clips_asked=0, _clips_pass=0, _clips_lock=threading.Lock(), jobs=self.jobs.scoped(owner),
         )
         view._clips_due = bool(view.people.uncut())
-        view.streams = OwnStreams(self.streams, owner, view.library, view._queue_stream, lambda: config.keep_screen)
+        view.streams = OwnStreams(self.streams, owner, view.library, view._queue_stream, lambda: config.keep_screen, others_record=team)
         self._spaces[owner] = view
         view.streams.recover()
         return view
+
+    def namer(self, entry) -> App:
+        """The App whose voice library and settings name a session's voices: this one, but for a
+        meeting recorded or uploaded into a team's library, which until its first jobs are done
+        is named by the voice library of whoever added it (sharing.team_record's ``namesFrom``),
+        as if it had been made in their space and then moved; this one where theirs isn't here."""
+        record = sharing.team_record(entry.sidecar) if entry is not None else None
+        key = record.get("namesFrom") if record else None
+        if not key or key == self.owner:
+            return self
+        return (self._root or self)._spaces.get(key) or self
 
     def __getattr__(self, name: str):
         # The App of a person's space has only what is theirs; the rest (the models, the summary
@@ -671,6 +683,19 @@ class App:
             if space is None:
                 raise RuntimeError("The session no longer exists")
             return space._do_job(job, progress, cancelled)
+        try:
+            return self._do_own_job(job, progress, cancelled)
+        except BaseException:
+            # A first job of a meeting added to a team's library that fails, or is cancelled, ends
+            # its first jobs all the same: its names are made its own once none of the others
+            # runs (keep_pictures), and nobody's voice library names it after.
+            entry = self.library.get(job["sessionId"])
+            if entry is not None and (sharing.team_record(entry.sidecar) or {}).get("namesFrom"):
+                self.queue_pictures(job["sessionId"])
+            raise
+
+    def _do_own_job(self, job: dict, progress, cancelled) -> dict:
+        """Does one job of this space's (``_do_job``)."""
         if job.get("kind") == RECAP:
             return self.write_recap(job, progress, cancelled)
         if job.get("kind") == SLIDES:
@@ -1033,12 +1058,13 @@ class App:
         in, for what remembering it would do (people.matches, People.after)."""
         entry = self.library.get(session_id)
         rec = entry.recording(rec_id) if entry else None
-        if rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not self.config.voice_library:
+        namer = self.namer(entry)  # (a team's meeting recorded into it: its adder's voice library)
+        if rec is None or not fmt.speaker_turns(rec) or entry.audio_file(rec) is None or not namer.config.voice_library:
             return []
         found = naming.section(entry.sidecar)["evidence"].get(rec_id, {}).get(naming.VOICEPRINT)
         named = isinstance(found, dict) and isinstance(found.get("voices"), dict) and any(
             isinstance(v, dict) and v.get("matches") for v in found["voices"].values())
-        if not named and not self.people.names():
+        if not named and not namer.people.names():
             return []
         return [self.jobs.submit(session_id, rec_id, VOICES, kind=VOICES)]
 
@@ -1285,8 +1311,9 @@ class App:
         nobody = [(seg["s"], seg["e"]) for seg, voice in zip(rec.get("transcript") or [], own) if voice is None] if own is not None else []
         moments = self.moments_of(entry, rec)
         if moments is not None:
+            mine = self.recorder_name(entry, rec_id)
             found = {"at": fmt.now_ms(), "roles": entry.channel_roles(rec_id), **channels.measure(moments, heard, nobody),
-                     **({"name": self.config.your_name} if self.config.your_name else {})}
+                     **({"name": mine} if mine else {})}
             self.library.set_evidence(session_id, rec_id, naming.MICROPHONE, found, turns=turns_key(rec))
             mics = naming.microphone_claims(found)
             if any(claim["strong"] for claim in sum(mics.values(), [])):
@@ -1300,6 +1327,24 @@ class App:
         self.library.set_evidence(session_id, rec_id, naming.SCREEN, found, turns=turns_key(rec))
         return f"{said} {len(naming.screen_claims(found))} of {len(found['voices'])} voices point at a name.".strip()
 
+    def recorder_name(self, entry, rec_id: str) -> str | None:
+        """What the voice on a recording's microphone is called: the name of whoever recorded it.
+        That is the name set in this space's Settings for one recorded here (its stream's
+        ``recorder`` this space's key, or not said); during the first jobs of a meeting recorded
+        into a team's library, its recorder's (``namer``); and for one recorded in another space
+        (a team's meeting, or one moved here), the name its microphone was given before, by its
+        first jobs or when its names were made its own (naming.settled), which no Settings here
+        are about. Where none is, the one given before stays. None: no name."""
+        sources = ((entry.sidecar.get("names") or {}).get("evidence") or {}).get(rec_id)
+        heard = sources.get(naming.MICROPHONE) if isinstance(sources, dict) else None
+        before = naming.clean_name(heard.get("name")) or None if isinstance(heard, dict) else None
+        namer = self.namer(entry)
+        if namer is not self:
+            return namer.config.your_name or before
+        if (entry.stream_info(rec_id) or {}).get("recorder") in (None, self.owner):
+            return self.config.your_name or before
+        return before
+
     def match_voices(self, job: dict, progress, cancelled) -> dict:
         """Matches a recording's voices against the voice library (people.py) and keeps what it
         found as evidence for the resolver. The prints of the voices are not kept."""
@@ -1307,14 +1352,15 @@ class App:
         turns = fmt.speaker_turns(rec)
         if not turns:
             raise RuntimeError("This recording has no speaker turns to match")
-        if not self.config.voice_library:
+        namer = self.namer(entry)  # (a team's meeting recorded into it: its adder's voice library)
+        if not namer.config.voice_library:
             raise RuntimeError("The voice library is switched off (Settings)")
         path = entry.audio_file(rec)
         if path is None:
             raise RuntimeError(f"{rec['file']} hasn't been uploaded yet")
         progress(0.0, "Reading the audio")
         samples, tracks = self.sound_of(entry, rec)
-        found = people.matches(samples, turns, self.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled,
+        found = people.matches(samples, turns, namer.people, self.embedder, lambda f, phase=None: progress(0.1 + 0.9 * f, phase), cancelled,
                                tracks=tracks)
         self.library.set_evidence(entry.id, rec["id"], naming.VOICEPRINT, found, turns=turns_key(rec))
         claims = naming.voiceprint_claims(found)
@@ -1396,6 +1442,22 @@ class App:
             return self.people.only_named(found["name"])
         return None
 
+    def settle_names(self, session_id: str) -> bool:
+        """For a meeting recorded or uploaded into a team's library, named by the voice library of
+        whoever added it (``namer``): its names are made its own (Library.settle_names), the voice
+        on the microphone called by its recorder's name where nothing else names it, and that
+        voice library names it no more. Done once its first jobs are over (``keep_pictures``,
+        after one that failed or was cancelled too), at once where it is added with none, and
+        before anything somebody does with it through the team (server.py): its adder's voice
+        library names it in the jobs of their own adding it alone. Whether anything changed."""
+        entry = self.library.get(session_id)
+        record = sharing.team_record(entry.sidecar) if entry is not None else None
+        if record is None or not record.get("namesFrom"):
+            return False
+        namer, by = self.namer(entry), record.get("addedBy") or {}
+        mine = namer.config.your_name if namer is not self else None
+        return self.library.settle_names(session_id, recorder=mine or by.get("name") or by.get("username"))
+
     def keep_pictures(self, session_id: str) -> int:
         """Works out where the session's pictured voices are in their tiles, where that isn't
         kept yet (``work_out_portraits``: their pictures in the meeting, whether or not the voice
@@ -1415,8 +1477,15 @@ class App:
         ``keep_all_pictures``. Returns how many pictures were kept. The names it goes by are the
         ones the meeting's owner gave (Entry.who's ``own``): a name given by somebody the meeting
         is shared with neither gives anybody of the owner's voice library a picture nor takes one
-        away, now or later (sharing.py)."""
+        away, now or later (sharing.py).
+
+        A meeting recorded or uploaded into a team's library has its names made its own here,
+        once none of its jobs that may change its voices is queued or running (its first ones):
+        the voice library of whoever added it, which named it till then (``namer``), names it no
+        more, and nothing of that library stays with it (Library.settle_names)."""
         with self._pictures_lock:
+            if not self.jobs.active_for(session_id, self.PICTURES_WAIT_FOR):
+                self.settle_names(session_id)
             entry = self.library.get(session_id)
             if entry is None:
                 return 0

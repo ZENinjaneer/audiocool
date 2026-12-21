@@ -40,7 +40,28 @@ and muted. Each person's provider token is sent as oauth2-proxy would send it, m
    said a line;
 9. Ada stops sharing it with the team: Grace's page, left open, says it isn't shared with her;
 10. addresses under #/shared that name no meeting (".." in them, say): no page, and nothing
-    asked for.
+    asked for;
+11. Ada's Library in select mode: two of hers ticked and shared with her team as editors, in one
+    go, and what the bar says was done, the one not ticked as it was;
+12. "Shared by you": hers that are shared, under her team and under each person, with what they
+    can do, each opening its meeting;
+13. Grace's "Shared with you" by the way each came (to her by name, through her team) and by who
+    shared it, the address keeping the choice, a filter for each, and the title filter in it;
+14. all of Ada's ticked at once, and no longer shared with her team: whom they are shared with,
+    each with how many, and everybody else keeping them;
+15. two moved into her team's library, one of them being recorded and refused, with why;
+16. Alan, put on the team: its library, with who put the meeting there, and nothing to tick; its
+    page at the team's address, which says what he may do (its title, and transcribing it again,
+    but not who said a line, Share, Move or Delete);
+17. Ada moves it back out, into her own Library, from its page: Alan's page, left open, says it
+    isn't in the team's library any more;
+18. one moved into the team from its own page, and back out from the team's list;
+19. a recording straight into the team's library ("Where it goes"), never in her own;
+20. an upload the same way (#/import?team=);
+21. one deleted from the team's library, from its page, which then opens the team's list;
+22. Boss, an admin not on the team: the team's library in his Settings (People), by date and
+    length alone; its meeting opened as an admin, with Share and Move…, which Ada, on the team, is
+    then shown.
 
 The people, their meetings and their sound are invented or generated here.
 """
@@ -111,12 +132,16 @@ class Proxy:
     """In front of the server, as oauth2-proxy is: a request that carries no token gets the one
     in its cookie (Chrome doesn't add a tab's extra headers to a worklet's own script,
     pcm-worklet.js, and the proxy would send the token with that too). And what each new stream
-    is asked to be shared with is kept (``stream_sharing``), to see what the Record page sent,
-    and every request's method and path (``seen``), to see what a page asked for."""
+    is asked to be shared with and which team's library it is to go into are kept
+    (``stream_sharing``, ``stream_team``), to see what the Record page sent, what each upload's
+    address asked (``uploads``), and every request's method and path (``seen``), to see what a
+    page asked for."""
 
     def __init__(self, inner):
         self.inner = inner
         self.stream_sharing: list = []
+        self.stream_team: list = []
+        self.uploads: list[str] = []
         self.seen: list[tuple[str, str]] = []
 
     async def __call__(self, scope, receive, send):
@@ -135,7 +160,10 @@ class Proxy:
                 except ValueError:
                     asked = None
                 self.stream_sharing.append(asked.get("sharing") if isinstance(asked, dict) else None)
+                self.stream_team.append(asked.get("team") if isinstance(asked, dict) else None)
                 receive = replay(body, receive)
+            if scope["path"].startswith("/ui/api/import/") and scope["method"] == "POST":
+                self.uploads.append(scope.get("query_string", b"").decode())
         await self.inner(scope, receive, send)
 
 
@@ -649,6 +677,312 @@ def main() -> int:
                             if path == "/ui/api/settings" or path.startswith(("/ui/api/sessions/", "/ui/api/shared/", "/ui/api/teams"))})
             check(shown and not asked, f"{hash_} is no page, and asks for nothing of the kind (asked {asked})")
         check(not ada.problems, f"Ada's pages' script raised nothing ({ada.problems})")
+
+        # -- Selecting in the Library, the lists of what is shared, and the teams' libraries --
+        def recorded_by(who: dict, title: str, end: bool = True) -> dict:
+            """A meeting of ``who``'s: two seconds of sound streamed through the API, as the Record page streams it."""
+            got = ask(who, "POST", "/ui/api/streams", {"format": "pcm_s16le", "sampleRate": 16_000, "channels": 2, "source": "sharing_check", "title": title})
+            ask(who, "PATCH", f"/ui/api/streams/{got['id']}?offset=0", data=stereo_pcm(2.0))
+            if end:
+                ask(who, "POST", f"/ui/api/streams/{got['id']}/end")
+            return got
+
+        def bar_said(tab) -> tuple[str, list[str]]:
+            """What the select bar says its last action came to, once it says it: (what was done, [each refused, and why])."""
+            wait(tab, "document.querySelector('#pick-said .result.ok, #pick-said .result.err') !== null", timeout=30, what="what the bar says was done")
+            return tab.text("#pick-said .result.ok"), tab.js("[...document.querySelectorAll('#pick-refused li')].map((li) => li.textContent.trim())")
+
+        def press(tab, selector: str, words: str) -> None:
+            """A click on the first of the buttons ``selector`` finds that says ``words``."""
+            found = tab.js(f"[...document.querySelectorAll({selector!r})].findIndex((b) => b.textContent.includes({words!r}))")
+            if found is None or found < 0:
+                raise RuntimeError(f"no {selector} says {words!r}: {tab.js(f'[...document.querySelectorAll({selector!r})].map((b) => b.textContent.trim())')}")
+            tab.js(f"document.querySelectorAll({selector!r})[{found}].click()")
+
+        def tick(tab, ids) -> None:
+            for each in ids:
+                tab.click(f".pick-box[data-pick='{each}']")
+
+        def team_sessions(who: dict, team: str) -> list[dict]:
+            return next((t.get("sessions") or [] for t in ask(who, "GET", "/ui/api/team-libraries")["teams"] if t["id"] == team), [])
+
+        def own_ids(who: dict) -> list[str]:
+            return [s["id"] for s in ask(who, "GET", "/ui/api/sessions")["sessions"]]
+
+        def shares_of(who: dict, session: str) -> list[tuple]:
+            return sorted((x["kind"], x.get("path") or x.get("username"), x["role"]) for x in ask(who, "GET", f"/ui/api/sessions/{session}/sharing")["shares"])
+
+        def texts(tab, selector: str) -> list[str]:
+            return tab.js(f"[...document.querySelectorAll({selector!r})].map((e) => e.textContent.replace(/\\s+/g, ' ').trim())")
+
+        print("11. Ada ticks two of hers in her Library and shares them with her team", flush=True)
+        standup = recorded_by(ADA, "Standup")["sessionId"]
+        retro = recorded_by(ADA, "Retro")["sessionId"]
+        app.jobs.wait_idle(60)
+        go(ada, "#/library", "document.querySelectorAll('#sessions .session-card').length === 3 && document.querySelector('#pick-on') !== null")
+        check(became(ada, f"document.querySelector(\"[data-team-tab='{rid}']\") !== null", 10) and "research" in ada.text(f"[data-team-tab='{rid}']"),
+              "her team's library is one of the Library's tabs")
+        ada.click("#pick-on")
+        wait(ada, "!document.querySelector('#pick-bar').hidden && document.querySelectorAll('#sessions .pick-box').length === 3", what="the boxes to tick")
+        check(ada.text("#pick-count") == "Tick sessions, or all of them" and ada.js("document.querySelector('#bulk-share').disabled") is True,
+              f"nothing ticked yet, and nothing to do ({ada.text('#pick-count')!r})")
+        tick(ada, (standup, retro))
+        check(ada.text("#pick-count") == "2 selected" and ada.js("document.querySelector('#pick-all').indeterminate") is True, f"two ticked ({ada.text('#pick-count')!r})")
+        ada.click("#bulk-share")
+        wait(ada, "!document.querySelector('#bulk-share-pop').hidden && document.querySelector('#bulk-find') !== null", what="Share with…")
+        choose(ada, "#bulk-role", "editor")
+        type_in(ada, "#bulk-find", "research")
+        wait(ada, "document.querySelector('#bulk-found [data-bulk-add]') !== null", what="her team, found")
+        shot(ada, "bulk-share.png")
+        press(ada, "#bulk-found [data-bulk-add]", "research")
+        done, refused = bar_said(ada)
+        check(done == "research can edit 2 sessions now" and refused == [], f"the bar says what was done ({done!r}, {refused})")
+        check(shares_of(ADA, standup) == shares_of(ADA, retro) == [("group", RESEARCH, "editor")], f"both are shared with her team, as editors ({shares_of(ADA, standup)})")
+        check(shares_of(ADA, sid) == [("person", "alan", "viewer")], f"and the one not ticked is as it was ({shares_of(ADA, sid)})")
+        shot(ada, "bulk-shared.png")
+
+        print("12. Shared by you", flush=True)
+        ada.click("#pick-done")
+        go(ada, "#/library/by-you", "document.querySelector('[data-shared-by]') !== null")
+        heads = texts(ada, "[data-shared-by]")
+        check(heads == ["research · 2 sessions", "Alan Example · 1 session"], f"hers that are shared, by whom with, her team first ({heads})")
+        rows = ada.js("[...document.querySelectorAll('#sessions .card.sessions')].map((c) => [...c.querySelectorAll('.session-card')].map((r) => r.querySelector('.session-title').textContent + ': ' + r.querySelector('.badge').textContent).sort())")
+        check(rows == [["Retro: Can edit", "Standup: Can edit"], ["Planning call, with notes: Can view"]], f"each with what they can do ({rows})")
+        check(ada.js("!!document.querySelector('.lib-tabs a.active[href=\"#/library/by-you\"]')"), "under its own tab")
+        shot(ada, "shared-by-you.png")
+        ada.click("[data-shared-by] + .card .session-card")
+        wait(ada, "location.hash.startsWith('#/session/') && document.querySelector('#title') !== null", what="its page")
+        check(ada.js("location.hash") in (f"#/session/{retro}", f"#/session/{standup}"), f"a row opens its meeting ({ada.js('location.hash')})")
+
+        print("13. Grace's Shared with you, by team and by person", flush=True)
+        ask(ADA, "PUT", f"/ui/api/sessions/{sid}/sharing", {"shares": [
+            {"kind": "person", "subject": ALAN["sub"], "username": "alan", "name": "Alan Example", "role": "viewer"},
+            {"kind": "person", "subject": GRACE["sub"], "username": "grace", "name": "Grace Example", "role": "viewer"}]})
+        grace = open_tab("#/library/shared", "document.querySelectorAll('#sessions .session-card').length === 3 && !document.querySelector('#shared-choose').hidden", GRACE)
+        choose(grace, "#shared-by", "team")
+        heads = texts(grace, "[data-shared-group]")
+        check(heads == ["With you directly", "research"], f"by the way each came to her: to her by name first, then through her team ({heads})")
+        check(grace.js("location.hash") == "#/library/shared?by=team", f"the address says so ({grace.js('location.hash')})")
+        ways = grace.js("[...document.querySelectorAll('#shared-only option')].map((o) => o.value + '=' + o.textContent)")
+        check(ways == ["=Everybody's", "person ada=Ada Example (3)", "via person=With you directly (1)", f"via {RESEARCH}=research (2)"],
+              f"a filter for each who shared them and each way they came ({ways})")
+        shot(grace, "shared-by-team.png")
+        choose(grace, "#shared-only", f"via {RESEARCH}")
+        titles = sorted(texts(grace, "#sessions .session-title"))
+        check(titles == ["Retro", "Standup"], f"her team's alone ({titles})")
+        type_in(grace, "#lib-filter", "retro")
+        titles = texts(grace, "#sessions .session-title")
+        check(titles == ["Retro"], f"and the title filter among them ({titles})")
+        grace.js("(() => { const f = document.querySelector('#lib-filter'); f.value = ''; f.dispatchEvent(new Event('input', {bubbles: true})); })()")
+        choose(grace, "#shared-only", "")
+        choose(grace, "#shared-by", "person")
+        heads = texts(grace, "[data-shared-group]")
+        check(heads == ["Ada Example"] and len(texts(grace, "#sessions .session-title")) == 3, f"by who shared them ({heads})")
+        go(grace, "#/library", "document.querySelector('.lib-tabs a.active[href=\"#/library\"]') !== null")
+        go(grace, "#/library/shared?by=team", "document.querySelectorAll('[data-shared-group]').length === 2")
+        check(grace.js("document.querySelector('#shared-by').value") == "team", "the address brings the grouping back")
+
+        print("14. Ada ticks all of hers and stops sharing them with her team", flush=True)
+        go(ada, "#/library", "document.querySelectorAll('#sessions .session-card').length === 3 && document.querySelector('#pick-on') !== null")
+        ada.click("#pick-on")
+        wait(ada, "document.querySelectorAll('#sessions .pick-box').length === 3", what="the boxes to tick")
+        ada.click("#pick-all")
+        check(ada.text("#pick-count") == "3 selected" and ada.js("document.querySelector('#pick-all').checked") is True, f"all of them ticked at once ({ada.text('#pick-count')!r})")
+        ada.click("#bulk-unshare")
+        wait(ada, "!document.querySelector('#bulk-unshare-pop').hidden && document.querySelector('#bulk-unshare-pop [data-bulk-drop]') !== null", what="Stop sharing with…")
+        listed = texts(ada, "#bulk-unshare-pop [data-bulk-drop]")
+        check(listed == ["research 2 of the 3", "Alan Example 1 of the 3", "Grace Example 1 of the 3"], f"whom they are shared with, and how many of them each ({listed})")
+        shot(ada, "bulk-unshare.png")
+        press(ada, "#bulk-unshare-pop [data-bulk-drop]", "research")
+        done, refused = bar_said(ada)
+        check(done == "2 sessions aren’t shared with research any more" and refused == [], f"the bar says what was done ({done!r}, {refused})")
+        check(shares_of(ADA, standup) == shares_of(ADA, retro) == [], "neither is shared with anybody now")
+        check(shares_of(ADA, sid) == [("person", "alan", "viewer"), ("person", "grace", "viewer")], f"and the third keeps whom it had ({shares_of(ADA, sid)})")
+        check(became(grace, "document.querySelectorAll('#sessions .session-card').length === 1", 15), "Grace's list, left open, keeps only the one shared with her by name")
+        ada.click("#pick-done")
+
+        print("15. Ada moves two into her team's library: the one being recorded is refused", flush=True)
+        live = recorded_by(ADA, "Live call", end=False)
+        ada.click("#pick-on")
+        wait(ada, f"document.querySelector(\".pick-box[data-pick='{live['sessionId']}']\") !== null", timeout=15, what="the one being recorded, in her list")
+        tick(ada, (standup, live["sessionId"]))
+        ada.click("#bulk-move")
+        wait(ada, "!document.querySelector('#bulk-move-pop').hidden && document.querySelector('#bulk-move-pop [data-bulk-move]') !== null", what="Move to…")
+        places = texts(ada, "#bulk-move-pop [data-bulk-move] .share-name")
+        check(places == ["research"], f"her teams, where hers may go ({places})")
+        shot(ada, "bulk-move.png")
+        press(ada, "#bulk-move-pop [data-bulk-move]", "research")
+        done, refused = bar_said(ada)
+        check(done == "1 session moved to research" and len(refused) == 1 and refused[0].startswith("“Live call”: ") and "record" in refused[0],
+              f"one moved, and the one being recorded refused, with why ({done!r}, {refused})")
+        shot(ada, "bulk-moved.png")
+        listed = team_sessions(ADA, rid)
+        check([s["title"] for s in listed] == ["Standup"] and (listed[0].get("addedBy") or {}).get("username") == "ada" if listed else False,
+              f"it is in research's library, added by her ({[(s['title'], (s.get('addedBy') or {}).get('username')) for s in listed]})")
+        standup, tkey = (listed[0]["id"], listed[0]["space"]) if listed else (standup, "")
+        check(standup not in own_ids(ADA) and live["sessionId"] in own_ids(ADA), "and not in hers any more; the one being recorded still is")
+        check(became(ada, f"document.querySelector(\".pick-box[data-pick='{standup}']\") === null", 10), "her list, without it")
+        ask(ADA, "POST", f"/ui/api/streams/{live['id']}/end")
+        app.jobs.wait_idle(60)
+        ada.click("#pick-done")
+
+        print("16. Alan, put on the team: its library, and the meeting in it", flush=True)
+        ask(ADA, "POST", f"/ui/api/teams/{rid}/members", {"user": ALAN["sub"], "owner": False})
+        alan = open_tab(f"#/library/team/{rid}", "document.querySelector('#sessions .session-card') !== null", ALAN)
+        row = alan.text("#sessions .session-card")
+        check("Standup" in row and "added by Ada Example" in row, f"the team's meeting, and who put it there ({row!r})")
+        check(alan.js("document.querySelector('#pick-on')") is None, "nothing to tick: moving them and sharing them is for the team's owners")
+        check(alan.text("#team-about").startswith("Everybody on research can open these and change what is in them"), f"what he may do ({alan.text('#team-about')!r})")
+        check(alan.js(f"!!document.querySelector(\"[data-team-tab='{rid}'].active\")"), "under the team's tab")
+        shot(alan, "team-library.png")
+        shared = [s["title"] for s in ask(ALAN, "GET", "/ui/api/shared")["sessions"]]
+        check("Standup" not in shared, f"nor is it under his Shared with you ({shared})")
+        alan.click("#sessions .session-card")
+        wait(alan, "document.querySelector('#session-access') !== null && document.querySelector('#transcript .line') !== null", what="its page")
+        check(alan.js("location.hash") == f"#/shared/{tkey}/{standup}", f"at the team's address ({alan.js('location.hash')})")
+        access = alan.text("#session-access")
+        check(access.startswith("research's · in the team's library · you can edit it · added by Ada Example"), f"whose it is, and what he may do ({access!r})")
+        there = alan.js("""(() => ({ share: !!document.querySelector('#share-btn'), move: !!document.querySelector('#move-btn'), delete: !!document.querySelector('#delete'),
+          title: document.querySelector('#title').contentEditable }))()""")
+        check(there == {"share": False, "move": False, "delete": False, "title": "true"}, f"its title his to change, and no Share, Move or Delete ({there})")
+        alan.js("(() => { const t = document.querySelector('#title'); t.focus(); t.textContent = 'Standup, with notes'; t.blur(); })()")
+
+        def team_title() -> str:
+            return ask(ADA, "GET", f"/ui/api/shared/{tkey}/{standup}")["session"]["title"]
+        deadline = time.monotonic() + 10
+        while team_title() != "Standup, with notes" and time.monotonic() < deadline:
+            time.sleep(0.2)
+        check(team_title() == "Standup, with notes", "his new title is the team's meeting's")
+        # Its jobs his to run again (they go by the team's voice library, nobody's), but who said a
+        # line, which goes by a person's, nobody's to say in a team's meeting.
+        acts = alan.js(line_menu)
+        check(acts == ["edit"], f"a line's menu corrects its words, and doesn't say who said it ({acts})")
+        alan.js("document.body.click()")
+        alan.click("#more")
+        wait(alan, "document.querySelector('#transcribe') !== null && !document.querySelector('#transcribe').disabled", what="Transcribe again, in the menu")
+        shot(alan, "team-meeting-transcribe.png")
+        proxy.seen.clear()
+        alan.click("#transcribe")
+        check(became(alan, "[...document.querySelectorAll('.toast')].some((t) => t.textContent.startsWith('Queued 1 recording'))", 10)
+              and ("POST", f"/ui/api/shared/{tkey}/{standup}/transcribe") in proxy.seen, "he transcribes it again, through the team's routes")
+        app.jobs.wait_idle(60)
+        shot(alan, "team-meeting.png")
+
+        print("17. Ada moves it back out, into her own Library, from its page", flush=True)
+        go(ada, f"#/shared/{tkey}/{standup}", "document.querySelector('#move-btn') !== null && document.querySelector('#transcript .line') !== null")
+        access = ada.text("#session-access")
+        check(access.startswith("research's · in the team's library · you can edit it, move it, share it and delete it · added by Ada Example"),
+              f"what she, one of its owners, may do ({access!r})")
+        check(ada.text("#move-btn") == "Move…" and ada.js("!!document.querySelector('#share-btn')"), "Move…, and Share beyond the team")
+        ada.click("#move-btn")
+        wait(ada, "!document.querySelector('#move-pop').hidden && document.querySelector('#move-pop [data-move-to]') !== null", what="where it may go")
+        places = texts(ada, "#move-pop [data-move-to] .share-name")
+        check(places == ["My Library"], f"her own Library, the one other place of hers ({places})")
+        shot(ada, "move-out.png")
+        press(ada, "#move-pop [data-move-to]", "My Library")
+        wait(ada, "location.hash.startsWith('#/session/') && document.querySelector('#transcript .line') !== null", timeout=20, what="its page in her Library")
+        standup = unquote(ada.js("location.hash").split("/")[-1])
+        check(standup in own_ids(ADA) and team_sessions(ADA, rid) == [], "hers again, and the team's library empty")
+        check(ada.js("document.querySelector('#session-access')") is None and ada.js("document.querySelector('#move-btn').textContent.trim()") == "Move to a team…",
+              "her own page again")
+        check(became(alan, "document.querySelector('#not-shared') !== null", 15) and "isn't in research's library any more" in alan.text("#not-shared"),
+              "Alan's page, left open, says it isn't in the team's library any more")
+        shot(alan, "not-in-team-any-more.png")
+        check(not alan.problems, f"his pages' script raised nothing ({alan.problems})")
+        close(alan)
+
+        print("18. Into the team from a meeting's page, and back out from the team's list", flush=True)
+        go(ada, f"#/session/{retro}", "document.querySelector('#move-btn') !== null")
+        check(ada.text("#move-btn") == "Move to a team…", f"her own meeting's page offers to move it to a team ({ada.text('#move-btn')!r})")
+        ada.click("#move-btn")
+        wait(ada, "!document.querySelector('#move-pop').hidden && document.querySelector('#move-pop [data-move-to]') !== null", what="her teams")
+        press(ada, "#move-pop [data-move-to]", "research")
+        wait(ada, f"location.hash.startsWith('#/shared/{tkey}/') && document.querySelector('#session-access') !== null", timeout=20, what="its page in the team's library")
+        retro = unquote(ada.js("location.hash").split("/")[-1])
+        check([s["title"] for s in team_sessions(ADA, rid)] == ["Retro"] and retro not in own_ids(ADA), "the team's now, and not hers")
+        go(ada, f"#/library/team/{rid}", "document.querySelector('#pick-on') !== null && document.querySelector('#sessions .session-card') !== null")
+        check(ada.text("#team-about").startswith("You are one of its owners"), f"what she may do there ({ada.text('#team-about')!r})")
+        ada.click("#pick-on")
+        wait(ada, "document.querySelectorAll('#sessions .pick-box').length === 1", what="the box to tick")
+        tick(ada, (retro,))
+        ada.click("#bulk-move")
+        wait(ada, "!document.querySelector('#bulk-move-pop').hidden && document.querySelector('#bulk-move-pop [data-bulk-move]') !== null", what="Move to…")
+        press(ada, "#bulk-move-pop [data-bulk-move]", "My Library")
+        done, refused = bar_said(ada)
+        check(done == "1 session moved to your Library" and refused == [], f"the bar says what was done ({done!r}, {refused})")
+        check(became(ada, "document.querySelector('#team-none') !== null", 10), "the team's library is empty again, and says how to fill it")
+        check("Retro" in [s["title"] for s in ask(ADA, "GET", "/ui/api/sessions")["sessions"]], "and the meeting is hers again")
+        shot(ada, "team-library-empty.png")
+
+        print("19. Recording straight into the team's library", flush=True)
+        before = sorted(own_ids(ADA))
+        go(ada, "#/", "document.querySelector('#rec-where') !== null && !document.querySelector('#rec-where-field').hidden && !document.querySelector('#rec-main').disabled")
+        options = ada.js("[...document.querySelectorAll('#rec-where option')].map((o) => o.value + '=' + o.textContent)")
+        check(options == ["=My Library", f"{rid}=research (team library)"], f"where it goes: her own Library or her team's ({options})")
+        choose(ada, "#rec-where", rid)
+        check(ada.js("document.querySelector('#rec-who').closest('label').hidden") is True and ada.text("#rec-where-hint").startswith("The team's from the start"),
+              f"the team's from the start, and nobody to choose to share it with ({ada.text('#rec-where-hint')!r})")
+        shot(ada, "record-where.png")
+        ada.js("document.querySelector('#rec-title').value = 'Team call'")
+        ada.click("#rec-main")
+        wait(ada, "document.querySelector('#rec-main').textContent.includes('Stop and save') && document.querySelector('#rec-status .badge.rec') !== null", timeout=30, what="the recording")
+        check(sorted(own_ids(ADA)) == before, "while it records, it isn't in her own Library")
+        time.sleep(2.5)
+        ada.click("#rec-main")
+        wait(ada, f"location.hash.startsWith('#/shared/{tkey}/') && document.querySelector('#session-access') !== null", timeout=60, what="its page in the team's library")
+        check(proxy.stream_team[-1:] == [rid] and proxy.stream_sharing[-1:] == [None], f"the stream was started into the team's library, shared with nobody else ({proxy.stream_team[-1:]}, {proxy.stream_sharing[-1:]})")
+        check([s["title"] for s in team_sessions(ADA, rid)] == ["Team call"] and sorted(own_ids(ADA)) == before, "it is the team's, and never was hers")
+        check(ada.js("document.querySelector('#ended .ended-share')") is None, "and nothing asks whom to share it with as it ends")
+        app.jobs.wait_idle(60)
+        go(ada, "#/", "document.querySelector('#rec-where') !== null && !document.querySelector('#rec-main').disabled")
+        check(ada.js("document.querySelector('#rec-where').value") == "", "the next recording goes into her own Library again")
+
+        print("20. Uploading straight into the team's library", flush=True)
+        make_wav(work / "upload.wav", 3)
+        go(ada, f"#/import?team={rid}", "document.querySelector('#up-where') !== null && !document.querySelector('#up-where-field').hidden")
+        check(ada.js("document.querySelector('#up-where').value") == rid and ada.js("document.querySelector('#up-who-field').hidden") is True,
+              "the team chosen, as the address says, and nobody to choose to share it with")
+        node = ada.call("DOM.querySelector", nodeId=ada.call("DOM.getDocument")["root"]["nodeId"], selector="#file")["nodeId"]
+        ada.call("DOM.setFileInputFiles", nodeId=node, files=[str(work / "upload.wav")])
+        wait(ada, f"location.hash.startsWith('#/shared/{tkey}/') && document.querySelector('#session-access') !== null", timeout=60, what="its page in the team's library")
+        check([q for q in proxy.uploads[-1:] if f"team={rid}" in q and "sharing=" not in q] != [], f"it was uploaded into the team's library ({proxy.uploads[-1:]})")
+        titles = sorted(s["title"] for s in team_sessions(ADA, rid))
+        check(len(titles) == 2 and "Team call" in titles and sorted(own_ids(ADA)) == before, f"it is the team's, and never was hers ({titles})")
+
+        print("21. Ada deletes one from the team's library, from its page", flush=True)
+        app.jobs.wait_idle(60)
+        gone = next((s["id"] for s in team_sessions(ADA, rid) if s["title"] != "Team call"), "")
+        go(ada, f"#/shared/{tkey}/{gone}", "document.querySelector('#more') !== null && document.querySelector('#transcript .line') !== null")
+        ada.click("#more")
+        wait(ada, "document.querySelector('#delete') !== null", what="Delete")
+        check("team's library" in ada.text("#delete"), f"Delete says it takes it out of the team's library ({ada.text('#delete')!r})")
+        ada.click("#delete")
+        wait(ada, f"location.hash === '#/library/team/{rid}' && document.querySelector('#sessions .session-card') !== null", what="the team's list")
+        check([s["title"] for s in team_sessions(ADA, rid)] == ["Team call"], "it has gone from the team's library, and her page is the team's list")
+
+        print("22. Boss, an admin not on the team: its library in his Settings, and its meeting opened", flush=True)
+        lib, of = f"[data-team-library='{tkey}']", f"[data-meetings-of='{tkey}']"
+        boss = open_tab("#/settings/people", f"document.querySelector(\"{lib} [data-meetings]\") !== null", BOSS)
+        said = boss.text(lib)
+        check("research" in said and "1 meeting" in said, f"research's library among the team libraries, with how many meetings ({said!r})")
+        boss.click(f"{lib} [data-meetings]")
+        wait(boss, f"document.querySelector(\"{of} a\") !== null", what="its meetings")
+        listed = boss.text(of)
+        check("Team call" not in listed and "everybody on the team" in listed, f"by date and length, without titles, and who is shown his opening one ({listed!r})")
+        shot(boss, "admin-team-libraries.png")
+        boss.click(f"{of} a")
+        wait(boss, "document.querySelector('#session-access') !== null && document.querySelector('#transcript .line') !== null", what="the team's meeting")
+        access = boss.text("#session-access")
+        check(access.startswith("research's · opened as an admin: everybody on the team is shown that you did · added by Ada Example, "), f"what he is shown ({access!r})")
+        check(boss.js("!!document.querySelector('#share-btn')") and boss.js("!!document.querySelector('#move-btn')"), "Share and Move…, as the team's owners have them")
+        shot(boss, "admin-team-meeting.png")
+        check(not boss.problems, f"his pages' script raised nothing ({boss.problems})")
+        close(boss)
+        team_call = next((s["id"] for s in team_sessions(ADA, rid) if s["title"] == "Team call"), "")
+        go(ada, f"#/shared/{tkey}/{team_call}", "document.querySelector('#admin-trail') !== null")
+        check(ada.text("#admin-trail").startswith("Opened by an admin: Boss Example,"), f"and Ada, on the team, is shown that he did ({ada.text('#admin-trail')!r})")
+        check(not ada.problems, f"Ada's pages' script raised nothing ({ada.problems})")
+        check(not grace.problems, f"Grace's pages' script raised nothing ({grace.problems})")
     finally:
         chrome.close()
         for each in (server, solo_server):

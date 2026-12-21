@@ -32,6 +32,20 @@ A meeting can be shared with other people and groups (sharing.py): its sidecar s
 change) says where to look for what is shared with a person, and what they may do with a meeting
 is worked out from its sidecar and their token at each request (``access_to``, ``shared_with``).
 
+A team (teams.py) has a library of its own, a space beside the people's, made the first time a
+meeting goes into it (``team_space``): its key is "t" and 32 hex digits made from the issuer and
+the team's group id at the provider, which stays when the team is renamed, and its space.json
+names the team (its id, and its path and name as last known) and nobody's subject. It has a
+library of sessions, settings and a voice library (empty: nobody remembers a voice into it in
+this version), and no pairing code or agent token: no phone or agent is let into it, nobody
+signs in to it, and it is no account an admin sees as one. Its meetings are reached through the
+shared routes by those on the team (sharing.py, MEMBER): their token names the team's group, at
+its current path, which the teams' module says (``team_lookup``), or where that can't be had,
+at the path its space.json last knew. A meeting is moved into one, out of one, or between two
+by renaming its folder (``move``). A team deleted, or a team made under the name of one that is
+gone, has its library's last known path forgotten (``drop_group_shares``), so that a new team of
+an old name gets nothing of it.
+
 The phone and agents have no provider token of their own: a phone sends its owner's pairing code
 on ``/api``, an agent its owner's agent token on ``/mcp``, and the server finds the space whose
 code or token it is (``by_pairing_code``, ``by_agent_token``). The owner can change the code or
@@ -60,6 +74,7 @@ by the good sign-in that ends it, whatever the clock has done in between.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import hashlib
 import json
@@ -74,7 +89,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import sharing
+from . import naming, sharing
 from .config import PERSONAL, PersonConfig, atomic_write_text, normalize_token
 from .sessionfmt import now_ms
 
@@ -84,8 +99,19 @@ log = logging.getLogger(__name__)
 SPACES = "spaces"
 #: Who a space is, in its settings folder.
 PROFILE = "space.json"
+#: Beside it, in a person's space: the meetings moved out of their Library into a team's (by id,
+#: with when), the newest MOVED_KEPT, so that their phone, sending one of them again, doesn't
+#: make it afresh there (Spaces.moved_away).
+MOVED = "moved-away.json"
+MOVED_KEPT = 2000
 #: A space's key: "u" and 32 hex digits of a SHA-256 of the issuer and the subject.
 KEY = re.compile(r"u[0-9a-f]{32}")
+#: A team's library's: "t" and 32 hex digits of a SHA-256 of the issuer and the team's group id.
+TEAM_KEY = re.compile(r"t[0-9a-f]{32}")
+#: Either.
+ANY_KEY = re.compile(r"[ut][0-9a-f]{32}")
+#: What a team's library's space.json says it is (``kind``).
+TEAM = "team"
 #: How seldom the time a person was last seen, and last signed in through the browser, is written
 #: down (the first is for an admin's list, the second for when their codes lapse).
 SEEN_EVERY_S = 600
@@ -109,6 +135,22 @@ def space_key(issuer: str, subject: str) -> str:
     if not issuer or not subject:
         raise ValueError("a space is a person's: it needs the issuer and the subject")
     return "u" + hashlib.sha256(f"{issuer}\n{subject}".encode()).hexdigest()[:32]
+
+
+def team_key(issuer: str, team_id: str) -> str:
+    """The key of the library of the team whose group at the provider ``issuer`` has the id
+    ``team_id`` (teams.py's Team.id)."""
+    issuer = canonical_issuer(issuer or "")
+    if not issuer or not isinstance(team_id, str) or not team_id:
+        raise ValueError("a team's library needs the issuer and the team's id")
+    return "t" + hashlib.sha256(f"{issuer}\nteam\n{team_id}".encode()).hexdigest()[:32]
+
+
+def key_of(issuer: str, profile: dict) -> str:
+    """The key a space's space.json makes under ``issuer``: a team's library's, or a person's."""
+    if profile.get("kind") == TEAM:
+        return team_key(issuer, profile["team"]["id"])
+    return space_key(issuer, profile["subject"])
 
 
 def lapse_days(text: str | None) -> float:
@@ -157,21 +199,39 @@ class Space:
     _written_at: int = field(default=0, repr=False)  # when the profile was last written down here
 
     @property
+    def team(self) -> dict | None:
+        """For a team's library, the team as its space.json last knew it: ``{"id", "path",
+        "name"}`` (``path`` None once it has been forgotten: Spaces.drop_group_shares); None for a
+        person's space."""
+        found = self.profile.get("team") if self.profile.get("kind") == TEAM else None
+        return found if isinstance(found, dict) else None
+
+    @property
     def owner(self) -> dict:
-        """Whose space it is, as the provider names them."""
+        """Whose space it is, as the provider names them (a team's library: by the team's id)."""
+        team = self.team
+        if team is not None:
+            return {"issuer": self.profile["issuer"], "team": team["id"]}
         return {"issuer": self.profile["issuer"], "subject": self.profile["subject"]}
 
     @property
     def person(self) -> dict:
-        """Whose space it is, as others are shown it: the username and name they signed in with lately."""
+        """Whose space it is, as others are shown it: the username and name they signed in with
+        lately; a team's library's, no username and the team's name."""
+        team = self.team
+        if team is not None:
+            return {"username": None, "name": team.get("name")}
         return {"username": self.profile.get("username"), "name": self.profile.get("name")}
 
     def identity(self, client: str):
         """Who a request with this space's pairing code or agent token is from (``client``
         says which of them), as an auth.Identity: its owner, in no group and no admin (what an
-        admin may do is done in the web UI, signed in, not with a code or a token)."""
+        admin may do is done in the web UI, signed in, not with a code or a token). A team's
+        library has neither, and nobody's identity."""
         from .auth import Identity
 
+        if self.team is not None:
+            raise ValueError("a team's library has no pairing code or agent token")
         return Identity(subject=self.profile["subject"], username=self.profile.get("username") or self.profile["subject"],
                         name=self.profile.get("name"), email=None, groups=(), admin=False, client=client, expires=0.0,
                         issuer=self.profile["issuer"])
@@ -276,16 +336,36 @@ class Space:
                     "lapsed": self.lapsed(now_ms(), days) is not None}
 
 
+def _read_moved(home: Path) -> dict[str, int]:
+    """The meetings moved out of a person's Library (MOVED): session id -> when; none where the
+    file isn't there or can't be read."""
+    try:
+        found = json.loads((home / MOVED).read_text(encoding="utf-8")).get("sessions")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, int)} if isinstance(found, dict) else {}
+
+
 def _write_profile(home: Path, profile: dict) -> None:
     atomic_write_text(home / PROFILE, json.dumps(profile, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
-def _read_profile(home: Path) -> dict | None:
+def _read_profile(home: Path, teams: bool = False) -> dict | None:
+    """A space's space.json, where it is well formed: a person's (an issuer and a subject), and
+    with ``teams`` a team's library's too (an issuer and the team: its id, and its path as last
+    known or None)."""
     try:
         profile = json.loads((home / PROFILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not (isinstance(profile, dict) and isinstance(profile.get("issuer"), str) and isinstance(profile.get("subject"), str)):
+    if not (isinstance(profile, dict) and isinstance(profile.get("issuer"), str)):
+        return None
+    if profile.get("kind") == TEAM:
+        team = profile.get("team")
+        good = isinstance(team, dict) and isinstance(team.get("id"), str) and bool(team["id"]) \
+            and (team.get("path") is None or isinstance(team.get("path"), str))
+        return profile if teams and good else None
+    if not isinstance(profile.get("subject"), str):
         return None
     return profile
 
@@ -312,6 +392,14 @@ class Spaces:
         self.clock = time.time
         self._opened: dict[tuple[str, str, str], float] = {}
         self._opened_lock = threading.Lock()
+        #: Which team a group id is now, while teams are on (the server gives teams.Teams.lookup):
+        #: a teams.Team, None where the provider says there is no such team, and an exception
+        #: where it can't say. None (no teams): a team's library goes by the path it last knew.
+        self.team_lookup: Any = None
+        #: For each team id: how many meetings are being put into its library, and whether the team
+        #: is being deleted, or has been (``putting_into``, ``team_closing``).
+        self._gates: dict[str, dict] = {}
+        self._gates_lock = threading.Lock()
         self.home.mkdir(parents=True, exist_ok=True)
         self.library.mkdir(parents=True, exist_ok=True)
         unfinished = _read_journal(self.home / JOURNAL)
@@ -324,10 +412,11 @@ class Spaces:
                                "(python -m audiocool_desktop.spaces reissue) was begun and hasn't ended: run it again with the "
                                "same --from and --to to finish it, then start the server")
         for folder in sorted(self.home.iterdir()):
-            if not (folder.is_dir() and KEY.fullmatch(folder.name)):
+            if not (folder.is_dir() and ANY_KEY.fullmatch(folder.name)):
                 continue
-            profile = _read_profile(folder)
-            if profile is None or space_key(profile["issuer"], profile["subject"]) != folder.name:
+            profile = _read_profile(folder, teams=True)
+            if profile is None or (profile.get("kind") == TEAM) != bool(TEAM_KEY.fullmatch(folder.name)) \
+                    or key_of(profile["issuer"], profile) != folder.name:
                 log.warning("Skipping the space %s: its %s is missing or isn't its own", folder.name, PROFILE)
                 continue
             try:
@@ -351,7 +440,8 @@ class Spaces:
         library.mkdir(parents=True, exist_ok=True)
         config = PersonConfig(home, library, system=self.app.config)
         space = Space(key, home, library, config, None, profile)
-        space.app = self.app.for_person(key, config, who=space.owner, watch=functools.partial(self.shares.update, key))
+        space.app = self.app.for_person(key, config, who=space.owner, watch=functools.partial(self.shares.update, key),
+                                        team=space.team is not None)
         self._spaces[key] = space
         return space
 
@@ -414,17 +504,26 @@ class Spaces:
             return self._spaces.get(key)
 
     def all(self) -> list[Space]:
+        """Every space: the people's and the teams' libraries."""
         with self._lock:
             return list(self._spaces.values())
 
+    def people(self) -> list[Space]:
+        """The people's spaces."""
+        return [space for space in self.all() if space.team is None]
+
+    def teams(self) -> list[Space]:
+        """The teams' libraries."""
+        return [space for space in self.all() if space.team is not None]
+
     def by_pairing_code(self, code: str) -> Space | None:
-        """The space whose pairing code this is, if any. Every space's is compared, in time
-        that doesn't depend on which, or whether one, matches."""
+        """The space whose pairing code this is, if any. Every person's is compared, in time
+        that doesn't depend on which, or whether one, matches (a team's library lets no phone in)."""
         presented = normalize_token(code)
         if not presented:
             return None
         found = None
-        for space in self.all():
+        for space in self.people():
             if secrets.compare_digest(presented.encode(), normalize_token(space.config.token).encode()):
                 found = space
         return found
@@ -432,21 +531,28 @@ class Spaces:
     def by_agent_token(self, token: str) -> Space | None:
         """The space whose agent token this is, if any (as ``by_pairing_code``)."""
         found = None
-        for space in self.all():
+        for space in self.people():
             if space.config.check_agent_token(token):
                 found = space
         return found
 
     def accounts(self) -> list[dict]:
         """For an admin: everybody's space, who it is, whether agents may use it, and until when
-        its code and token work (Space.account)."""
-        return sorted((s.account(self.lapse_days) for s in self.all()), key=lambda a: ((a["username"] or "").casefold(), a["key"]))
+        its code and token work (Space.account). A team's library is nobody's account."""
+        return sorted((s.account(self.lapse_days) for s in self.people()), key=lambda a: ((a["username"] or "").casefold(), a["key"]))
+
+    def team_accounts(self) -> list[dict]:
+        """For an admin: the teams' libraries, each with its key, its team as last known, when it
+        was made and how many meetings it has; nothing of what they are."""
+        found = [{"key": s.key, "team": {k: s.team.get(k) for k in ("id", "name", "path")}, "createdAt": s.profile.get("createdAt"),
+                  "sessions": len(s.app.library.entries())} for s in self.teams()]
+        return sorted(found, key=lambda a: ((a["team"]["name"] or "").casefold(), a["key"]))
 
     def reset_pairing(self, key: str) -> bool:
         """An admin's: gives a space a new pairing code, so that the phone paired with the old
         one is let in no more (its owner pairs it again). The code isn't shown to the admin."""
         space = self.get(key)
-        if space is None:
+        if space is None or space.team is not None:
             return False
         space.config.reset_token()
         return True
@@ -454,10 +560,81 @@ class Spaces:
     def drop_agent(self, key: str) -> bool:
         """An admin's: takes a space's agent token back, so that no agent is let into it."""
         space = self.get(key)
-        if space is None:
+        if space is None or space.team is not None:
             return False
         space.config.drop_agent_token()
         return True
+
+    # -- the teams' libraries --------------------------------------------------------------------
+
+    def team_space(self, issuer: str, team: Any, make: bool = True) -> Space | None:
+        """The library of the team ``team`` (a teams.Team: its id, name and path, as the provider
+        has them now) under ``issuer``: made the first time it is asked for with ``make`` (None
+        without), and its space.json told the team's path and name where they have changed."""
+        key = team_key(issuer, team.id)
+        with self._lock:
+            space = self._spaces.get(key)
+            if space is None:
+                found = _read_profile(self.home / key, teams=True)
+                if found is not None and found.get("kind") == TEAM and key_of(found["issuer"], found) == key:
+                    space = self._open(key, found)  # (made since the server started, by another process)
+            if space is None:
+                if not make:
+                    return None
+                now = now_ms()
+                profile = {"version": 1, "kind": TEAM, "issuer": canonical_issuer(issuer),
+                           "team": {"id": team.id, "path": team.path, "name": team.name}, "createdAt": now}
+                (self.home / key).mkdir(mode=0o700, parents=True, exist_ok=True)
+                _write_profile(self.home / key, profile)
+                space = self._open(key, profile)
+                log.info("Made the library of the team %s (%s)", team.path, key)
+                return space
+        self._known_team(space, team)
+        return space
+
+    def _known_team(self, space: Space, team: Any) -> None:
+        """A team library's space.json told what the provider says of its team now, where that
+        has changed (the team renamed, or its forgotten path found again)."""
+        with space._lock:
+            known = space.team
+            if known is not None and (known.get("path"), known.get("name")) != (team.path, team.name):
+                space.profile["team"] = {**known, "path": team.path, "name": team.name}
+                _write_profile(space.home, space.profile)
+
+    def team_now(self, space: Space) -> dict:
+        """A team library's team as it is now: ``{"id", "name", "path"}``, by the provider where
+        it can say (``team_lookup``: ``path`` None where it says the team is gone), else as its
+        space.json last knew it."""
+        known = space.team or {}
+        shown = {"id": known.get("id"), "name": known.get("name"), "path": known.get("path")}
+        lookup = self.team_lookup
+        if lookup is None or not shown["id"]:
+            return shown
+        try:
+            found = lookup(shown["id"])
+        except Exception as e:  # noqa: BLE001 - it can't say: the path last known counts
+            log.debug("The team %s can't be looked up now (%s): its library goes by the path it last knew", shown["id"], e)
+            return shown
+        if found is None:
+            return {**shown, "path": None}
+        self._known_team(space, found)
+        return {"id": found.id, "name": found.name, "path": found.path}
+
+    def team_libraries_of(self, identity: Any) -> list[tuple[Space, dict]]:
+        """The libraries of the teams the person ``identity`` names is on (their token's groups
+        name the team's group as it is now), each with its team (``team_now``)."""
+        groups = tuple(g for g in getattr(identity, "groups", ()) if isinstance(g, str))
+        found = []
+        for space in self.teams():
+            team = self.team_now(space)
+            if isinstance(team["path"], str) and team["path"].startswith("/") and sharing.on_team(groups, team["path"]):
+                found.append((space, team))
+        return found
+
+    def team_meetings(self, team_id: str) -> int:
+        """How many meetings the library of the team of the id ``team_id`` has (0 where it has
+        none): a team is deleted only once they have gone (teams.Teams.delete)."""
+        return sum(len(space.app.library.entries()) for space in self.teams() if (space.team or {}).get("id") == team_id)
 
     # -- meetings shared between people (sharing.py) -------------------------------------------
 
@@ -466,24 +643,31 @@ class Spaces:
         ``identity`` names, whose own space is ``own``, may do with it (sharing.access). None
         where there is no such space or session, and where the session is neither theirs nor
         shared with them and they are no admin: alike, as they aren't to learn which it is."""
-        space = self.get(key) if isinstance(key, str) and KEY.fullmatch(key) else None
+        space = self.get(key) if isinstance(key, str) and ANY_KEY.fullmatch(key) else None
         entry = space.app.library.get(session_id) if space is not None else None
         if entry is None:
             return None
-        found = sharing.access(identity, own, key, space.person, entry.sidecar)
+        team = self.team_now(space) if space.team is not None else None
+        found = sharing.access(identity, own, key, space.person, entry.sidecar, team=team)
         return None if found is None else (space, entry, found)
 
-    def shared_with(self, identity: Any, own: str | None) -> list[tuple[Space, Any, sharing.Access]]:
+    def shared_with(self, identity: Any, own: str | None, teams: bool = False) -> list[tuple[Space, Any, sharing.Access]]:
         """Every meeting of somebody else's that is shared with the person ``identity`` names
         (whose own space is ``own``), with the groups their token names now, newest first: its
         space, its session and what they may do with it. What an admin may open for being one
-        isn't shared with them."""
+        isn't shared with them. With ``teams``, the meetings of the teams they are on too (as a
+        MEMBER), for their search and their agents; without, those are left out, a team's
+        meeting shared with them beyond the team, where they aren't on it, staying in."""
+        wanted = set(self.shares.candidates(identity.subject, identity.groups))
+        if teams:
+            for space, _ in self.team_libraries_of(identity):
+                wanted |= {(space.key, entry.id) for entry in space.app.library.entries()}
         found = []
-        for key, session_id in self.shares.candidates(identity.subject, identity.groups):
+        for key, session_id in wanted:
             if key == own:
                 continue
             got = self.access_to(identity, own, key, session_id)
-            if got is not None and got[2].role in sharing.ROLES:
+            if got is not None and (got[2].role in sharing.ROLES or teams and got[2].role == sharing.MEMBER):
                 found.append(got)
         found.sort(key=lambda f: (-(f[1].session.get("createdAt") or 0), f[0].key, f[1].id))
         return found
@@ -495,7 +679,7 @@ class Spaces:
             space = self.get(space_key(issuer, subject))
         except ValueError:
             return None
-        return space.person if space is not None and space.profile.get("username") else None
+        return space.person if space is not None and space.team is None and space.profile.get("username") else None
 
     def admin_opened(self, space: Space, session_id: str, identity: Any) -> None:
         """Writes down an admin's opening of a meeting that is neither theirs nor shared with
@@ -525,6 +709,160 @@ class Spaces:
                 self._opened = {m: t for m, t in self._opened.items() if 0 <= now - t < sharing.VISIT_GAP_S}
             self._opened[mark] = now
 
+    def move(self, source: Space, target: Space, session_id: str, who: Any, added: dict | None = None) -> Any:
+        """Moves the meeting ``session_id`` from the library of ``source`` into that of ``target``
+        (a team's, or out of one into a person's space), for the person ``who`` names (an
+        auth.Identity: whether they may, the caller has seen to). ``added`` is who put it in
+        ``target``, a team's library (sharing.added); None for a person's. The meeting takes with
+        it what is in it, its shares (but one with the person whose space it goes into, which means
+        nothing there), the admins' openings of it, and its finished jobs; its names are made its
+        own (naming.settled: nothing of the voice library of the space it leaves goes with it, and
+        a voice on the microphone is called by whoever recorded it, where nothing names it). Refused
+        (library.MovedRefused) while it is being recorded, while a job of it is queued or running,
+        while its audio is still arriving from the phone, and where ``target`` has a meeting of its
+        id: each looked at again with both libraries' locks held (Library.move_to's ``check``).
+        The meeting as ``target`` has it then."""
+        from .library import MovedRefused
+
+        if source.key == target.key:
+            raise MovedRefused("it is in that library already", status=400)
+        refused = self.move_refused(source, source.app.library.require(session_id))
+        if refused is not None:
+            raise refused
+        theirs = target.profile.get("subject") if target.team is None else None
+        recorder = None
+        if source.team is None:
+            recorder = source.app.config.your_name or source.profile.get("name") or source.profile.get("username")
+
+        def check(entry: Any) -> None:
+            refused = self.move_refused(source, entry, streams=False)
+            if refused is not None:
+                raise refused
+
+        def change(sidecar: dict, entry: Any) -> dict:
+            naming.settled(sidecar, entry.who(), now_ms(), recorder=recorder)
+            if source.team is None:
+                # Recorded in the space it leaves, a recording whose stream doesn't say by whom
+                # (from before streams said) was its person's: its microphone keeps their name.
+                streams = sidecar.get("streams")
+                for about in streams.values() if isinstance(streams, dict) else ():
+                    if isinstance(about, dict) and not about.get("recorder"):
+                        about["recorder"] = source.key
+            return sidecar
+
+        def arrived(sidecar: dict) -> dict:
+            if added is not None:
+                sidecar[sharing.TEAM] = dict(added)
+            else:
+                sidecar.pop(sharing.TEAM, None)
+            shares = sharing.shares_of(sidecar)
+            kept = [s for s in shares if not (s["kind"] == sharing.PERSON and s["subject"] == theirs)]
+            if kept:
+                sidecar[sharing.SHARING] = {"shares": kept}
+            else:
+                sidecar.pop(sharing.SHARING, None)
+            return sidecar
+
+        jobs = [0]
+
+        def then() -> None:
+            jobs[0] = source.app.jobs.move_session(session_id, target.key)
+            try:
+                self._note_moved(source, session_id, away=True)
+                self._note_moved(target, session_id, away=False)
+            except Exception:  # noqa: BLE001 - the meeting has moved: that stands
+                log.exception("Couldn't write down the move of %s from %s to %s", session_id, source.key, target.key)
+
+        moved = source.app.library.move_to(session_id, target.app.library, change, check=check, arrived=arrived, then=then)
+        log.info("%s moved %s/%s to %s (%d finished job(s) with it)", getattr(who, "username", None), source.key, session_id,
+                 target.key, jobs[0])
+        return moved
+
+    def move_refused(self, source: Space, entry: Any, streams: bool = True) -> Any:
+        """Why the meeting ``entry`` of the space ``source`` isn't to be moved to another library
+        as things are (a library.MovedRefused), or None: while it is being recorded, while a job
+        of it is queued or running, and while its audio is still arriving from the phone (which
+        would else never reach it where it went). ``streams``: the streams are asked too (not with
+        the library's lock held: a stream starts with the streams' lock held, then the library's;
+        the sidecar says it as well, Library.start_recording)."""
+        from .library import MovedRefused
+
+        if sharing.recording(entry.sidecar) or streams and source.app.streams.for_session(entry.id):
+            return MovedRefused("it is being recorded: move it once its recording has ended")
+        if source.app.jobs.active_for(entry.id):
+            return MovedRefused("a job of it is queued or running: move it once its jobs are done")
+        if source.app.library.still_arriving(entry):
+            return MovedRefused("its audio is still arriving from the phone: move it once it is in")
+        return None
+
+    def moved_away(self, space: Space, session_id: str) -> bool:
+        """Whether the meeting ``session_id`` has been moved out of the Library of the person's
+        space ``space`` (into a team's), and not back: their phone, sending it again, isn't to
+        make it afresh there, a second copy of it (the phone's PUT is a 404, as for a meeting the
+        desktop doesn't have)."""
+        return session_id in _read_moved(space.home)
+
+    def _note_moved(self, space: Space, session_id: str, away: bool) -> None:
+        """Writes down, in a person's space, a meeting moved out of its Library (``away``) or back
+        into it (``moved_away``); nothing for a team's library."""
+        if space.team is not None:
+            return
+        with space._lock:
+            moved = _read_moved(space.home)
+            if away:
+                moved[session_id] = now_ms()
+            elif moved.pop(session_id, None) is None:
+                return
+            kept = dict(sorted(moved.items(), key=lambda m: m[1])[-MOVED_KEPT:])
+            atomic_write_text(space.home / MOVED, json.dumps({"version": 1, "sessions": kept}, indent=2) + "\n", mode=0o600)
+
+    # -- what is put into a team's library while the team is deleted (teams.Teams.delete) ---------
+
+    @contextlib.contextmanager
+    def putting_into(self, team_id: str):
+        """While a meeting is being put into the library of the team ``team_id`` (moved, uploaded
+        or recorded into it, from the library's being made to the meeting's being in it): the team
+        isn't deleted meanwhile (``team_closing``), and nothing is put into a team that is being
+        deleted, or has been (library.MovedRefused, 409 or 404)."""
+        from .library import MovedRefused
+
+        with self._gates_lock:
+            gate = self._gates.setdefault(team_id, {"putting": 0, "closing": False})
+            if gate.get("gone"):
+                raise MovedRefused("no such team", status=404)
+            if gate["closing"]:
+                raise MovedRefused("that team is being deleted just now")
+            gate["putting"] += 1
+        try:
+            yield
+        finally:
+            with self._gates_lock:
+                gate["putting"] -= 1
+
+    @contextlib.contextmanager
+    def team_closing(self, team_id: str):
+        """For deleting the team ``team_id`` (teams.Teams.delete): yields whether it may be, which it
+        may not while a meeting is being put into its library (``putting_into``); while it is
+        being, nothing is put in, and once it has been (the block ended without raising), nothing
+        ever is."""
+        with self._gates_lock:
+            gate = self._gates.setdefault(team_id, {"putting": 0, "closing": False})
+            free = not gate["putting"] and not gate["closing"]
+            if free:
+                gate["closing"] = True
+        if not free:
+            yield False
+            return
+        gone = False
+        try:
+            yield True
+            gone = True
+        finally:
+            with self._gates_lock:
+                gate["closing"] = False
+                if gone:
+                    gate["gone"] = True
+
     def drop_group_shares(self, path: str) -> int:
         """Takes away every share with the group ``path``, or with a group under it, from every
         meeting of every space (a team that has been deleted, and before one is made under the
@@ -535,6 +873,17 @@ class Spaces:
         path = path.rstrip("/")
         if not path.startswith("/"):
             return 0
+        for space in self.teams():
+            # A team's library that last knew that path, or one under it, forgets it: the team
+            # is gone (or renamed, and then found again at its new path), and a team made again
+            # under that name is another, which nobody reaches that library by.
+            with space._lock:
+                known = space.team
+                at = known.get("path") if known is not None else None
+                if isinstance(at, str) and (at == path or at.startswith(path + "/")):
+                    space.profile["team"] = {**known, "path": None}
+                    _write_profile(space.home, space.profile)
+                    log.info("The library %s of the team %s forgets that path", space.key, at)
         count, failed = 0, []
         for key, session_id in sorted(self.shares.shared_with_groups_under(path)):
             space = self.get(key)
@@ -773,8 +1122,8 @@ def _read_journal(path: Path) -> dict | None:
         journal = json.loads(text)
         if not (isinstance(journal, dict) and isinstance(journal.get("from"), str) and isinstance(journal.get("to"), str)
                 and isinstance(journal.get("spaces"), list)
-                and all(isinstance(s, dict) and KEY.fullmatch(str(s.get("from"))) and KEY.fullmatch(str(s.get("to")))
-                        for s in journal["spaces"])):
+                and all(isinstance(s, dict) and ANY_KEY.fullmatch(str(s.get("from"))) and ANY_KEY.fullmatch(str(s.get("to")))
+                        and str(s.get("from"))[0] == str(s.get("to"))[0] for s in journal["spaces"])):
             raise ValueError("not a move's record")
     except ValueError:
         raise Stuck(f"{path} isn't the record of a move this version can read: a move from one issuer to another may be "
@@ -845,16 +1194,16 @@ def tally(home: Path, library: Path, key: str, jobs: dict[str, int] | None = Non
 
 def _spaces_of(home: Path, issuer: str) -> tuple[list[tuple[str, dict]], int]:
     """The spaces of the settings folder ``home`` that are the issuer's (``issuer``, in
-    canonical_issuer's form), each in its own folder (key, space.json), by key; and how many other
-    spaces there are (another issuer's, or a folder whose space.json is missing or isn't its own,
-    which the server skips too)."""
+    canonical_issuer's form), the people's and the teams' libraries, each in its own folder (key,
+    space.json), by key; and how many other spaces there are (another issuer's, or a folder whose
+    space.json is missing or isn't its own, which the server skips too)."""
     root = Path(home) / SPACES
     theirs, others = [], 0
     for folder in sorted(root.iterdir()) if root.is_dir() else ():
-        if not (folder.is_dir() and KEY.fullmatch(folder.name)):
+        if not (folder.is_dir() and ANY_KEY.fullmatch(folder.name)):
             continue
-        profile = _read_profile(folder)
-        if profile is not None and canonical_issuer(profile["issuer"]) == issuer and space_key(issuer, profile["subject"]) == folder.name:
+        profile = _read_profile(folder, teams=True)
+        if profile is not None and canonical_issuer(profile["issuer"]) == issuer and key_of(issuer, profile) == folder.name:
             theirs.append((folder.name, profile))
         else:
             others += 1
@@ -874,11 +1223,21 @@ def server_left_open(home: Path) -> str | None:
     return f"{' and '.join(there)} {'are' if len(there) > 1 else 'is'} in {home}: a server seems to have its job queue open"
 
 
-def _reown(folder: Path, old: str, new: str, subject: str) -> bool:
-    """A session's sidecar made to say that it is the person ``subject``'s of the issuer ``new``,
-    where it says they are of ``old`` (Library's ``owner``); whether it was written. A session
-    without a sidecar, or with one the library won't read either, is left as it is: the library
-    writes its owner as it reads it."""
+def _owned_by(profile: dict) -> tuple[str, str]:
+    """What a space's sessions' ``owner`` names it by besides the issuer: ("subject", the
+    person's) or, for a team's library, ("team", the team's id)."""
+    return ("team", profile["team"]["id"]) if profile.get("kind") == TEAM else ("subject", profile["subject"])
+
+
+def _reown(folder: Path, old: str, new: str, whose: tuple[str, str], keys: dict | None = None) -> bool:
+    """A session's sidecar made to say that it is the person's (or the team's) of the issuer
+    ``new`` that ``whose`` names (_owned_by), where it says it is theirs of ``old`` (Library's
+    ``owner``); whether it was written. A session without a sidecar, or with one the library
+    won't read either, is left as it is: the library writes its owner as it reads it. Where it
+    names a space by its key, the key of the space whose voice list names its speakers until its
+    first jobs are done (a team's, ``namesFrom``) and that of the person recording it (each
+    stream's ``recorder``), that becomes its new one (``keys``: each moved space's key before and
+    after), in the same write."""
     from .library import OWNER, SIDECAR
 
     path = folder / SIDECAR
@@ -887,16 +1246,25 @@ def _reown(folder: Path, old: str, new: str, subject: str) -> bool:
     except (OSError, ValueError):
         return False
     owner = sidecar.get(OWNER) if isinstance(sidecar, dict) else None
+    name, value = whose
     if not (isinstance(owner, dict) and isinstance(owner.get("issuer"), str) and canonical_issuer(owner["issuer"]) == old
-            and owner.get("subject") == subject):
+            and owner.get(name) == value):
         return False
-    sidecar[OWNER] = {"issuer": new, "subject": subject}
+    sidecar[OWNER] = {"issuer": new, name: value}
+    keys = keys or {}
+    team = sidecar.get(TEAM)
+    if isinstance(team, dict) and team.get("namesFrom") in keys:
+        team["namesFrom"] = keys[team["namesFrom"]]
+    streams = sidecar.get("streams")
+    for stream in streams.values() if isinstance(streams, dict) else ():
+        if isinstance(stream, dict) and isinstance(stream.get("recorder"), str) and stream["recorder"] in keys:
+            stream["recorder"] = keys[stream["recorder"]]
     # (As the library writes it: Library._write_sidecar.)
     atomic_write_text(path, json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
     return True
 
 
-def _move_space(home: Path, library: Path, old: str, new: str, move: dict) -> None:
+def _move_space(home: Path, library: Path, old: str, new: str, move: dict, keys: dict | None = None) -> None:
     """Moves one space from its key under the issuer ``old`` to its key under ``new`` (``move``:
     the keys, ``from`` and ``to``), each step of it done only where it isn't done already, so that
     a move stopped at any point is finished by doing it again: its library folder is renamed,
@@ -905,15 +1273,15 @@ def _move_space(home: Path, library: Path, old: str, new: str, move: dict) -> No
     names the old issuer, and the server, which keys a space by its space.json, wouldn't take the
     folder for the new key's (the journal keeps it from opening any, all the same). Nothing is
     deleted: a folder is renamed, a file written in place of itself. Stuck where both keys have a
-    folder, or neither has a settings folder with the person's space.json."""
+    folder, or neither has a settings folder with the person's space.json. ``keys``: every moved
+    space's key before and after, for the keys a session names (_reown)."""
     a, b = move["from"], move["to"]
     homes, libraries = Path(home) / SPACES, Path(library) / SPACES
-    profile = _read_profile(homes / a) or _read_profile(homes / b)
+    profile = _read_profile(homes / a, teams=True) or _read_profile(homes / b, teams=True)
     if profile is None:
         raise Stuck(f"neither {homes / a} nor {homes / b} has a space.json that can be read")
-    subject = profile["subject"]
-    if space_key(old, subject) != a or space_key(new, subject) != b:
-        raise Stuck(f"the space.json of the space {a} (or {b}) is another person's than the move's record says")
+    if key_of(old, profile) != a or key_of(new, profile) != b:
+        raise Stuck(f"the space.json of the space {a} (or {b}) is another person's (or team's) than the move's record says")
     for root in (libraries, homes):
         if (root / a).exists() and (root / b).exists():
             raise Stuck(f"both {root / a} and {root / b} are there: something made one since the move began (a server "
@@ -923,10 +1291,10 @@ def _move_space(home: Path, library: Path, old: str, new: str, move: dict) -> No
     if (libraries / b).is_dir():
         for folder in sorted((libraries / b).iterdir()):
             if folder.is_dir() and not folder.name.startswith("."):
-                _reown(folder, old, new, subject)
+                _reown(folder, old, new, _owned_by(profile), keys)
     if (homes / a).exists():
         (homes / a).rename(homes / b)
-    profile = _read_profile(homes / b)
+    profile = _read_profile(homes / b, teams=True)
     if profile is None:
         raise Stuck(f"{homes / b / PROFILE} can't be read")
     if canonical_issuer(profile["issuer"]) != new:
@@ -956,10 +1324,11 @@ def reissue(old: str, new: str, home: Path, library: Path, dry_run: bool = False
     """Moves every space of the provider's issuer ``old`` to its key under the issuer ``new`` (a
     Keycloak realm renamed: its people keep their subjects, and get another issuer), on a server
     whose settings folder is ``home`` and library folder ``library``. Run it with the server
-    stopped. Each space keeps everything it holds, as it is: its two folders are renamed to the new
-    key (in each volume: nothing is copied), its space.json says the new issuer, each of its
-    sessions' sidecars says it is the person's under it (``owner``), and its jobs in the queue
-    (``jobs.db``) are the new key's. Whom a meeting is shared with, who shared it and the admins'
+    stopped. Each space, a person's or a team's library (whose key is the issuer's and the team's
+    group id, which stays too), keeps everything it holds, as it is: its two folders are renamed to
+    the new key (in each volume: nothing is copied), its space.json says the new issuer, each of its
+    sessions' sidecars says it is the person's (or the team's) under it (``owner``), and its jobs in
+    the queue (``jobs.db``) are the new key's. Whom a meeting is shared with, who shared it and the admins'
     openings of it name people by their subjects, and groups by their paths, which stay: so do
     they. The pairing code and agent token are in the space's config.json, which moves with it.
     Spaces of other issuers are left as they are.
@@ -999,7 +1368,7 @@ def reissue(old: str, new: str, home: Path, library: Path, dry_run: bool = False
     if journal is not None:
         moves = journal["spaces"]
     else:
-        moves = [{"from": key, "to": space_key(new, profile["subject"]), "before": tally(home, library, key, jobs)}
+        moves = [{"from": key, "to": key_of(new, profile), "before": tally(home, library, key, jobs)}
                  for key, profile in theirs]
         taken = [m["to"] for m in moves if (homes / m["to"]).exists() or (library / SPACES / m["to"]).exists()]
         if taken:
@@ -1018,8 +1387,9 @@ def reissue(old: str, new: str, home: Path, library: Path, dry_run: bool = False
     if journal is None:
         atomic_write_text(homes / JOURNAL, json.dumps({"version": 1, "from": old, "to": new, "startedAt": now_ms(),
                                                        "spaces": moves}, indent=2) + "\n", mode=0o600)
+    keys = {m["from"]: m["to"] for m in moves}
     for move in moves:
-        _move_space(home, library, old, new, move)
+        _move_space(home, library, old, new, move, keys)
     report["jobsMoved"] = _move_jobs(home / JOBS_DB, [(m["from"], m["to"]) for m in moves])
     # Counted again: each space has what it had, at its new key, and nothing is left at its old.
     jobs = _job_counts(home / JOBS_DB)

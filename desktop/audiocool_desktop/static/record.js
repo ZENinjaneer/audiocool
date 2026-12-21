@@ -15,7 +15,8 @@
 'use strict';
 
 (() => {
-  const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo, myGroups, shareChoices, choiceShares, groupCalled, recorded } = window.AudioCool;
+  const { $, html, raw, out, icon, api, poll, toast, fmtTime, routes, loadInfo, info, sessionCard, daysAgo, myGroups, shareChoices, choiceShares, groupCalled, recorded,
+    loadTeamLibraries, whereChoices, teamName, sessionHash } = window.AudioCool;
 
   const ICON = {
     screen: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>',
@@ -125,6 +126,9 @@
     // On a server people sign in to, who can see what is recorded: a choice of shareChoices ('':
     // only the person), and the one the stream was started with (asked again as it ends).
     sharing: '', sharedAs: '',
+    // And where it goes: the person's own Library ('') or one of their teams' (its id), and the
+    // team the stream was started into ({id, name, space}; null for their own Library).
+    team: '', teamAs: null,
     chunks: [], // captured audio the server hasn't called durable yet: [{offset, bytes}]
     captured: 0, // bytes captured since the recording started
     acked: 0, // bytes the server has
@@ -1213,16 +1217,19 @@
     }
     Object.assign(rec, { chunks: [], captured: 0, acked: 0, durable: 0, lines: [], tail: '', tailStart: null, lagMs: null, live: null, notSpeech: null, notes: [], net: null, roles: null, picture: null, heard: false });
     try {
-      const sharing = streamSharing(info(), rec.sharing);
+      // (Into a team's library it is the team's: who can see it is the team, and isn't asked.)
+      const team = streamTeam(info(), rec.team, teamsKnown());
+      const sharing = team ? null : streamSharing(info(), rec.sharing);
       const res = await fetch('/ui/api/streams', {
         method: 'POST', headers: { 'X-AudioCool': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify({ format: 'pcm_s16le', sampleRate: rec.format.sampleRate, channels: rec.format.channels, source: source.slice(0, 200), title: rec.title,
-          ...(roles ? { channelRoles: roles } : {}), ...(sharing ? { sharing } : {}) }),
+          ...(roles ? { channelRoles: roles } : {}), ...(sharing ? { sharing } : {}), ...(team ? { team: team.id } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
       rec.stream = { id: data.id, url: `/ui/api/streams/${encodeURIComponent(data.id)}`, sessionId: data.sessionId, recordingId: data.recordingId };
       rec.sharedAs = sharing ? rec.sharing : '';
+      rec.teamAs = team ? { ...team, space: data.space || '' } : null;
       rec.live = data.live || null;
       rec.roles = roles;
       rec.picture = (rec.screen && data.picture) || null;
@@ -1361,20 +1368,21 @@
         await sleep(1000);
       }
     }
-    const sharedAs = rec.sharedAs;
-    // (The next recording starts at only me again, as every recording does.)
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null, alone: false, sharing: '', sharedAs: '' });
+    const sharedAs = rec.sharedAs, into = rec.teamAs;
+    // (The next recording starts at only me again, into the person's own Library, as every recording does.)
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, format: null, roles: null, picture: null, alone: false, sharing: '', sharedAs: '', team: '', teamAs: null });
     clearInterval(rec.keepAlive);
     changed();
     if (done && done.discarded) {
       toast('Nothing was recorded.');
     } else {
       // (If the server had already closed the stream, its session is there all the same.) Signed
-      // in, its page asks once more who can see it.
+      // in, its page asks once more who can see it; one recorded into a team's library is the
+      // team's, and opens there.
       const sessionId = (done && done.sessionId) || stream.sessionId;
       toast(done && done.jobs && done.jobs.length ? 'Recording saved. It is being transcribed.' : 'Recording saved.');
-      if (info() && info().signedIn) recorded(sessionId, sharedAs);
-      location.hash = `#/session/${encodeURIComponent(sessionId)}`;
+      if (info() && info().signedIn && !into) recorded(sessionId, sharedAs);
+      location.hash = recordedHash(sessionId, into);
     }
   }
 
@@ -1382,8 +1390,9 @@
   function fail(problem) {
     const stream = rec.stream;
     clearInterval(rec.keepAlive);
-    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null, alone: false, sharing: '', sharedAs: '' });
-    rec.problem = { ...problem, session: stream ? stream.sessionId : null };
+    const into = rec.teamAs;
+    Object.assign(rec, { state: 'idle', stream: null, chunks: [], net: null, capturing: false, roles: null, picture: null, alone: false, sharing: '', sharedAs: '', team: '', teamAs: null });
+    rec.problem = { ...problem, session: stream ? stream.sessionId : null, at: stream ? recordedHash(stream.sessionId, into) : null };
     dropShots();
     closeAll();
     changed();
@@ -1519,6 +1528,27 @@
       <p class="muted small">The library, search and the other pages work as they are; only recording needs this. README.md, "Hosting it on a server", has more.</p></div></section>`;
   }
 
+  /** The teams the person is on, as the Library last had them (window.AudioCool.teams). */
+  const teamsKnown = () => (window.AudioCool.teams() || { teams: [] }).teams;
+  /** The team a new stream goes into (``team``, a team's id as chosen; ``teams``, the person's as
+   * last known), on a server people sign in to: {id, name}; null for their own Library, and for
+   * an id that isn't one of their teams (then nothing is sent, and it goes into their own). */
+  function streamTeam(about, team, teams) {
+    if (!about || !about.signedIn || !team) return null;
+    const t = (Array.isArray(teams) ? teams : []).find((x) => x && x.id === team);
+    return t ? { id: t.id, name: teamName(t) } : null;
+  }
+  /** Where a session just recorded opens: one recorded into a team's library at its address
+   * there (``into``: {space}, from the stream's answer), any other as the person's own. */
+  function recordedHash(sessionId, into) {
+    return into && into.space ? sessionHash(sessionId, { space: into.space }) : `#/session/${encodeURIComponent(sessionId)}`;
+  }
+  /** What the choice of where it goes means, beside the field (``team``: streamTeam's). */
+  function whereHint(team) {
+    return team ? `The team's from the start: it never sits in your own Library. Everybody on ${team.name} can open it once the recording ends and change what is in it; its owners can also move it, share it and delete it.`
+      : 'Your own Library. Who can see it is yours to say, here and again when it ends.';
+  }
+
   /** What goes with a new stream for who can see it (``sharing``, as its session's sharing
    * route takes it), on a server people sign in to and where one of the person's groups was
    * chosen (``choice``, a value of shareChoices); null otherwise, and then nothing is sent. */
@@ -1546,7 +1576,7 @@
       : `${who} can open it, play it and export it once the recording ends. Only you change or delete it.`;
   }
 
-  routes.record = async (el) => {
+  routes.record = async (el, r) => {
     if (!info()) { try { await loadInfo(); } catch (e) { /* the page works without it */ } }
     const INFO = info() || {};
     const barrier = micBarrier();
@@ -1582,6 +1612,8 @@
           <div class="rec-what" id="rec-what"></div>
           <label class="field">Title<input class="input" id="rec-title" maxlength="200" placeholder="${defaultTitle()}" autocomplete="off"></label>
           <label class="field">Microphone<select class="select" id="rec-mic"></select></label>
+          ${INFO.signedIn ? html`<label class="field rec-where" id="rec-where-field" hidden>Where it goes<select class="select" id="rec-where" aria-describedby="rec-where-hint"></select>
+            <span class="hint" id="rec-where-hint"></span></label>` : ''}
           ${INFO.signedIn ? html`<label class="field rec-who">Who can see it<select class="select" id="rec-who">${shareChoices(myGroups(INFO)).map(([v, words]) => html`<option value="${v}">${words}</option>`)}</select>
             <span class="hint" id="rec-who-hint"></span></label>` : ''}
           <div class="rec-how" id="rec-how"></div>
@@ -1614,17 +1646,25 @@
     const page = $('#record', el);
     const mainBtn = $('#rec-main', el), status = $('#rec-status', el), actions = $('#rec-actions', el);
     const clock = $('#rec-clock', el), meters = $('#rec-meters', el), granted = $('#rec-granted', el);
-    const titleBox = $('#rec-title', el), micBox = $('#rec-mic', el), whoBox = $('#rec-who', el);
+    const titleBox = $('#rec-title', el), micBox = $('#rec-mic', el), whoBox = $('#rec-who', el), whereBox = $('#rec-where', el);
     const noteBox = $('#rec-note', el), noteAt = $('#rec-note-at', el), notesBox = $('#rec-notes', el), textBox = $('#rec-text', el);
     /** What the answer to "Who can see it" means, beside the field. */
     function whoSaid() { const hint = $('#rec-who-hint', el); if (hint && whoBox) hint.textContent = whoHint(INFO, whoBox.value); }
+    /** What the answer to "Where it goes" means; and "Who can see it", which is asked only for the
+     * person's own Library (a team's meeting is the team's). */
+    function whereSaid() {
+      if (!whereBox) return;
+      const team = streamTeam(INFO, whereBox.value, teamsKnown());
+      $('#rec-where-hint', el).textContent = whereHint(team);
+      if (whoBox) whoBox.closest('label').hidden = !!team;
+    }
 
     // -- the recorder card -------------------------------------------------------------
     function renderState() {
       const problem = $('#rec-problem', el);
       problem.innerHTML = rec.problem ? out(html`<div class="card job-banner err"><span style="color:var(--err)">${icon('alert')}</span>
         <div class="grow"><strong>${rec.problem.title}</strong><div class="small">${rec.problem.text}
-          ${rec.problem.session ? html` <a href="#/session/${encodeURIComponent(rec.problem.session)}">Open the session</a>` : ''}</div></div>
+          ${rec.problem.session ? html` <a href="${rec.problem.at || `#/session/${encodeURIComponent(rec.problem.session)}`}">Open the session</a>` : ''}</div></div>
         <button class="btn sm ghost" id="rec-dismiss" aria-label="Dismiss">${icon('x')}</button></div>`) : '';
       const dismiss = $('#rec-dismiss', problem);
       if (dismiss) dismiss.addEventListener('click', () => { rec.problem = null; changed(); });
@@ -1671,10 +1711,15 @@
       titleBox.disabled = on || busy;
       micBox.disabled = on || busy;
       if (whoBox) whoBox.disabled = on || busy;
+      if (whereBox) whereBox.disabled = on || busy;
+      // (Ended, the next recording goes into the person's own Library, until they choose otherwise.)
+      if (whereBox && !on && !busy && whereBox.value !== rec.team && [...whereBox.options].some((o) => o.value === rec.team)) { whereBox.value = rec.team; whereSaid(); }
       // (A recording ended or stopped, the field is back at only me, as the next one starts.)
       if (whoBox && !on && !busy && whoBox.value !== rec.sharing) { whoBox.value = rec.sharing; whoSaid(); }
       // What was set up, in words: the fields can't be changed while it records, and aren't shown.
-      $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>${whoBox ? html` · <span id="rec-who-now">${whoWords(INFO, rec.stream ? rec.sharedAs : rec.sharing)}</span>` : ''}`) : '';
+      const into = rec.stream ? rec.teamAs : streamTeam(INFO, rec.team, teamsKnown());
+      $('#rec-summary', el).innerHTML = on ? out(html`<strong>${rec.title}</strong>${into ? html` · <span id="rec-who-now">into ${into.name}'s library</span>`
+        : whoBox ? html` · <span id="rec-who-now">${whoWords(INFO, rec.stream ? rec.sharedAs : rec.sharing)}</span>` : ''}`) : '';
       renderGranted();
       renderMeters();
       // A small view of what is shared, beside the levels.
@@ -1945,6 +1990,23 @@
       whoBox.value = rec.sharing;
       whoBox.addEventListener('change', () => { rec.sharing = whoBox.value; whoSaid(); });
       whoSaid();
+    }
+    // Where it goes: the person's own Library, or one of their teams' (offered once the teams are
+    // known; #/?team=<id>, from a team's list, chooses that team as the page opens).
+    if (whereBox) {
+      const asked = r && r.params ? r.params.get('team') || '' : '';
+      whereBox.addEventListener('change', () => { rec.team = whereBox.value; whereSaid(); });
+      loadTeamLibraries().then((known) => {
+        if (!whereBox.isConnected) return;
+        const choices = whereChoices(known ? known.teams : []);
+        whereBox.innerHTML = out(choices.map(([v, words]) => html`<option value="${v}">${words}</option>`));
+        $('#rec-where-field', el).hidden = choices.length < 2;
+        if (asked && !active() && choices.some(([v]) => v === asked)) rec.team = asked;
+        if (!choices.some(([v]) => v === rec.team)) rec.team = '';
+        whereBox.value = rec.team;
+        whereSaid();
+        changed();
+      }).catch(() => { /* the person's own Library, then */ });
     }
 
     // -- clock and meters, each frame --------------------------------------------------

@@ -260,6 +260,18 @@ class JobQueue:
                     self._cancel.add(job["id"])
             self._db.execute(f"DELETE FROM jobs WHERE session_id=? AND status != 'running'{mine}", (session_id, *args))
 
+    def move_session(self, session_id: str, owner: str, to: str) -> int:
+        """A session moved from the space ``owner`` to the space ``to`` (spaces.py) takes its
+        finished jobs with it, as ``to``'s: the page there says what was done to it and its last
+        error. One queued or running of ``owner``'s for it (asked for between the move's look and
+        the move) is cancelled: the session is no longer where it would run. How many moved."""
+        with self._lock:
+            for job in self.for_session(session_id, owner):
+                if job["status"] in ACTIVE:
+                    self.cancel(job["id"], owner)
+            return self._db.execute("UPDATE jobs SET owner=? WHERE session_id=? AND owner=? AND status NOT IN ('queued','running')",
+                                    (to, session_id, owner)).rowcount
+
     def _finish(self, job_id: str, status: str, error: str | None, device: str | None = None, info: str | None = None) -> None:
         with self._lock:
             self._db.execute(
@@ -558,6 +570,9 @@ class OwnJobs:
 
     def forget_session(self, session_id: str) -> None:
         self.queue.forget_session(session_id, self.owner)
+
+    def move_session(self, session_id: str, to: str) -> int:
+        return self.queue.move_session(session_id, self.owner, to)
 
     def active_for(self, session_id: str, kinds: tuple[str, ...] | None = None) -> bool:
         return self.queue.active_for(session_id, kinds, self.owner)

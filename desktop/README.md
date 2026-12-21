@@ -995,8 +995,14 @@ can't be written down, the admin isn't let in (503). An admin's list of a person
 In the web UI's API:
 
 - `GET /ui/api/shared`: the meetings shared with you, newest first, `{"sessions": [{"space",
-  "id", "title", "startedAt", "durationMs", "owner": {"username", "name"}, "role", "via"}]}`
-  (`via`: `"person"`, or the path of the group it is shared with).
+  "id", "title", "startedAt", "durationMs", "owner": {"username", "name"}, "role", "via",
+  "sharedBy"}]}` (`via`: `"person"`, or the path of the group it is shared with; `sharedBy`:
+  `{"username", "name"}` of whoever made the share that lets you in, null where that can't be
+  said). A team's meeting shared with you beyond the team has `"team": {"id", "name", "path"}`
+  too; the meetings of the teams you are on are not here, but in `/ui/api/team-libraries`
+  ("Team libraries", below).
+- `GET /ui/api/sessions`, signed in: each of your meetings also has `"shares"`, whom it is shared
+  with, as `GET /ui/api/sessions/{id}/sharing` gives them.
 - `/ui/api/shared/{space}/{id}` followed by what follows `/ui/api/sessions/{id}`: a shared
   meeting's routes, answered from its owner's space. A viewer has the meeting (`GET`),
   `/audio/{rid}`, `/photo/{name}`, `/slides/{rid}/{name}`, `/screen/{rid}/frame`,
@@ -1005,24 +1011,37 @@ In the web UI's API:
   only for a name given through a share), `PUT /recap/actions/{action}`, and `POST /recap` and
   `/slides`. The owner and admins have `DELETE` and `GET` and `PUT /sharing` too. The owner
   alone has `PUT /recordings/{rid}/speakers`, `POST /voices/{voice}/suggestion`, and `POST
-  /transcribe`, `/speakers` and `/who`. A route there that your role doesn't reach is refused
-  (403), and anything else is not found.
+  /transcribe`, `/speakers` and `/who`, which in a team's meeting its members have too (they run
+  in the team's library, against its own voice library). A route there that your role doesn't
+  reach is refused (403), and anything else is not found.
 - `GET` and `PUT /ui/api/sessions/{id}/sharing`: `{"shares": [...]}`, all of them at once, as
   the sidecar keeps them; the server fills in `by`, `at` and a group's `name`. `POST
   /ui/api/streams` takes `"sharing"` in the same shape for the new meeting it makes, and
   `POST /ui/api/import/media` and `/ui/api/import/zip` take it in `?sharing=`, URL-encoded, for
   the meetings they add. A file imported before keeps the meeting it made then, as it is.
+- `POST /ui/api/sharing`: one share added to many meetings, or taken away from them, `{"meetings":
+  [{"space", "id"}, ...], "add": {"kind", "subject" | "path", "role"}}` or `"remove": {"kind",
+  "subject" | "path"}` (1 to 500 meetings; `space` may be left out for your own). Each is one you
+  manage (your own, a team's you own, any for an admin) and is checked as `PUT .../sharing` checks
+  it, its other shares left as they are; `add` of somebody it is shared with already sets their
+  role. The answer is `{"results": [{"space", "id", "ok": true, "changed", "shares"} | {"space",
+  "id", "ok": false, "status", "error"}]}`, one for each meeting in the order asked. An admin's
+  change to a meeting that isn't theirs is written down as their opening of it.
 - A meeting's answer says what you may do with it, `"access": {"role", "owner": {"username",
-  "name"}, "via", "space", "mayEdit", "mayManage"}`, where `role` is `owner`, `editor`, `viewer`
-  or `admin`; its owner is also given `adminOpens`. Anybody else's answer has nothing that is its
+  "name"}, "via", "space", "mayEdit", "mayManage"}`, where `role` is `owner`, `editor`, `viewer`,
+  `member` (of the team whose library it is in) or `admin`, and a meeting in a team's library has
+  `"team": {"id", "name", "path"}` there too; its owner (in a team's library, the team's members)
+  is also given `adminOpens`, and signed in it has `addedBy` and `addedAt` (who put it in a team's
+  library, and when; null in a person's). Anybody else's answer has nothing that is its
   owner's alone: no `folder`, nothing of the owner's voice library (`who.library` is empty,
   `who.people` holds this meeting's names, a voice's `person` is null, `who.voiceLibrary` is
   false, a voice's `suggestions` are empty and `summary.people.toConfirm` is 0, and of what
   matching against the voice library found, only the name it gave: no voiceprint `evidence`, no
   `why`) and no recording streaming into it (only an admin opens one that is being recorded);
   its addresses (photos, slides, pictures of the screen) are under `/ui/api/shared/{space}/{id}`.
-- `GET /ui/api/search` finds in the meetings shared with you too, each hit of one marked
-  `"shared": {"space", "role", "via", "owner"}` beside its own `sessionId`.
+- `GET /ui/api/search` finds in the meetings shared with you too, and in your teams' meetings,
+  each hit of one marked `"shared": {"space", "role", "via", "owner"}` (and `"team"` for a team's)
+  beside its own `sessionId`.
   `GET /ui/api/sessions/{id}/search?q=` searches one meeting (without sign-in too).
 - `signedIn.groups` in `/ui/api/info` and `/ui/api/settings`: your groups as your token names
   them, `[{"path", "name", "team", "owner"}]`, the ones a meeting can be shared with; which are
@@ -1064,8 +1083,9 @@ there.
   "no such login" (404), so the answer tells nobody which other logins the realm has. The page
   finds people by username or name, or by their whole email address (never by a part of one, and
   never shown).
-- Only an admin deletes a team. What was shared with it goes with it, and is dropped again before
-  a team of that name is made, so a new team never has an old one's meetings.
+- Only an admin deletes a team, and only once its library ("Team libraries", below) has no
+  meetings. What was shared with it goes with it, and is dropped again before a team of that name
+  is made, so a new team never has an old one's meetings.
 
 The server changes the groups at Keycloak through its admin API, as a client of its own with a
 service account (the client-credentials grant), and decides every change from what Keycloak has
@@ -1123,8 +1143,89 @@ The routes, in the web UI's API, are there only while teams are on (otherwise 40
 | `GET /ui/api/teams/{id}` | its members and owners, admins | `{id, path, name, owner, member, canManage, members: [{id, username, name, owner}], owners: [{id, username, name}]}`; anybody else gets 404 |
 | `POST /ui/api/teams/{id}/members` `{user, owner}` | its owners, admins | puts the login `user` (its id) on the team, an owner or not (`owner` left out: as they are); 404 "no such login" for any id that isn't a login switched on and directly in the users group |
 | `DELETE /ui/api/teams/{id}/members/{user}` | its owners, admins, the member themselves | 200 with the team, or 204 when the asker can no longer see it (they left); 409 for the last owner |
-| `DELETE /ui/api/teams/{id}` | admins | 204 |
+| `DELETE /ui/api/teams/{id}` | admins | 204; 409 while the team's library has meetings ("the team's library has 2 meetings: move them out or delete them first") |
 | `GET /ui/api/logins?q=` | anybody | `{people: [{id, username, name}]}`: up to 20 enabled logins directly in the users group whose username or name has `q` in it, or whose email address is `q` (for teams and for sharing with a person; `id` is the person's `sub`) |
+
+### Team libraries
+
+With sign-in on, each team has a library of its own, where its meetings are kept: a meeting moved
+into a team, or recorded or uploaded straight into it, is the team's, not the person's who put it
+there. The library is a space like a person's (`spaces.py`), keyed by the issuer and the team's
+group id at Keycloak (`t` and 32 hex digits), so a team renamed keeps it; it is made the first
+time a meeting goes into it, and opened with the others when the server starts. It is nobody's:
+no pairing code or agent token reaches it, and it isn't among the admins' list of people.
+
+Everybody on the team (by the groups their token names, as for a group share; its owners are on
+it too) opens its meetings, plays, reads, exports and searches them, and edits them as an editor
+of a shared meeting does, and may have them transcribed again, their voices told apart and their
+screen read, which run in the team's library against its own voice library (empty: nobody's is
+used), and may cancel its jobs. The team's owners (its `owners` group) and the server's admins also delete them, move
+them out and share them beyond the team, which works as sharing any meeting. While a meeting is
+being recorded into a team, only the person recording it and the admins reach it. An admin who
+isn't on the team opens it as any meeting, written down for the team's members to see. The team
+is found by its id, its path as Keycloak has it now (asked at most once a minute, and where
+Keycloak can't be asked, as its library last knew it); a team that is gone reaches nobody, and a
+team made again under its name is another team, which reaches nothing of the old one's library.
+A team is deleted only once its library has no meetings, and not while a meeting is being put
+into it (409, "try again shortly"); meanwhile nothing is put into a team that is being deleted
+(409 "that team is being deleted just now"). A refused request makes no library.
+
+A meeting moved keeps what is in it, its shares (but one with the person whose Library it goes
+into), the admins' openings of it and its finished jobs; one being recorded, with a job queued or
+running, or whose audio is still arriving from the phone ("its audio is still arriving from the
+phone: move it once it is in"), isn't moved until that is over, as looked at again at the moment
+it moves. Its names are made its own as it moves: nothing of
+the voice library of the space it leaves goes with it (a name given stays a name given, a name a
+voiceprint gave is kept as a given name, and what matching against that voice library found
+goes), and its voice on the microphone is called by whoever recorded it, wherever it goes later
+(a recording's stream says by whom: `recorder`, their space's key; Settings' "Your name" names
+only what was recorded in that person's own space). A meeting recorded or uploaded into a team is
+named in its first jobs, those its adding queued, by the voice library of whoever added it, as if
+it had been made in their Library and then moved, and by nobody's after: its names are made its
+own once those jobs are over (or one failed or was cancelled), at once where it is added with
+none (an upload with `transcribe=0`), and before anything anybody does with it through the
+team. Its jobs are the team's. Its sidecar keeps who put it in the team and when:
+
+```json
+"team": {"addedBy": {"subject": "<sub>", "username": "ada", "name": "Ada Lovelace"}, "addedAt": 1790000000000}
+```
+
+with `"namesFrom": "<their space's key>"` beside them until its names are its own. A meeting
+imported from a zip keeps nothing of such a record, as it keeps nothing of whom it was shared
+with. `spaces reissue` (a realm renamed) moves the teams' libraries with the people's spaces.
+
+In the web UI's API, while teams are on (otherwise 404):
+
+- `GET /ui/api/team-libraries`: the teams you are on, each with its meetings, `{"teams": [{"id",
+  "name", "path", "space", "owner", "mayManage", "sessions"}], "partial"}`; `space` is null for a
+  team whose library has no meeting yet. Each meeting is as `/ui/api/sessions` lists one, with
+  `space`, `addedBy`, `addedAt`, `access`, and `shares` (its shares beyond the team, for those who
+  may manage it; else null); it opens at `/ui/api/shared/{space}/{id}`, as a shared meeting does.
+  `partial`: Keycloak couldn't be asked which teams you are on, so the libraries listed are those
+  your token's groups name.
+- `POST /ui/api/move`: `{"meetings": [{"space", "id"}, ...], "to": {"team": "<id>"} | {"library":
+  true}}`, 1 to 500 meetings (`space` may be left out for your own): your own into a team you are
+  on; a team's into another team, or into your own Library, by its owners and the admins (an
+  admin may move into any team). The answer is `{"to": {"space", "team"}, "results": [{"space",
+  "id", "ok": true, "moved": {"space", "id"}} | {"space", "id", "ok": false, "status",
+  "error"}]}`, one for each meeting in the order asked: what goes wrong with one meeting (a disk
+  full, say: 500, "it couldn't be moved just now: try again") is its result alone, as for
+  `POST /ui/api/sharing`. `to.space` is null where nothing went into a team's library that had
+  none. A team that isn't one, or one you aren't on, is 404 "no such team"; 503 while Keycloak
+  can't be asked which team it is.
+- `DELETE /ui/api/shared/{space}/{id}/jobs/{jid}` cancels a queued or running job of a team's
+  meeting, for those who may transcribe it again (`DELETE /ui/api/sessions/{id}/jobs/{jid}` on
+  your own); 404 for a job that isn't that meeting's.
+- `POST /ui/api/streams` takes `"team": "<id>"` for a new meeting made in the team's library;
+  the stream is yours, at your stream routes. `POST /ui/api/import/media` and
+  `/ui/api/import/zip` take `?team=<id>`. Their answers, and each stream of `GET
+  /ui/api/streams`, say which space the meeting is in (`"space"`). `"sharing"` with a team is its
+  owners' and the admins'. The phone's routes take no team; a session the phone sends again
+  after it was moved from your Library into a team's is a 404 there, and isn't made again (see
+  `PUT /api/v1/sessions/{id}`).
+- `GET /ui/api/admin/accounts` lists the teams' libraries apart, `"teams": [{"key", "team":
+  {"id", "name", "path"}, "createdAt", "sessions"}]`, and `/ui/api/admin/accounts/{key}/sessions`
+  takes a team library's key too.
 
 ### Sign-up
 
@@ -2992,7 +3093,10 @@ playing until the new one arrives and is then deleted. 400 for malformed session
 must match the URL (letters, digits, `-`, `_`, max 64), files must be named `recording-N.aac` or
 `recording-N.m4a`, recording ids unique, numbers numeric. A transcript line whose word timing
 (`w`, `we`) doesn't fit it, as a line corrected in desktop 1.1.0 can be on the phone, is not
-refused: the line is kept and only its word timing dropped.
+refused: the line is kept and only its word timing dropped. On a server people sign in to, a
+session that has been moved from the person's Library into a team's (the web UI's Team
+libraries) is answered 404, as one the desktop doesn't have, and isn't made again in their
+Library: the phone keeps its copy.
 
 **`PUT /api/v1/sessions/{id}/files/{name}`** — raw bytes (any content type) → `204`. The name
 must match `recording-\d+\.(aac|m4a)` (else 400) and be a file of that session (else 404; 404
@@ -3204,6 +3308,9 @@ None in request/response shapes or status codes. Choices the contract left open:
   on the desktop carry their `name`, as the app writes it.
 - `jobs` lists transcriptions only: the jobs that read a screen, match voices, find slides or
   write a recap are not the phone's business.
+- On a server people sign in to, `PUT /api/v1/sessions/{id}` for a session moved from the
+  person's Library into a team's is a 404 (unknown session) and makes nothing, so that the phone
+  sending it again doesn't make a second copy of it.
 - The slides found in a recording's picture ([Slides](#slides)) are the desktop's alone: nothing
   of them is in `session.json` or in any answer of the phone API, which is unchanged by them.
 - Addition: a session with a recap made on the desktop ([The recap](#the-recap)) carries it as
@@ -3304,7 +3411,8 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   made before the page measured this is judged by the time its stream ran against the sound it
   holds, which can't tell sound lost from a pause, and says so.
 - **Library**: sessions grouped by date with duration, note count and transcription status
-  (live progress while transcribing, and "Recording" while one is streaming in).
+  (live progress while transcribing, and "Recording" while one is streaming in). On a server
+  people sign in to it has more lists, and **Select** (below, under Teams and sharing).
 - **Search** (top bar, or press `/`): every word must match, case- and accent-insensitive, in
   notes, transcripts, titles and text read from photos; hits are highlighted, and clicking one
   opens the session and plays from that moment.
@@ -3341,7 +3449,11 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
 - **Import**: audio and video files and phone backups, by drag and drop (several files at once,
   with upload progress) or by a path on this computer (nothing is uploaded, so the quick way for
   big files); a switch for transcribing new audio straight away; the new session opens when its
-  file is in.
+  file is in. On a server people sign in to, files are uploaded, and **Where they go** offers the
+  person's own Library or one of their teams' libraries (`#/import?team=<id>` chooses that team):
+  a file uploaded into a team's library is the team's from the start (`?team=` of the upload),
+  never in the person's own Library. For their own, **Who can see them** offers what the Record
+  page's **Who can see it** does (`?sharing=`); a file imported before keeps its session as it is.
 - **Pair** (QR code, code, LAN URLs, new code, firewall help), **Jobs** (a group for each meeting:
   its transcription and what followed it, such as reading the screen, telling voices apart and
   writing the summary, as steps in the order they ran, each with its progress, model and time; a
@@ -3381,10 +3493,36 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   is then its first owner. A team that a person's sign-in doesn't name yet says that it counts for
   sharing from their next sign-in. An admin sees every team, under "Other teams on this server",
   and can delete one. Where the server doesn't manage teams, the page lists the groups the
-  sign-in service names the person in. The **Library** has two lists, **Yours** and **Shared with
-  you**: each shared meeting with whose it is, whether it is shared with the person or with one of
-  their teams, and **Can view** or **Can edit**. A shared meeting opens at
-  `#/shared/<space>/<id>`, and every request its page makes goes to
+  sign-in service names the person in. A team with meetings in its library isn't deleted, and the
+  page says so under it in the server's words. The **Library** has a tab for **Yours**, one for
+  each of the person's teams' libraries, **Shared with you** and **Shared by you**. **Shared with
+  you** lists each shared meeting with whose it is, whether it is shared with the person or with
+  one of their teams (and who shared it, where that isn't its owner), and **Can view** or **Can
+  edit**. It is by date, or by who shared each (**By person**) or by the way each came (**By
+  team**: "With you directly" first, then each team and group), with a choice beside the title
+  filter of one person's or one way's alone; the address keeps both
+  (`#/library/shared?by=team&only=...`). **Shared by you** lists the person's own meetings that are
+  shared, under each team, group and person they are shared with, with **Can view** or **Can
+  edit**, each opening its page. A team's library (`#/library/team/<the team's id>`) lists its
+  meetings by date, each with who put it there ("added by Ada Example"), and says what the person
+  may do with them; one opens at `#/shared/<the team's key>/<id>`, where the line under its date
+  says so ("research's · in the team's library · you can edit it · added by Ada Example, Dec 21,
+  2026"). Everybody on the team has there what an editor of a shared meeting has (below), and also
+  transcribes it again, tells its voices apart and reads its screen again, which there go by the
+  team's own voice library, nobody's; who said a line, the names suggested and "Remember this
+  voice", which go by a person's, are nobody's there. Its owners and the server's admins also have
+  **Move…**, **Share** (beyond the team) and **Delete**. With **Select**, the sessions of the
+  person's own list, and of a team's for its owners and admins, are ticked one by one or all those
+  shown at once, and a bar over the list offers **Share with…** (a person or a group, as viewers or
+  as editors: whom each is shared with already keep it as they have it), **Stop sharing with…** (one
+  of those they are shared with, each with how many of them) and **Move to…** (the person's own into
+  one of their teams; a team's into another of the person's teams or into **My Library**). The
+  server does each session on its own, and the bar says what was done ("research can edit 2 sessions
+  now") and, for each it refused, why, in its words ("“Live call”: It is being recorded: move it
+  once its recording has ended."). A meeting's own page has **Move to a team…** for its owner, and
+  in a team's library **Move…** for the team's owners and admins; moved, it opens at its new
+  address, and a page left open on it in the team's library says that it isn't there any more. A
+  shared meeting opens at `#/shared/<space>/<id>`, and every request its page makes goes to
   `/ui/api/shared/<space>/<id>/...` (any other address under `#/shared/`, one with `..` in it
   say, is no page and asks for nothing); a line under its date says whose it is and what the person
   can do ("Ada Example's · shared with research · you can edit it"). Somebody who can view it
@@ -3402,26 +3540,30 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   the name it had before. Such a name says "Named by somebody it is shared with", to its owner too,
   and a name its owner gave says "Named by its owner" to anybody else. Where a share is taken away,
   a page open on it says at once (at its next refresh) that the meeting isn't shared with them any
-  more, and shows nothing of it. Search finds words in shared meetings too, each opening its shared
-  page. **Share**, on a meeting's page for its owner and for an admin, says how many it is shared
-  with; its panel lists the people and groups with **Can view** or **Can edit** and a way to take
-  each off, and adds a person (the same search of the logins, and Enter the same way; a group is
-  chosen with a click) or one of the person's own groups. Its owner is shown the admins' visits to
-  it: the latest under the date ("Opened by an admin: Boss Example, Dec 18, 2026 · 3:12 PM"), and
-  in the panel a line for each admin and day, with how many visits ("Boss Example, 3 times on Dec
-  18, 2026, the last at 3:12 PM"). On the **Record** page, **Who can see it** offers *Only me* (as
-  it starts every time), or one of the person's groups as viewers or as editors: the teams first,
-  then their other groups, and the users group last, as "Everyone with a login here" (the admins
-  group isn't offered: admins open every meeting anyway, and its owner is shown). Two groups of one
-  name, here and everywhere a group is named, are told apart by the group each is under ("ops
-  (/departments)"). The choice goes with the new stream (`sharing` in `POST /ui/api/streams`), and
-  counts from when the recording ends: until then the meeting is shared with nobody, and the words
-  beside the choice say so. When the recording ends, its page asks once more, "Who can see this
-  meeting?", with what was chosen: **Keep it**, or change it and **Save**. Somebody it was shared
-  with by name meanwhile keeps it whatever is chosen, and the page names them ("Only me and Grace
-  Example"). An admin's "People on this server" has **Meetings** for each person: their meetings by
-  date and length, without titles, each opening the meeting's page as an admin, which its owner is
-  then shown.
+  more, and shows nothing of it. Search finds words in shared meetings and in the person's teams'
+  libraries too, each opening its page there. **Share**, on a meeting's page for its owner and for
+  an admin, says how many it is shared with; its panel lists the people and groups with **Can view**
+  or **Can edit** and a way to take each off, and adds a person (the same search of the logins, and
+  Enter the same way; a group is chosen with a click) or one of the person's own groups. Its owner
+  is shown the admins' visits to it: the latest under the date ("Opened by an admin: Boss Example,
+  Dec 18, 2026 · 3:12 PM"), and in the panel a line for each admin and day, with how many visits
+  ("Boss Example, 3 times on Dec 18, 2026, the last at 3:12 PM"). On the **Record** page, **Who can
+  see it** offers *Only me* (as it starts every time), or one of the person's groups as viewers or
+  as editors: the teams first, then their other groups, and the users group last, as "Everyone with
+  a login here" (the admins group isn't offered: admins open every meeting anyway, and its owner is
+  shown). Two groups of one name, here and everywhere a group is named, are told apart by the group
+  each is under ("ops (/departments)"). The choice goes with the new stream (`sharing` in
+  `POST /ui/api/streams`), and counts from when the recording ends: until then the meeting is shared
+  with nobody, and the words beside the choice say so. When the recording ends, its page asks once
+  more, "Who can see this meeting?", with what was chosen: **Keep it**, or change it and **Save**.
+  Somebody it was shared with by name meanwhile keeps it whatever is chosen, and the page names them
+  ("Only me and Grace Example"). Above it, **Where it goes** offers *My Library* or one of the
+  person's teams' libraries (`#/?team=<id>`, from a team's list, chooses that team): a meeting
+  recorded into a team's library is the team's from the start and never in the person's own Library
+  (`team` in `POST /ui/api/streams`), so **Who can see it** isn't asked, nor is the question as it
+  ends, and its page opens at the team's address. An admin's "People on this server" has
+  **Meetings** for each person: their meetings by date and length, without titles, each opening the
+  meeting's page as an admin, which its owner is then shown.
 - Dark unless chosen otherwise: the button in the top bar switches between dark, light and the
   system's setting, and the browser keeps the choice (Keycloak's sign-in pages in AudioCool's look
   read it too, where they are at the app's address). Works at phone width.

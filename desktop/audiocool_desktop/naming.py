@@ -213,6 +213,57 @@ def clean(raw: Any) -> dict | None:
     return kept if any(kept.values()) else None
 
 
+def settled(sidecar: dict, resolved: dict[int, dict], now: int, recorder: str | None = None) -> bool:
+    """Makes a meeting's names its own, as they are (``resolved``: each voice's, as resolve gives
+    them, for the meeting as it is now), for a meeting that goes to a library that isn't the one
+    whose voice library named it (into a team's, or out of one: sharing.py): no name given stays
+    linked to a person of a voice library (``person``), a name given through a share is a name
+    given like any other, each name a voiceprint gave is kept as a name given, from the voiceprint,
+    and what matching against the voice library found (``voiceprint`` evidence, which names the
+    people it was set against) goes. The other sources' evidence stays: it is the meeting's own.
+    ``recorder``, where given, is what the voice on the microphone is called where the microphone's
+    evidence names nobody (it would else be RECORDER_LABEL, "you" to whoever opens it). Changes
+    the sidecar in place; whether it changed."""
+    names = sidecar.get("names")
+    if not isinstance(names, dict):
+        return False
+    changed = False
+    given = names.get("given") if isinstance(names.get("given"), dict) else None
+    for entry in given.values() if given is not None else ():
+        if not isinstance(entry, dict):
+            continue
+        for key in ("person", "via", "was"):
+            if key in entry:
+                del entry[key]
+                changed = True
+    for voice, found in resolved.items():
+        source = str(found.get("source") or "")
+        if found.get("name") and source != YOU and VOICEPRINT in source.split("+"):
+            if given is None:
+                given = names["given"] = {}
+            given[str(voice)] = {"name": found["name"], "at": now, "from": VOICEPRINT}
+            changed = True
+    evidence = names.get("evidence")
+    for sources in evidence.values() if isinstance(evidence, dict) else ():
+        if isinstance(sources, dict):
+            if sources.pop(VOICEPRINT, None) is not None:
+                changed = True
+            mic = sources.get(MICROPHONE)
+            if recorder and isinstance(mic, dict) and not clean_name(mic.get("name")):
+                mic["name"] = recorder
+                changed = True
+    for part in [part for part, found in list(names.items()) if isinstance(found, dict) and not found]:
+        del names[part]
+    if isinstance(evidence, dict):
+        for rec_id in [rec_id for rec_id, sources in evidence.items() if isinstance(sources, dict) and not sources]:
+            del evidence[rec_id]
+        if not evidence:
+            names.pop("evidence", None)
+    if not names:
+        del sidecar["names"]
+    return changed
+
+
 # ---------------------------------------------------------------------------------------------
 # Claims: what each machine source says, from its measurements
 

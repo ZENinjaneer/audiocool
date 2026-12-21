@@ -182,7 +182,7 @@ def test_the_trail_has_a_line_for_each_admin_and_day():
     assert words == "Opened by an admin: Boss Example, 3 times on 2026-12-18, the last at 15:12 (and 3 times before)"
     # The panel says what it lists: the visits (the server writes down one for each), a line for each admin and day.
     app = (STATIC / "app.js").read_text()
-    assert "html`<li>${trailLine(x)}</li>`" in app and "Their visits to yours are listed here, one line for each admin and day with how many times.</p>" in app
+    assert "html`<li>${trailLine(x)}</li>`" in app and "Their visits to ${teamOf() ? 'the team\\'s' : 'yours'} are listed here, one line for each admin and day with how many times.</p>" in app
 
 
 def test_who_can_see_it_as_a_recording_is_set_up_and_as_it_ends():
@@ -411,8 +411,9 @@ def test_every_recording_starts_at_only_me():
     # What was chosen for the recording that ended goes with it (its page asks again); the next
     # one starts at only me, whether the last was stopped or failed.
     record = (STATIC / "record.js").read_text()
-    code = declaration(record, "async function stop(") + "\n" + declaration(record, "function fail(")
+    code = "\n".join(declaration(record, n) for n in ("async function stop(", "function fail(", "function recordedHash("))
     program = f"""'use strict';
+const sessionHash = (sid, shared) => (shared ? `#/shared/${{shared.space}}/${{sid}}` : `#/session/${{sid}}`);
 const rec = {{ state: 'recording', stream: {{ sessionId: 'S1' }}, sharing: 'viewer /audiocool-teams/research', sharedAs: 'viewer /audiocool-teams/research', screen: null }};
 const asked = [];
 const later = async () => {{}}, nothing = () => {{}};
@@ -534,20 +535,28 @@ def test_who_said_a_line_is_its_owners_to_say_and_its_words_an_editors_to_correc
 
 
 def test_what_goes_by_the_owners_voice_library_is_offered_to_the_owner_alone():
-    # Transcribing (again), telling the voices apart, reading the screen again, the names to
-    # confirm and the question "who is this?" in the transcript: each where ``match`` is, and
-    # what a click would send refused before it is sent (tools/sharing_check.py sees an
-    # editor's page in Chrome).
+    # Transcribing (again), telling the voices apart and reading the screen again: each where
+    # ``rerun`` is (its owner, and in a team's library everybody on the team:
+    # test_library_pages.py); the names to confirm and the question "who is this?" in the
+    # transcript where ``match`` is (its owner alone); and what a click would send refused before
+    # it is sent (tools/sharing_check.py sees an editor's page, and a team member's, in Chrome).
     app = (STATIC / "app.js").read_text()
-    for gate in ("can.match && recs.length && transcribed ? html`${transcribeForm(true)}",
-                 "info.hasAudio && may().match ? (untouched ? transcribeForm(false)",
-                 "${match ? tellVoices(engine) : ''}", "speakerEngine().can && can.match ? html`<div class=\"row wrap\">${tellVoices(speakerEngine())}",
-                 "${can.match ? html`<button class=\"btn sm\" type=\"button\" id=\"read-screen\"",
+    for gate in ("can.rerun && recs.length && transcribed ? html`${transcribeForm(true)}",
+                 "info.hasAudio && may().rerun ? (untouched ? transcribeForm(false)",
+                 "${rerun ? tellVoices(engine) : ''}", "speakerEngine().can && can.rerun ? html`<div class=\"row wrap\">${tellVoices(speakerEngine())}",
+                 "${can.rerun ? html`<button class=\"btn sm\" type=\"button\" id=\"read-screen\"",
+                 "if (tb && may().rerun) tb.addEventListener('click'", "(reruns && !may().rerun)",
+                 "const reruns = 'tellVoices' in b.dataset || b.id === 'read-screen' || 'openTranscribe' in b.dataset;",
                  "const asks = (match ? toConfirm() : [])", "const asks = may().match ? toConfirm().length : 0;",
                  "${inTranscript && may().match ? w.suggestions.map(", "${also && match ? ", "${machine && match ? ",
                  "if (saysWho && !may().match) return true;", "(matches && !may().match)",
-                 "(b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))", "if (tb && may().match) tb.addEventListener('click'"):
+                 "const matches = b.dataset.accept != null || b.dataset.reject != null;",
+                 "(b.dataset.clear != null && !mayTakeBack(whoOf(b.dataset.clear), may()))"):
         assert gate in app, gate
+    # Nothing that runs a job again is gated by ``match`` any more, nor a suggestion by ``rerun``.
+    for gone in ("can.match && recs.length", "may().match ? (untouched", "${match ? tellVoices(", "can.match ? html`<button class=\"btn sm\" type=\"button\" id=\"read-screen\"",
+                 "if (tb && may().match)", "${rerun ? w.suggestions", "${also && rerun"):
+        assert gone not in app, gone
     named = app[app.index("const onLineName = (e) => {"):app.index("const onLineName = (e) => {") + 300]
     assert "if (!may().match) return;" in named
 

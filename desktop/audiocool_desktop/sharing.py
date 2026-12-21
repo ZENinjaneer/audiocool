@@ -46,6 +46,23 @@ with a person is found without reading every sidecar. Each space's library tells
 session it reads or writes, and of every session that goes (Library's ``watch``): so it is filled
 as the spaces are opened at the start and kept as they change. It only says where to look: what a
 request is answered rests on the session's own sidecar as it is at that request.
+
+A meeting may also be a team's: in the library of a team (spaces.py, a space of the team's own),
+moved there by its owner, or recorded or uploaded there. Everybody on the team (whose token names
+the team's group, as for a group share) is a ``MEMBER`` of it: they open it and change what is in
+it as an editor does, and may have it transcribed again, its voices told apart and who is who
+worked out again, which use the team's own voice library (it has none in this version), nobody
+else's. The team's owners (their token names its ``owners`` group) and the server's admins also
+manage it: delete it, move it out, and share it beyond the team, where it is shared as any other
+meeting. While it is being recorded only the person recording it, who added it, is a member of
+it. Its sidecar says who added it to the team and when (``TEAM``)::
+
+    "team": {"addedBy": {"subject": "<sub>", "username": "ada", "name": "Ada Example"},
+             "addedAt": 1790000000000, "namesFrom": "<the adder's space's key>"}
+
+``namesFrom`` is there only for a meeting recorded or uploaded into the team, until its first jobs
+are done: its voices are matched meanwhile against the voice library of the person who added it,
+as if it had been made in their space and moved (App, library.py's ``settle_names``).
 """
 
 from __future__ import annotations
@@ -54,7 +71,7 @@ import datetime
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 from .sessionfmt import BadInput
@@ -71,6 +88,15 @@ ROLES = (VIEWER, EDITOR)
 PERSON, GROUP = "person", "group"
 #: The roles a request has besides those: the meeting is theirs, or it is an admin's opening of it.
 OWNER, ADMIN = "owner", "admin"
+#: And for a meeting in a team's library, being on the team.
+MEMBER = "member"
+#: The roles by which a person reaches a meeting that isn't theirs, other than an admin's opening:
+#: a share's, or being on the team whose it is. Their search and their agents have these.
+REACHED = (VIEWER, EDITOR, MEMBER)
+#: Where a sidecar says who put the meeting in a team's library, and when (the module's docstring).
+TEAM = "team"
+#: A team's group of its owners, under the team's own (teams.py).
+OWNERS = "owners"
 #: The most shares a meeting has, and the longest a subject, a username or a name in one may be.
 MAX_SHARES = 200
 TEXT_MAX = 256
@@ -135,6 +161,29 @@ def _who(share: dict) -> tuple[str, str]:
     return (PERSON, share["subject"]) if share["kind"] == PERSON else (GROUP, share["path"])
 
 
+def share_key(share: Any) -> tuple[str, str]:
+    """Whom a share is with, ``(PERSON, subject)`` or ``(GROUP, path)``, of one a meeting has or
+    one a request names (``{"kind", "subject" | "path"}``, the path as checked takes it), for
+    finding it among a meeting's shares; BadInput for anything else."""
+    from .auth import SettingsError, normalize_group
+
+    kind = share.get("kind") if isinstance(share, dict) else None
+    if kind == PERSON:
+        subject = _text(share.get("subject"))
+        if subject is not None:
+            return PERSON, subject
+        raise BadInput("a person is shared with by their subject (the provider's sub for them)")
+    if kind == GROUP:
+        try:
+            path = normalize_group(share["path"]) if isinstance(share.get("path"), str) else None
+        except SettingsError:
+            path = None
+        if path is not None and _path(path):
+            return GROUP, path
+        raise BadInput("a group is shared with by its full path, such as /audiocool-teams/research")
+    raise BadInput(f'a share\'s kind is "{PERSON}" or "{GROUP}"')
+
+
 def role_of(shares: Iterable[dict], subject: str, groups: Iterable[str]) -> tuple[str, str] | None:
     """What ``shares`` (well formed: shares_of) let the person ``subject``, in ``groups`` (as their
     token names them), do: the role and what it is by (PERSON, or the group's path). An editor's
@@ -161,11 +210,13 @@ def role_of(shares: Iterable[dict], subject: str, groups: Iterable[str]) -> tupl
 
 @dataclass(frozen=True)
 class Access:
-    """What a request may do with a meeting: its ``role`` (OWNER, EDITOR, VIEWER, or ADMIN for an
-    admin's opening of one that isn't theirs or shared with them), what that is by (``via``:
-    PERSON, a group's path, or None for the owner and an admin), the key of the space the meeting
-    is in and whose that is (``owner``: their username and name), and whether it may change what
-    is in the meeting (``edit``) and delete it or change its sharing (``manage``)."""
+    """What a request may do with a meeting: its ``role`` (OWNER, EDITOR, VIEWER, MEMBER of the
+    team whose it is, or ADMIN for an admin's opening of one that isn't theirs or shared with
+    them), what that is by (``via``: PERSON, a group's path, the team's path for a member, or None
+    for the owner and an admin), the key of the space the meeting is in and whose that is
+    (``owner``: their username and name; a team's: no username, the team's name), whether it may
+    change what is in the meeting (``edit``) and delete it or change its sharing (``manage``), and
+    for a meeting in a team's library, the team (``team``: its id, name and path)."""
 
     role: str
     via: str | None
@@ -173,11 +224,48 @@ class Access:
     owner: dict
     edit: bool
     manage: bool
+    team: Any = field(default=None, compare=False)
 
     def shown(self) -> dict:
-        """As the meeting's answer gives it (``access``)."""
-        return {"role": self.role, "owner": dict(self.owner), "via": self.via, "space": self.space, "mayEdit": self.edit,
-                "mayManage": self.manage}
+        """As the meeting's answer gives it (``access``); ``team`` only for a team's meeting."""
+        found = {"role": self.role, "owner": dict(self.owner), "via": self.via, "space": self.space, "mayEdit": self.edit,
+                 "mayManage": self.manage}
+        if self.team is not None:
+            found["team"] = dict(self.team)
+        return found
+
+
+def team_record(sidecar: Any) -> dict | None:
+    """Who put a meeting in a team's library and when, as its sidecar says (``TEAM``); None where
+    it says nothing of that. Only the parts that are well formed."""
+    found = sidecar.get(TEAM) if isinstance(sidecar, dict) else None
+    if not isinstance(found, dict):
+        return None
+    by = found.get("addedBy")
+    out: dict[str, Any] = {"addedBy": {k: by.get(k) for k in ("subject", "username", "name")} if isinstance(by, dict)
+                           and isinstance(by.get("subject"), str) else None,
+                           "addedAt": found.get("addedAt") if isinstance(found.get("addedAt"), int) else None}
+    if isinstance(found.get("namesFrom"), str) and found["namesFrom"]:
+        out["namesFrom"] = found["namesFrom"]
+    return out
+
+
+def added(who: Any, names_from: str | None = None, now: int | None = None) -> dict:
+    """The record (``TEAM``) of a meeting the person ``who`` (an auth.Identity) puts in a team's
+    library now; ``names_from``, for one they record or upload there, is their space's key."""
+    from .sessionfmt import now_ms
+
+    found: dict[str, Any] = {"addedBy": {"subject": who.subject, "username": who.username, "name": who.name},
+                             "addedAt": now_ms() if now is None else now}
+    if names_from:
+        found["namesFrom"] = names_from
+    return found
+
+
+def owns_team(groups: Iterable[str], path: str) -> bool:
+    """Whether the groups a token names make the person an owner of the team of ``path``: its
+    ``owners`` group, as teams.py has a team's owners."""
+    return f"{path.rstrip('/')}/{OWNERS}" in {g for g in groups if isinstance(g, str)}
 
 
 def recording(sidecar: Any) -> bool:
@@ -187,21 +275,59 @@ def recording(sidecar: Any) -> bool:
     return isinstance(streams, dict) and any(isinstance(s, dict) and s.get("state") == "live" for s in streams.values())
 
 
-def access(identity: Any, own: str, space: str, owner: dict, sidecar: Any) -> Access | None:
+def access(identity: Any, own: str, space: str, owner: dict, sidecar: Any, team: dict | None = None) -> Access | None:
     """What the person ``identity`` names, whose space is ``own``, may do with a meeting of the
     space ``space`` (whose is ``owner``) with that ``sidecar``; None where it is neither theirs nor
     shared with them, and they are no admin: they aren't to learn that it is there. A share made
     by the asker counts for nothing for them (only the owner needs none), and no share counts
-    while the meeting is being recorded (``recording``); an admin is then an admin opening it."""
+    while the meeting is being recorded (``recording``); an admin is then an admin opening it.
+    ``team``, for a meeting in a team's library, is the team as it is now (``id``, ``name``, and
+    ``path``: None where the team is gone): somebody on it is a MEMBER, and manages the meeting
+    if they own the team or are an admin (the module's docstring); while it is being recorded,
+    only whoever added it is."""
     if space == own:
         return Access(OWNER, None, space, owner, True, True)
-    theirs = [] if recording(sidecar) else [s for s in shares_of(sidecar) if s.get("by") != identity.subject]
+    live = recording(sidecar)
+    shown = None if team is None else {k: team.get(k) for k in ("id", "name", "path")}
+    path = team.get("path") if team is not None else None
+    if isinstance(path, str) and path.startswith("/") and on_team(identity.groups, path):
+        record = team_record(sidecar)
+        adder = (record.get("addedBy") or {}).get("subject") if record else None
+        if not live or (adder is not None and adder == identity.subject):
+            return Access(MEMBER, path, space, owner, True, bool(identity.admin) or owns_team(identity.groups, path), shown)
+    theirs = [] if live else [s for s in shares_of(sidecar) if s.get("by") != identity.subject]
     found = role_of(theirs, identity.subject, identity.groups)
     if found is not None:
         role, via = found
-        return Access(role, via, space, owner, role == EDITOR, bool(identity.admin))
+        return Access(role, via, space, owner, role == EDITOR, bool(identity.admin), shown)
     if identity.admin:
-        return Access(ADMIN, None, space, owner, False, True)
+        return Access(ADMIN, None, space, owner, False, True, shown)
+    return None
+
+
+def on_team(groups: Iterable[str], path: str) -> bool:
+    """Whether the groups a token names put the person on the team (or in the group) of
+    ``path``: in its group or one under it (auth.in_group), as a group share counts."""
+    from .auth import SettingsError, in_group
+
+    try:
+        return in_group(tuple(g for g in groups if isinstance(g, str)), path)
+    except SettingsError:
+        return False
+
+
+def shared_by(sidecar: Any, identity: Any, via: str | None) -> str | None:
+    """The subject of whoever made the share that lets the person ``identity`` names into a
+    meeting (``via``: as Access has it, PERSON or a group's path), for showing who shared it with
+    them; None where no share does (a member, an admin) or it doesn't say."""
+    if via is None:
+        return None
+    for share in shares_of(sidecar):
+        if share.get("by") == identity.subject:
+            continue
+        if via == PERSON and share["kind"] == PERSON and share["subject"] == identity.subject \
+                or via != PERSON and share["kind"] == GROUP and share["path"] == via:
+            return share.get("by") if isinstance(share.get("by"), str) else None
     return None
 
 
@@ -317,9 +443,11 @@ def opened(sidecar: Any, who: Any, now: float | None = None) -> list[dict] | Non
 
 def without(sidecar: dict) -> dict:
     """A sidecar that came with an import, without whom its session was shared with or who opened
-    it: what a meeting is shared with is said by whoever imports it, for their own copy."""
+    it, nor who put it in a team's library: what a meeting is shared with is said by whoever
+    imports it, for their own copy."""
     sidecar.pop(SHARING, None)
     sidecar.pop(ADMIN_OPENS, None)
+    sidecar.pop(TEAM, None)
     return sidecar
 
 

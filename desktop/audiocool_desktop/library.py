@@ -39,8 +39,10 @@ Where a voice's picture is cut from its own tile (portraits.py) is kept there to
 same picture each time. A version that doesn't know it leaves it as it is.
 
 On a server people sign in to, the sidecar also says whose the session is (``owner``), whom it
-is shared with (``sharing``) and when an admin opened it (``adminOpens``), as sharing.py
-describes. Those are the space's own: an imported folder's are never taken with it.
+is shared with (``sharing``), when an admin opened it (``adminOpens``) and, in a team's library,
+who put it there and when (``team``), as sharing.py describes. Those are the space's own: an
+imported folder's are never taken with it. A session moved to another space's library
+(``move_to``) takes them with it, as that space's then.
 """
 
 from __future__ import annotations
@@ -103,6 +105,19 @@ class NotFound(LookupError):
 class Changed(BadInput):
     """What a change was asked of is not as it was when it was shown (a transcript's lines, cut or
     made again meanwhile); the API turns it into a 409 response, for the page to show it afresh."""
+
+
+class MovedRefused(Exception):
+    """A session can't be moved into another library as things are (Library.move_to): why, in
+    plain words, and the HTTP status to answer with (409 unless said)."""
+
+    def __init__(self, why: str, status: int = 409):
+        super().__init__(why)
+        self.status = status
+
+
+#: Sessions are moved from one library to another one at a time (Library.move_to).
+_MOVES = threading.Lock()
 
 
 def new_sidecar() -> dict:
@@ -1135,6 +1150,7 @@ class Library:
         self._import_lock = threading.Lock()  # media files are imported one at a time
         self._entries: dict[str, Entry] = {}
         self._by_folder: dict[Path, Entry] = {}
+        self._arriving: dict[str, int] = {}  # session id -> the phone's uploads into it going on (``arriving``)
         self._last_scan = 0.0
         self._probe = probe_duration
         self.root = Path(root)
@@ -1264,11 +1280,47 @@ class Library:
         atomic_write_text(folder / SIDECAR, json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n")
 
     def _own(self, sidecar: dict) -> bool:
-        """Records the library's owner in a sidecar (``owner``); whether that changed it."""
+        """Records the library's owner in a sidecar (``owner``); whether that changed it. In a
+        person's library a team's record of who added the meeting (sharing.TEAM) goes: one there
+        was left by a move into a team's library or out of one that stopped half-way, or came
+        with a copy of a team's meeting, and it is no record of this library's."""
+        changed = False
+        if self.owner is not None and "subject" in self.owner and sharing.TEAM in sidecar:
+            del sidecar[sharing.TEAM]
+            changed = True
         if self.owner is None or sidecar.get(OWNER) == self.owner:
-            return False
+            return changed
         sidecar[OWNER] = dict(self.owner)
         return True
+
+    @contextlib.contextmanager
+    def arriving(self, session_id: str):
+        """While a file the phone sends is arriving in a session's folder (PUT .../files/{name}):
+        the session isn't moved to another library meanwhile (Spaces.move asks ``still_arriving``),
+        which would leave the file behind. NotFound where the session isn't here (any more)."""
+        with self._lock:
+            self.require(session_id)
+            self._arriving[session_id] = self._arriving.get(session_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                left = self._arriving.pop(session_id, 1) - 1
+                if left > 0:
+                    self._arriving[session_id] = left
+
+    def still_arriving(self, entry: Entry) -> bool:
+        """Whether a session's audio is still on its way from the phone: a file of it is arriving
+        (``arriving``), or a recording it has is without its audio here (sent by the phone ahead
+        of its audio, or still being recorded there)."""
+        with self._lock:
+            return bool(self._arriving.get(entry.id)) or any(entry.audio_file(rec) is None for rec in entry.session.get("recordings", []))
+
+    def holds(self, session_id: str) -> bool:
+        """Whether the library has a session of the id ``session_id``, as it last read its folder
+        (without reading it again)."""
+        with self._lock:
+            return session_id in self._entries
 
     def _write(self, folder: Path, base: dict, sidecar: dict, sidecar_changed: bool = True) -> Entry:
         """Saves a session (phone data + sidecar) and regenerates notes.md."""
@@ -1894,13 +1946,16 @@ class Library:
         keep the name as a plain one, and what matching found of them is dropped."""
         return self._each_person_mention(person, lambda record: record.pop("person", None), keep_matches=False)
 
-    def rename_recorder(self, name: str | None, before: str | None = None) -> int:
+    def rename_recorder(self, name: str | None, before: str | None = None, here: str | None = None) -> int:
         """The name set for the person who records meetings from the browser has changed from
         ``before`` to ``name`` (``None``: none, naming.RECORDER_LABEL): the voices the microphone
         says are that person's are called by it from now on, in every session. So is a voice
         whose suggestion from the microphone was accepted under the old name. A voice said not
         to be the person under the old name is said not to be them under the new one too. A
-        name given to a voice by hand stays as it is. Returns how many sessions changed."""
+        name given to a voice by hand stays as it is. ``here``, on a server people sign in to,
+        is the key of the library's space: a recording another space's person recorded (its
+        stream's ``recorder``, a meeting moved here) keeps its recorder's name. Returns how many
+        sessions changed."""
         name, before = naming.clean_name(name) or None, naming.clean_name(before) or None
         old, new = before or naming.RECORDER_LABEL, name or naming.RECORDER_LABEL
         count = 0
@@ -1912,7 +1967,9 @@ class Library:
                 sidecar = copy.deepcopy(entry.sidecar)
                 names = naming.section(sidecar)
                 hit = False
-                for sources in names["evidence"].values():
+                for rec_id, sources in names["evidence"].items():
+                    if here is not None and (entry.stream_info(rec_id) or {}).get("recorder") not in (None, here):
+                        continue
                     heard = sources.get(naming.MICROPHONE)
                     if heard is not None and (naming.clean_name(heard.get("name")) or None) != name:
                         heard.pop("name", None)
@@ -2133,6 +2190,77 @@ class Library:
             self.set_sharing(session_id, kept)
             return len(shares) - len(kept)
 
+    # -- moving a session to another space's library (spaces.py: into a team's, or out of one) --
+
+    def move_to(self, session_id: str, other: Library, change: Callable[[dict, Entry], dict],
+                check: Callable[[Entry], None] | None = None, arrived: Callable[[dict], dict] | None = None,
+                then: Callable[[], Any] | None = None) -> Entry:
+        """Moves a session into the library ``other`` (another space's, on the same volume) and
+        returns it as ``other`` has it. ``check(entry)`` first, which raises MovedRefused where it
+        isn't to be moved as things are: it is asked with both libraries' locks held, so nothing
+        it looks at in the session changes before the move. Its sidecar is made what
+        ``change(sidecar, entry)`` makes of a copy of it, written here first, with session.json
+        and notes.md to match; then its folder is renamed into ``other``'s, which reads it as its
+        own (its ``owner`` written then), and its sidecar there is made what ``arrived(sidecar)``
+        makes of a copy of it: what belongs to the library it goes to alone. So a move stopped
+        half-way leaves the session here with only ``change``'s, or there without ``arrived``'s,
+        and never there unchanged; one whose folder can't be renamed is put back as it was.
+        ``then()``, once the folder has been renamed, before the locks go, even where reading it
+        there fails (the session's jobs follow it). ``watch`` is told of it going from here and
+        coming there. NotFound where it isn't here, MovedRefused where ``other`` has a session of
+        its id already. Moves are made one at a time (two libraries' locks are held)."""
+        with _MOVES, self._lock, other._lock:
+            entry = self.require(session_id)
+            if check is not None:
+                check(entry)
+            if other.get(session_id) is not None:
+                raise MovedRefused("that library has a meeting of that id already")
+            before = copy.deepcopy(entry.sidecar)
+            sidecar = change(copy.deepcopy(entry.sidecar), entry)
+            entry = self._write(entry.folder, self._base(entry), sidecar)
+            name, n = entry.folder.name, 2
+            target = other.root / name
+            while target.exists():
+                target = other.root / f"{name}-{n}"
+                n += 1
+            try:
+                os.rename(entry.folder, target)
+            except OSError:
+                self._write(entry.folder, self._base(entry), before)
+                raise
+            try:
+                self._entries.pop(session_id, None)
+                self._by_folder.pop(entry.folder, None)
+                self._tell(session_id, None)
+                moved = other._load(target)
+                if moved is None or moved.id != session_id:
+                    # (Read as it was written a moment ago: only a disk gone bad gets here.)
+                    raise RuntimeError(f"{target.name} couldn't be read after its move")
+                if arrived is not None:
+                    moved = other._write_own(moved, arrived(copy.deepcopy(moved.sidecar)))
+                other._remember(moved)
+                return moved
+            finally:
+                if then is not None:
+                    then()
+
+    def settle_names(self, session_id: str, recorder: str | None = None) -> bool:
+        """For a meeting recorded or uploaded into a team's library, once its first jobs are done:
+        its names are kept as they are (naming.settled, as on a move), and the voice library of
+        whoever added it names it no more (the team record's ``namesFrom`` goes). ``recorder`` is
+        what the voice on the microphone is called where nothing else names it. Whether anything
+        changed."""
+        with self._lock:
+            entry = self.get(session_id)
+            record = sharing.team_record(entry.sidecar) if entry is not None else None
+            if record is None or not record.get("namesFrom"):
+                return False
+            sidecar = copy.deepcopy(entry.sidecar)
+            naming.settled(sidecar, entry.who(), fmt.now_ms(), recorder=recorder)
+            sidecar[sharing.TEAM].pop("namesFrom", None)
+            self._write(entry.folder, self._base(entry), sidecar)
+            return True
+
     def note_admin_open(self, session_id: str, who: Any, now: float) -> float:
         """Writes down an admin's opening of a session at ``now`` (seconds since 1970), unless
         their last one written down is from less than sharing.OPEN_EVERY_S before; ``who`` is the
@@ -2154,7 +2282,7 @@ class Library:
     # and in what form, and whether the stream is still running ("live") or has ended.
 
     def start_recording(self, session_id: str | None, stream: dict, title: str | None = None,
-                        shares: list[dict] | None = None) -> tuple[Entry, dict]:
+                        shares: list[dict] | None = None, team: dict | None = None) -> tuple[Entry, dict]:
         """Adds a recording that is about to arrive as a stream, to ``session_id`` or else to a
         new session; returns the session and the recording.
 
@@ -2163,6 +2291,7 @@ class Library:
         form) is kept in the sidecar under ``streams`` with the state ``live`` until the stream
         ends, which is how a recording that a stopped server left unfinished is found again.
         A new session is shared as ``shares`` say (set_sharing); one that is there keeps its own.
+        ``team``, for a new session in a team's library, is who added it (sharing.TEAM).
         """
         now = fmt.now_ms()
         with self._lock:
@@ -2179,6 +2308,8 @@ class Library:
                 sidecar = new_sidecar()
                 if shares:
                     sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
+                if team:
+                    sidecar[sharing.TEAM] = copy.deepcopy(team)
             else:
                 entry = self.require(session_id)
                 folder, base, sidecar = entry.folder, self._base(entry), copy.deepcopy(entry.sidecar)
@@ -2328,7 +2459,7 @@ class Library:
 
     # -- importing --------------------------------------------------------------------------
 
-    def import_folder(self, src: Path, shares: list[dict] | None = None) -> str:
+    def import_folder(self, src: Path, shares: list[dict] | None = None, team: dict | None = None) -> str:
         """Imports one session folder in the backup layout. Returns 'added', 'updated' or 'unchanged'.
 
         The newer copy of the session (by updatedAt) wins, files included: audio and photos the
@@ -2336,7 +2467,9 @@ class Library:
         when the imported copy is the newer one. Transcripts made on the desktop are kept (unless
         the audio they were made from is replaced by a recording of a different length).
         A session the import adds is shared as ``shares`` say (set_sharing); whom the folder's
-        own sidecar says it was shared with doesn't come with it.
+        own sidecar says it was shared with doesn't come with it. ``team``, for a team's library,
+        is who adds it (sharing.TEAM): a session it adds there has its names made its own
+        (naming.settled), as nothing of anybody's voice library goes into a team's.
         """
         src = Path(src)
         try:
@@ -2401,6 +2534,11 @@ class Library:
                     base, status, target = session, "added", folder
                     if shares:
                         sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
+                    if team:
+                        sidecar[sharing.TEAM] = copy.deepcopy(team)
+                        sidecar[sharing.TEAM].pop("namesFrom", None)
+                        found = Entry(id=session["id"], folder=folder, session=merge(session, sidecar), sidecar=sidecar)
+                        naming.settled(sidecar, found.who(), fmt.now_ms())
                 else:
                     sidecar, target = copy.deepcopy(entry.sidecar), entry.folder
                     if session.get("updatedAt", 0) > entry.session.get("updatedAt", 0):
@@ -2429,16 +2567,17 @@ class Library:
             with contextlib.suppress(OSError):
                 (folder / SLIDES_DIR).rmdir()  # made for pictures that weren't taken after all; only if it is empty
 
-    def import_tree(self, src: Path, max_depth: int = 3, shares: list[dict] | None = None) -> dict:
+    def import_tree(self, src: Path, max_depth: int = 3, shares: list[dict] | None = None, team: dict | None = None) -> dict:
         """Imports every session folder found under ``src`` (a backup folder, or one session);
-        those it adds are shared as ``shares`` say."""
+        those it adds are shared as ``shares`` say, and in a team's library are added by ``team``
+        (import_folder)."""
         src = Path(src).expanduser()
         if not src.is_dir():
             raise BadInput(f"{src} is not a folder")
         result: dict[str, Any] = {"added": 0, "updated": 0, "unchanged": 0, "errors": [], "sessions": []}
         for folder in _session_folders(src, max_depth):
             try:
-                status = self.import_folder(folder, shares=shares)
+                status = self.import_folder(folder, shares=shares, team=team)
                 result[status] += 1
                 result["sessions"].append({"folder": folder.name, "status": status})
             except Exception as e:  # noqa: BLE001 - report it and go on with the other sessions
@@ -2449,7 +2588,7 @@ class Library:
         return result
 
     def import_media(self, src: Path, name: str | None = None, modified_ms: int | None = None, move: bool = False,
-                     shares: list[dict] | None = None) -> tuple[Entry, bool]:
+                     shares: list[dict] | None = None, team: dict | None = None) -> tuple[Entry, bool]:
         """Makes a session of an audio or video file; returns it, and whether it is new.
 
         The session is what the phone would have sent had it made the recording: one recording,
@@ -2459,7 +2598,8 @@ class Library:
         media.py) and, for a video, what is kept of its picture (``screen``, see screen.py). A
         file imported before (same SHA-256) gives the session it made then, as it is.
         ``move`` lets a temporary ``src`` be moved into the library instead of copied. A new
-        session is shared as ``shares`` say (set_sharing).
+        session is shared as ``shares`` say (set_sharing), and in a team's library says who added
+        it (``team``: sharing.TEAM).
         """
         src = Path(src)
         name = media.file_name(src.name if name is None else name)
@@ -2507,6 +2647,8 @@ class Library:
                     sidecar["screen"] = {rec["id"]: picture}
                 if shares:
                     sidecar[sharing.SHARING] = {"shares": copy.deepcopy(shares)}
+                if team:
+                    sidecar[sharing.TEAM] = copy.deepcopy(team)
                 with self._lock:
                     self._note_new_audio(sidecar, folder, rec, kept.duration_ms)
                     entry = self._write(folder, session, sidecar)

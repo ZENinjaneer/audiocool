@@ -259,10 +259,18 @@ with one of their groups, to read it or to change it too; only its owner and the
 delete it or change whom it is shared with, and each time an admin opens somebody's meeting, its
 owner is shown that they did ([Sharing a meeting](../desktop/README.md#sharing-a-meeting)). People
 can make teams on the Teams page and run their own, which the server keeps as the provider's groups
-([Teams](../desktop/README.md#teams)). A deployment can let people sign up themselves at its own
-email domains: each waits, seeing nothing of anybody's, until an admin lets them in from Settings
-› People, where a count beside the admin's account says how many wait
-([Sign-up](../desktop/README.md#sign-up)).
+([Teams](../desktop/README.md#teams)). Each team has a library of its own: a meeting moved there
+from somebody's Library, or recorded or uploaded straight into it, is the team's, and everybody on
+the team opens it and changes what is in it, while the team's owners and the server's admins also
+move it out again, share it beyond the team and delete it
+([Team libraries](../desktop/README.md#team-libraries)). In the Library, people tick meetings, or
+all of them at once, to share them with a person or a team, to stop sharing them with one, or to
+move them, and are told what was done and, for each meeting refused, why. "Shared with you" can be
+grouped by who shared each meeting or by the team it came through, and "Shared by you" lists a
+person's own meetings that are shared, under whom they are shared with. A deployment can let people
+sign up themselves at its own email domains: each waits, seeing nothing of anybody's, until an
+admin lets them in from Settings › People, where a count beside the admin's account says how many
+wait ([Sign-up](../desktop/README.md#sign-up)).
 
 ## Backup and sharing
 

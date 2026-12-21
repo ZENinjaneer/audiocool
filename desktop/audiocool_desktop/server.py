@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -81,10 +82,10 @@ from . import sessionfmt as fmt
 from .app import App, Busy
 from .channels import mic_has_meeting
 from .jobs import RECAP, SCREEN, SLIDES, SPEAKERS, TRANSCRIBE, VOICES
-from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Changed, Entry, NotFound
+from .library import HEAR, PHONE_MODEL, PHOTO_NAME, SLIDE_NAME, SLIDES_DIR, Changed, Entry, MovedRefused, NotFound
 from .engines.live import can_do_live
 from .search import search_entries
-from .streams import MAX_APPEND_S, MAX_OWN_STREAMS, MAX_STREAMS, PCM, Ahead, Conflict, Stream, check_capture, check_format, delivery
+from .streams import MAX_APPEND_S, MAX_OWN_STREAMS, MAX_STREAMS, PCM, Ahead, Conflict, OwnStreams, Stream, check_capture, check_format, delivery
 from .summaries import MAX_PROMPT_CHARS, MAX_TOKENS, MODEL_ID, MODEL_NAME, NoRoom
 from .sessionfmt import AUDIO_NAME, SESSION_ID, BadInput
 
@@ -949,6 +950,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     async def _missing(_: Request, exc: NotFound):
         return error(404, str(exc))
 
+    @api.exception_handler(MovedRefused)
+    async def _not_put(_: Request, exc: MovedRefused):
+        # (Nothing put into a team's library that is being deleted, or has been: Spaces.putting_into.)
+        return error(exc.status, str(exc))
+
     @api.exception_handler(Conflict)
     async def _conflict(_: Request, exc: Conflict):
         # A piece of a stream sent at the wrong offset: the sender carries on from the right one.
@@ -982,9 +988,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise NotFound(f"unknown session {sid}")
         return entry
 
-    def submit_jobs(entry: Entry, body: Any, admin: bool = False) -> list[dict]:
-        model, targets = transcription_asked(entry, body, admin)
-        return [app.jobs.submit(entry.id, r["id"], model) for r in targets]
+    def submit_jobs(entry: Entry, body: Any, admin: bool = False, into: App | None = None) -> list[dict]:
+        """Queues the transcription a request asks for (transcription_asked), as this space's
+        jobs, or ``into``'s: the App of the team's library a meeting was uploaded into, whose
+        default model it gets."""
+        into = into or app
+        model, targets = transcription_asked(entry, body, admin, default=into.registry.default_id)
+        return [into.jobs.submit(entry.id, r["id"], model) for r in targets]
 
     def is_admin(request: Request) -> bool:
         """Whether the request is an admin's of a server people sign in to (through the browser)."""
@@ -1004,16 +1014,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             raise BadInput(f"{spec.name} isn't on this server: an admin of the server can put it there")
         app.allow_fetch(spec.id)
 
-    def transcription_asked(entry: Entry, body: Any, admin: bool = False) -> tuple[str, list[dict]]:
+    def transcription_asked(entry: Entry, body: Any, admin: bool = False, default: str | None = None) -> tuple[str, list[dict]]:
         """The model and the recordings a request to transcribe asks for, checked. ``admin``:
-        it is an admin's, who may name a model the server doesn't have yet (model_on_server)."""
+        it is an admin's, who may name a model the server doesn't have yet (model_on_server).
+        ``default``: the model where it names none (this space's default where not given)."""
         if body is None:
             body = {}
         if not isinstance(body, dict):
             raise BadInput("expected a JSON object")
         model = body.get("model")
         if model is None:
-            model = app.registry.default_id
+            model = default or app.registry.default_id
         if not isinstance(model, str) or app.registry.get(model) is None:
             raise BadInput(f"unknown model {model!r}; see /api/v1/ping for the list")
         if body.get("model") is not None:
@@ -1041,54 +1052,94 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 targets.append(rec)
         return model, targets
 
-    def import_result(entry: Entry, created: bool, transcribe: bool) -> JSONResponse:
+    def import_result(entry: Entry, created: bool, transcribe: bool, into: Space | None = None) -> JSONResponse:
         """The answer to a media import: 201 with the new session's id and title, and the jobs
         queued to transcribe it with the default model, as if the phone had asked. A file the
-        library already has is a 200 with the session it made the first time, left as it is."""
-        jobs = submit_jobs(entry, None) if created and transcribe else []
+        library already has is a 200 with the session it made the first time, left as it is.
+        ``into``: the team's library it was uploaded into, whose jobs they are; the answer says
+        which space the session is in (``space``), through the web UI's routes signed in."""
+        there = into.app if into is not None else app
+        jobs = submit_jobs(entry, None, into=there) if created and transcribe else []
         if created:
             # A video's screen is read without asking, after the transcription, and its slides are
             # looked for. (The transcription itself has the voices told apart afterwards, where a
             # model for that is set up.)
-            app.queue_screen(entry.id)
-            app.queue_slides(entry.id)
+            there.queue_screen(entry.id)
+            there.queue_slides(entry.id)
+        if into is not None and into.team is not None and not there.jobs.active_for(entry.id, there.PICTURES_WAIT_FOR):
+            # Into a team's library with no first jobs: nobody's voice library names it, its adder's
+            # included (App.settle_names).
+            there.settle_names(entry.id)
         body = {"id": entry.id, "title": entry.session.get("title", ""), "created": created, "jobs": [queued_job(j) for j in jobs]}
+        if into is not None:
+            body["space"] = into.key
         return JSONResponse(body, status_code=201 if created else 200)
 
-    def asked_sharing(request: Request, asked: Any, before: list[dict] | None = None) -> list[dict]:
-        """The shares a request gives a meeting of this space's, checked (sharing.checked): the
-        person the request is from shares it, with the groups their token names or the page shows
-        them (sharing.sharable_groups), never the teams' parent, and it is this space's person's."""
-        who = identity_of(request)
-        parent = getattr(teams, "parent", None) if teams is not None else None
-        return sharing.checked(asked, who, space.profile["subject"], before or [],
-                               known=lambda subject: spaces.known(who.issuer, subject) if spaces is not None else None,
-                               groups=sharing.sharable_groups(who, teams), never=[parent] if isinstance(parent, str) else [])
+    def asked_sharing(request: Request, asked: Any, before: list[dict] | None = None, team: Any = None) -> list[dict]:
+        """The shares a request gives a meeting of this space's (or one made in the library of
+        ``team``, a teams.Team, which is nobody's), checked (checked_shares)."""
+        owner = None if team is not None else space.profile.get("subject")
+        return checked_shares(identity_of(request), teams, spaces, owner, asked, before or [])
 
-    def sharing_asked(request: Request, asked: Any) -> list[dict] | None:
+    def web_ui(request: Request) -> bool:
+        """Whether a request is signed in, through the web UI's routes: only those take what the
+        phone's don't (whom a meeting is shared with, the team it goes to), as anything else a
+        request says that the route doesn't know is taken for nothing there."""
+        return space is not None and request.scope["path"].startswith("/ui/api/")
+
+    def sharing_asked(request: Request, asked: Any, team: Any = None) -> list[dict] | None:
         """Whom the meetings a request makes (a stream's new session, an import's) are to be
         shared with, checked: on a server people sign in to, and through the web UI's routes.
         None where it says nothing of it. Elsewhere it is taken for nothing, as anything else a
-        request says that the route doesn't know: the phone's routes are as they were."""
-        if asked is None or space is None or not request.scope["path"].startswith("/ui/api/"):
+        request says that the route doesn't know: the phone's routes are as they were. In the
+        library of ``team`` (a teams.Team) only its owners and the server's admins share
+        beyond the team (anybody on it may ask for no share)."""
+        if asked is None or not web_ui(request):
             return None
-        return asked_sharing(request, asked)
+        shares = asked_sharing(request, asked, team=team)
+        if team is not None and shares:
+            who = identity_of(request)
+            if not (who.admin or sharing.owns_team(who.groups, team.path)):
+                raise StarletteHTTPException(403, "only the team's owners and admins share its meetings beyond the team")
+        return shares
 
-    def sharing_in_query(request: Request) -> list[dict] | None:
+    def sharing_in_query(request: Request, team: Any = None) -> list[dict] | None:
         """sharing_asked for an upload, whose sharing is in ``?sharing=`` (URL-encoded JSON, as
         the body of PUT /ui/api/sessions/{id}/sharing)."""
         text = request.query_params.get("sharing")
-        if text is None or space is None or not request.scope["path"].startswith("/ui/api/"):
+        if text is None or not web_ui(request):
             return None
         try:
             asked = json.loads(text)
         except ValueError as e:
             raise BadInput('sharing is JSON: {"shares": [{"kind": "person", "subject": "...", "role": "viewer"}, ...]}') from e
-        return sharing_asked(request, asked)
+        return sharing_asked(request, asked, team=team)
+
+    async def team_in_query(request: Request) -> Any:
+        """The team an upload is to go into (``?team=``, the team's id; team_named), through the
+        web UI's routes signed in, as a teams.Team; None where it names none."""
+        named = request.query_params.get("team")
+        if named is None or not web_ui(request):
+            return None
+        return (await run_in_threadpool(team_named, spaces, teams, identity_of(request), named, False))[1]
+
+    async def library_of(request: Request, team: Any) -> Space:
+        """The library of ``team`` (a teams.Team, as team_named found it), made the first time a
+        meeting goes into it, once what the request asks has been checked and what it sends has
+        arrived: a refused request makes none. Asked inside ``spaces.putting_into(team.id)``, so
+        that the team isn't deleted before the meeting is in."""
+        return await run_in_threadpool(spaces.team_space, identity_of(request).issuer, team)
+
+    def added_here(request: Request) -> dict:
+        """The team record of a meeting that the request's person records or uploads into a
+        team's library (sharing.added): named by their voice library until its first jobs are
+        done."""
+        return sharing.added(identity_of(request), names_from=space.key)
 
     async def receive_import(request: Request) -> Response:
         """Takes an uploaded audio or video file (the raw body) into the library as a session,
-        shared as ``?sharing=`` says (sharing_in_query) where it is a new one."""
+        shared as ``?sharing=`` says (sharing_in_query) where it is a new one, and made in the
+        library of the team ``?team=`` names (team_in_query), signed in, where it names one."""
         query = request.query_params
         name = media.file_name(query.get("name", ""))
         if not name:
@@ -1101,9 +1152,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if not (modified.isdecimal() and len(modified) <= 15 and int(modified) <= fmt.MAX_MS):
                 raise BadInput("modified must be a time in milliseconds")
             modified = int(modified)
-        shares = sharing_in_query(request)  # (checked before anything is received)
-        # Received next to the library's folders, so a file kept as it is only has to be renamed.
+        named = await team_in_query(request)
+        shares = sharing_in_query(request, team=named)  # (checked before anything is received)
+        # Received next to the library's folders (a team's library is beside its adder's), so a
+        # file kept as it is only has to be renamed.
         tmp = lib.root / f".import-{secrets.token_hex(6)}.part"
+        into = None
         try:
             try:
                 size = await receive_to_file(request, tmp, IMPORT_LIMIT)
@@ -1111,11 +1165,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 return Response(status_code=400)
             if size == 0:
                 raise BadInput("the request has no body: send the file's bytes")
-            entry, created = await run_in_threadpool(functools.partial(lib.import_media, tmp, name, modified_ms=modified, move=True,
-                                                                       shares=shares))
+            if named is None:
+                entry, created = await run_in_threadpool(functools.partial(lib.import_media, tmp, name, modified_ms=modified, move=True,
+                                                                           shares=shares))
+            else:
+                await run_in_threadpool(media.probe, tmp)  # (what isn't audio or video makes the team no library)
+                with spaces.putting_into(named.id):
+                    into = await library_of(request, named)
+                    entry, created = await run_in_threadpool(functools.partial(into.app.library.import_media, tmp, name, modified_ms=modified,
+                                                                               move=True, shares=shares, team=added_here(request)))
         finally:
             tmp.unlink(missing_ok=True)
-        return import_result(entry, created, transcribe in ("1", "true"))
+        return import_result(entry, created, transcribe in ("1", "true"), into=into or (space if web_ui(request) else None))
 
     # ---------------------------------------------------------------------------------------
     # Streams: recordings that arrive in pieces (streams.py). The phone API and the web UI's
@@ -1127,20 +1188,49 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     async def stream_create(request: Request):
         """Starts a stream. A new session may be shared from the start: ``"sharing"``, as the
-        body of PUT /ui/api/sessions/{id}/sharing (sharing_asked)."""
+        body of PUT /ui/api/sessions/{id}/sharing (sharing_asked). Signed in, through the web
+        UI's routes, it may be made in the library of a team the person is on: ``"team"``, the
+        team's id (team_named). The stream is theirs all the same (its routes are theirs, and
+        it counts among theirs), its meeting the team's, whose jobs it gets as it ends; the
+        answer says which space the meeting is in (``space``)."""
         body = await read_json(request)
         rate, channels, source, sid, title, roles = check_format(body)
-        shares = sharing_asked(request, body.get("sharing"))
+        named = body.get("team") if web_ui(request) else None
+        if named is not None and sid is not None:
+            raise BadInput('"team" and "sessionId" together: a recording into a meeting that is there goes where that meeting is')
+        team = (await run_in_threadpool(team_named, spaces, teams, identity_of(request), named, False))[1] if named is not None else None
+        shares = sharing_asked(request, body.get("sharing"), team=team)
         if sid is not None and shares is not None:
             raise BadInput("a recording into a meeting that is there leaves whom it is shared with as it is: "
                            "PUT /ui/api/sessions/{id}/sharing changes that")
         if sid is not None:
             entry_or_404(sid)
-        stream = await run_in_threadpool(functools.partial(app.streams.create, rate, channels, source, sid, title, roles, shares=shares))
-        return JSONResponse(app.streams.state(stream), status_code=201)
+        into = None
+        if team is None:
+            stream = await run_in_threadpool(functools.partial(app.streams.create, rate, channels, source, sid, title, roles, shares=shares))
+        else:
+            app.streams.manager.room_for(space.key)  # (a stream refused makes the team no library)
+            with spaces.putting_into(team.id):
+                into = await library_of(request, team)
+                # The person's stream, made in the team's library and queued for the team's jobs.
+                theirs = OwnStreams(app.streams.manager, space.key, into.app.library, into.app._queue_stream, lambda: app.config.keep_screen)
+                stream = await run_in_threadpool(functools.partial(theirs.create, rate, channels, source, None, title, roles, shares=shares,
+                                                                   team=added_here(request)))
+        state = app.streams.state(stream)
+        if web_ui(request):
+            state["space"] = (into or space).key
+        return JSONResponse(state, status_code=201)
 
-    def stream_list():
-        return {"streams": [s.info() for s in app.streams.all() if s.closed is None]}
+    def stream_list(request: Request):
+        """The streams that are running. Signed in, through the web UI's routes, each says which
+        space its meeting is in (``space``): a team's library, for one recorded into it."""
+        streams = [s for s in app.streams.all() if s.closed is None]
+        found = [s.info() for s in streams]
+        if web_ui(request):
+            for info, stream in zip(found, streams):
+                info["space"] = space.key if stream.library is lib else next(
+                    (t.key for t in (spaces.teams() if spaces is not None else ()) if t.app.library is stream.library), None)
+        return {"streams": found}
 
     def stream_get(stream_id: str, request: Request):
         return app.streams.state(app.streams.get(stream_id), lines_held(request))
@@ -1279,6 +1369,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         # corrected in desktop 1.1.0 (which kept the old offsets) and would be refused on every sync.
         session = fmt.validate_session(body["session"], expected_id=sid, repair_timing=True)
         files = fmt.validate_files(body.get("files", {}))
+        if spaces is not None and space is not None and not lib.holds(sid) and await run_in_threadpool(spaces.moved_away, space, sid):
+            # Moved into a team's library (Spaces.move): sent again, it isn't made afresh here as a
+            # second copy. To the phone it is a session the desktop doesn't have.
+            raise NotFound(f"unknown session {sid}: it has been moved to a team's library")
         needed = await run_in_threadpool(lib.put_session, session, files)
         app.queue_talkover(sid)  # the phone's transcript or its speaker turns may be others
         return {"needed": needed}
@@ -1305,11 +1399,16 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if name not in known:
             raise NotFound(f"{name} is not a file of this session")
         tmp = entry.folder / f".{name}.{secrets.token_hex(6)}.part"
+        arrival = lib.arriving(sid)  # (not moved to another library meanwhile: Spaces.move)
+        await run_in_threadpool(arrival.__enter__)
         try:
-            await receive_to_file(request, tmp)
-        except ClientDisconnect:
-            return Response(status_code=400)
-        await run_in_threadpool(lib.commit_photo if is_photo else lib.commit_audio, sid, name, tmp)
+            try:
+                await receive_to_file(request, tmp)
+            except ClientDisconnect:
+                return Response(status_code=400)
+            await run_in_threadpool(lib.commit_photo if is_photo else lib.commit_audio, sid, name, tmp)
+        finally:
+            await run_in_threadpool(arrival.__exit__, None, None, None)
         return Response(status_code=204)
 
     @api.post("/api/v1/sessions/{sid}/transcribe", status_code=202)
@@ -1429,11 +1528,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/sessions")
     def ui_sessions():
+        """The sessions of the library, newest first. Signed in, each with whom it is shared
+        with (``shares``, as GET /ui/api/sessions/{id}/sharing gives them), for the page's list
+        of what its person has shared."""
         entries = sorted(lib.entries(), key=lambda e: e.session.get("createdAt", 0), reverse=True)
         jobs_by_session: dict[str, list[dict]] = {}
         for j in reversed(app.jobs.all(limit=500)):
             jobs_by_session.setdefault(j["sessionId"], []).append(j)
-        return {"sessions": [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries], "library": str(lib.root) if shows_folders else None}
+        found = [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries]
+        if space is not None:
+            for summary, e in zip(found, entries):
+                summary["shares"] = sharing.shares_of(e.sidecar)
+        return {"sessions": found, "library": str(lib.root) if shows_folders else None}
 
     def known_names() -> list[str]:
         """Names to offer when a voice is named: the people of the voice library, and every
@@ -1626,10 +1732,14 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "talkover": over,
         }
         if space is not None:
-            # What the asker may do with it: {"role", "owner", "via", "space", "mayEdit", "mayManage"}.
+            # What the asker may do with it: {"role", "owner", "via", "space", "mayEdit", "mayManage"},
+            # and in a team's library its team. The admins' openings are shown to its owner, and
+            # a team's meeting's to the team's members.
             found["access"] = (view or sharing.Access(sharing.OWNER, None, space.key, space.person, True, True)).shown()
-            if view is None:
+            if view is None or view.role == sharing.MEMBER:
                 found["adminOpens"] = sharing.opens_of(entry.sidecar)
+            # Who put it in a team's library, and when (null in a person's).
+            found["addedBy"], found["addedAt"] = added_shown(spaces, space.profile.get("issuer"), entry.sidecar)
         return found
 
     api.state.detail = ui_detail  # (for the agents of those this space's meetings are shared with: shared_entry)
@@ -1689,12 +1799,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     def shared_entries(request: Request) -> list[sharing.SharedEntry]:
         """The meetings of others that are shared with the person a request is from (sharer;
-        Spaces.shared_with), as their search and their agents have them beside their own
-        (sharing.SharedEntry). None on the single-user app."""
+        Spaces.shared_with), and those of the teams they are on, as their search and their agents
+        have them beside their own (sharing.SharedEntry). None on the single-user app."""
         if space is None or spaces is None:
             return []
         return [sharing.SharedEntry(entry, view, functools.partial(detail_in, there, entry.id, view))
-                for there, entry, view in spaces.shared_with(sharer(request), space.key)]
+                for there, entry, view in spaces.shared_with(sharer(request), space.key, teams=True)]
 
     def shared_entry(request: Request, meeting: str) -> sharing.SharedEntry | None:
         """One of those by its id there (``<space>/<session id>``); None where it is none of them."""
@@ -1702,7 +1812,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if space is None or spaces is None or not SESSION_ID.fullmatch(sid):
             return None
         found = spaces.access_to(sharer(request), space.key, key, sid)
-        if found is None or found[2].role not in sharing.ROLES:  # (theirs, or an admin's to open: not shared)
+        if found is None or found[2].role not in sharing.REACHED:  # (theirs, or an admin's to open: not shared)
             return None
         there, entry, view = found
         return sharing.SharedEntry(entry, view, functools.partial(detail_in, there, sid, view))
@@ -2151,15 +2261,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     @api.get("/ui/api/search")
     def ui_search(request: Request, q: str = "", limit: int = 300):
         """The search of every session (search.py). Signed in, of the meetings shared with the
-        asker too: a hit of one says so, ``shared: {space, role, via, owner}``, beside its own
-        ``sessionId`` (which opens at /ui/api/shared/{space}/{sessionId})."""
+        asker too, and those of their teams: a hit of one says so, ``shared: {space, role, via,
+        owner}`` (and ``team``, for a team's), beside its own ``sessionId`` (which opens at
+        /ui/api/shared/{space}/{sessionId})."""
         theirs = {e.id: e for e in shared_entries(request)}
         found = search_entries([*lib.entries(), *theirs.values()], q, limit=max(1, min(limit, 2000)))
         for hit in found["hits"]:
             shared = theirs.get(hit["sessionId"])
             if shared is not None:
                 view = shared.access
-                hit.update(sessionId=shared.entry.id, shared={"space": view.space, "role": view.role, "via": view.via, "owner": dict(view.owner)})
+                hit.update(sessionId=shared.entry.id, shared={"space": view.space, "role": view.role, "via": view.via, "owner": dict(view.owner),
+                                                              **({"team": dict(view.team)} if view.team is not None else {})})
         return found
 
     @api.get("/ui/api/jobs")
@@ -2180,6 +2292,15 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     @api.delete("/ui/api/jobs/{jid}")
     def ui_cancel(jid: str):
         if not app.jobs.cancel(jid):
+            raise NotFound("no such queued or running job")
+        return {"cancelled": jid}
+
+    @api.delete("/ui/api/sessions/{sid}/jobs/{jid}")
+    def ui_cancel_of(sid: str, jid: str):
+        """Cancels a queued or running job of the session ``sid``, as DELETE /ui/api/jobs/{jid}
+        does; reached on a team's meeting by those who may run its jobs again (SHARED_ROUTES)."""
+        job = app.jobs.get(jid)
+        if job is None or job.get("sessionId") != sid or not app.jobs.cancel(jid):
             raise NotFound("no such queued or running job")
         return {"cancelled": jid}
 
@@ -2234,15 +2355,32 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     @api.post("/ui/api/import/zip")
     async def ui_import_zip(request: Request):
         """A zip of a backup folder, or of sessions' folders; those it adds are shared as
-        ``?sharing=`` says (sharing_in_query)."""
-        shares = sharing_in_query(request)
+        ``?sharing=`` says (sharing_in_query), and made in the library of the team ``?team=``
+        names (team_in_query). Signed in, the answer says which space they are in (``space``)."""
+        named = await team_in_query(request)
+        shares = sharing_in_query(request, team=named)
         work = Path(tempfile.mkdtemp(prefix="audiocool-import-"))
+        into = None
         try:
             archive = work / "upload.zip"
             await receive_to_file(request, archive)
-            return await run_in_threadpool(_import_zip, lib, archive, work / "x", shares)
+            if named is None:
+                found = await run_in_threadpool(_import_zip, lib, archive, work / "x", shares)
+            else:
+                with spaces.putting_into(named.id):
+                    def into_team():
+                        # (Made once the zip has been found to have sessions in it: a refused one makes none.)
+                        nonlocal into
+                        into = spaces.team_space(identity_of(request).issuer, named)
+                        return into.app.library
+
+                    # (No jobs follow a zip's import: nobody's voice library names what it brings.)
+                    found = await run_in_threadpool(_import_zip, into_team, archive, work / "x", shares, sharing.added(identity_of(request)))
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        if space is not None:
+            found = {**found, "space": (into or space).key}
+        return found
 
     def summaries_status(request: Request) -> dict:
         """The summary model's status. Signed in, whether it is running and how long its last
@@ -2530,7 +2668,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if mine != before:
                 app.config.update(yourName=mine)
                 # The voices already taken for the person recording are called by it too.
-                await run_in_threadpool(lib.rename_recorder, mine, before)
+                await run_in_threadpool(lib.rename_recorder, mine, before, space.key if space is not None else None)
         if "library" in body:
             if not isinstance(body["library"], str) or not body["library"].strip():
                 raise BadInput("the library folder can't be empty")
@@ -2571,6 +2709,91 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     return api
 
 
+# -- the teams' libraries (spaces.py) -------------------------------------------------------------
+
+#: What a request naming a team is told while the provider can't be asked which team that is.
+TEAMS_SLOW = "teams can't be asked just now which team that is: try again shortly"
+#: The most meetings one request moves, or shares (POST /ui/api/move, /ui/api/sharing).
+MOST_AT_ONCE = 500
+
+
+def checked_shares(who: Any, teams: Any, spaces: Spaces | None, owner: str | None, asked: Any, before: list[dict]) -> list[dict]:
+    """The shares a request from the person ``who`` names (an auth.Identity) gives a meeting,
+    checked (sharing.checked): they share it, with the groups their token names or the page shows
+    them (sharing.sharable_groups), never the teams' parent, and it is the person ``owner``'s (a
+    subject; None for a team's library, which is nobody's: its shares are those beyond the team).
+    ``before``: its shares as they are."""
+    parent = getattr(teams, "parent", None) if teams is not None else None
+    return sharing.checked(asked, who, owner, before,
+                           known=lambda subject: spaces.known(who.issuer, subject) if spaces is not None else None,
+                           groups=sharing.sharable_groups(who, teams), never=[parent] if isinstance(parent, str) else [])
+
+
+def team_named(spaces: Spaces | None, teams: Any, who: Any, team_id: Any, make: bool = True) -> tuple[Space | None, Any]:
+    """The library of the team of the id ``team_id`` (its group's id, as the teams routes name a
+    team) that the person ``who`` names (an auth.Identity) is to put a meeting in, made the first
+    time with ``make`` (else None until it is), with the team as the provider has it now
+    (teams.Team): a team they are on by their token's groups, or any team for an admin. NotFound
+    ("no such team") for any other id, and while teams are off; 503 where the provider can't be
+    asked which team it is. It may wait on the provider: call it off the event loop."""
+    lookup = getattr(teams, "lookup", None) if teams is not None else None
+    if spaces is None or lookup is None or not isinstance(team_id, str):
+        raise NotFound("no such team")
+    try:
+        team = lookup(team_id)
+    except Exception as e:  # noqa: BLE001 - whatever went wrong, it can't be said which team it is
+        log.warning("The team %s can't be looked up now: %s", team_id[:40], e)
+        raise StarletteHTTPException(503, TEAMS_SLOW) from None
+    if team is None or not (who.admin or sharing.on_team(who.groups, team.path)):
+        raise NotFound("no such team")
+    return spaces.team_space(who.issuer, team, make=make), team
+
+
+def added_shown(spaces: Spaces | None, issuer: str | None, sidecar: Any) -> tuple[dict | None, int | None]:
+    """Who put a meeting in a team's library, and when (sharing.team_record), as the page shows
+    them: ``{"username", "name"}``, as their space here has them now (else as they were then),
+    and the time in ms; (None, None) where the sidecar says nothing of it (a person's meeting)."""
+    record = sharing.team_record(sidecar)
+    if record is None:
+        return None, None
+    by, shown = record.get("addedBy"), None
+    if by is not None:
+        known = spaces.known(issuer, by["subject"]) if spaces is not None and isinstance(issuer, str) else None
+        shown = {"username": (known or by).get("username"), "name": (known or by).get("name")}
+    return shown, record.get("addedAt")
+
+
+def meetings_asked(body: Any) -> list[dict]:
+    """The meetings a request to move or share many names, ``{"meetings": [{"space", "id"}, ...]}``:
+    each an object with a session's id and, but for one of the asker's own, its space's key."""
+    meetings = body.get("meetings") if isinstance(body, dict) else None
+    if not (isinstance(meetings, list) and 1 <= len(meetings) <= MOST_AT_ONCE
+            and all(isinstance(m, dict) and isinstance(m.get("id"), str) and isinstance(m.get("space"), (str, type(None)))
+                    for m in meetings)):
+        raise BadInput(f'say which meetings, 1 to {MOST_AT_ONCE}: {{"meetings": [{{"space": "<key>", "id": "<session id>"}}, ...]}}')
+    return meetings
+
+
+def refused_one(meeting: dict, status: int, why: str) -> dict:
+    """A refusal of one meeting of many, as POST /ui/api/move and /ui/api/sharing give it."""
+    return {"space": meeting["space"], "id": meeting["id"], "ok": False, "status": status, "error": why}
+
+
+def each_alone(meeting: dict, own: Space, one: Callable[[dict], dict], done: str) -> dict:
+    """What ``one`` does with one meeting of many (POST /ui/api/move, /ui/api/sharing), named
+    ``{"space", "id"}`` (the asker's own space, ``own``, where it names none): whatever goes
+    wrong with it is its result alone (HTTP's status, else a 500 that is logged), and the others
+    are seen to all the same. ``done`` is what was to be done with it ("moved", "shared")."""
+    meeting = {"space": meeting.get("space") or own.key, "id": meeting["id"]}
+    try:
+        return one(meeting)
+    except StarletteHTTPException as e:
+        return refused_one(meeting, e.status_code, str(e.detail) if e.detail else "error")
+    except Exception:  # noqa: BLE001 - one meeting's trouble isn't the others'
+        log.exception("Meeting %s/%s couldn't be %s", meeting["space"], meeting["id"], done)
+        return refused_one(meeting, 500, f"it couldn't be {done} just now: try again")
+
+
 def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=None) -> None:
     """The routes of a server people sign in to, behind its guard: what is shared with the person
     a request is from; an admin's, which say whose each space is and take its pairing code or
@@ -2588,13 +2811,197 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=No
     def shared_with_me(request: Request):
         """The meetings of others shared with the person the request is from, with the groups its
         token names, newest first: ``{"sessions": [{space, id, title, startedAt, durationMs,
-        owner: {username, name}, role, via}]}``, each of which opens at /ui/api/shared/{space}/{id}."""
-        found = spaces.shared_with(identity_of(request), request.state.space.key)
-        return {"sessions": [{"space": there.key, "id": entry.id, "title": entry.session.get("title", ""),
-                              "startedAt": entry.session.get("createdAt", 0),
-                              "durationMs": sum(entry.audio_duration_ms(r) for r in entry.session.get("recordings", [])),
-                              "owner": dict(view.owner), "role": view.role, "via": view.via}
-                             for there, entry, view in found]}
+        owner: {username, name}, role, via, sharedBy}]}``, each of which opens at
+        /ui/api/shared/{space}/{id}. ``sharedBy`` is who made the share that lets them in, as
+        their space here has them (null where it can't be said); a team's meeting shared with
+        them beyond the team says which team's it is (``team``). Those of the teams they are on
+        are in /ui/api/team-libraries, not here."""
+        who = identity_of(request)
+        found = []
+        for there, entry, view in spaces.shared_with(who, request.state.space.key):
+            by = sharing.shared_by(entry.sidecar, who, view.via)
+            known = spaces.known(who.issuer, by) if by else None
+            item = {"space": there.key, "id": entry.id, "title": entry.session.get("title", ""),
+                    "startedAt": entry.session.get("createdAt", 0),
+                    "durationMs": sum(entry.audio_duration_ms(r) for r in entry.session.get("recordings", [])),
+                    "owner": dict(view.owner), "role": view.role, "via": view.via,
+                    "sharedBy": {"username": known.get("username"), "name": known.get("name")} if known else None}
+            if view.team is not None:
+                item["team"] = dict(view.team)
+            found.append(item)
+        return {"sessions": found}
+
+    @api.post("/ui/api/sharing")
+    async def share_many(request: Request):
+        """Shares many meetings with one person or group, or takes that share away from them:
+        ``{"meetings": [{space, id}, ...], "add": {kind, subject | path, role}}`` or ``"remove":
+        {kind, subject | path}``. Each meeting is one the asker manages (their own; a team's, by
+        its owners; any, by an admin) and is checked as PUT /ui/api/sessions/{id}/sharing checks
+        it, its other shares left as they are; ``{"results": [...]}``, one for each, in order."""
+        body = await read_json(request)
+        meetings = meetings_asked(body)
+        add, remove = body.get("add"), body.get("remove")
+        if (add is None) == (remove is None):
+            raise BadInput('say what to share: "add": {"kind", "subject" or "path", "role"}, or "remove": {"kind", "subject" or "path"}; one of them')
+        whom = sharing.share_key(add if add is not None else remove)
+        who, own = identity_of(request), request.state.space
+
+        def one(meeting: dict) -> dict:
+            if not SESSION_ID.fullmatch(meeting["id"]):
+                return refused_one(meeting, 400, "invalid session id")
+            if meeting["space"] == own.key:
+                there, entry = own, own.app.library.get(meeting["id"])
+                view = None
+            else:
+                found = spaces.access_to(who, own.key, meeting["space"], meeting["id"])
+                there, entry, view = found if found is not None else (None, None, None)
+            if entry is None:
+                return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+            if view is not None and not view.manage:
+                return refused_one(meeting, 403, "only the team's owners and the server's admins can share it beyond the team"
+                                   if view.team is not None else "only the meeting's owner and the server's admins can do that")
+            if view is not None and view.role == sharing.ADMIN:
+                try:
+                    spaces.admin_opened(there, meeting["id"], who)
+                except NotFound:
+                    return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+                except Exception:  # noqa: BLE001 - logged where it failed (Spaces.admin_opened)
+                    return refused_one(meeting, 503, "your opening of it couldn't be written down for its owner, so it isn't changed: try again")
+            before = sharing.shares_of(entry.sidecar)
+            asked = [s for s in before if sharing.share_key(s) != whom]
+            if add is not None:
+                at = next((i for i, s in enumerate(before) if sharing.share_key(s) == whom), len(asked))
+                asked.insert(at, add)
+            try:
+                shares = checked_shares(who, teams, spaces, there.profile.get("subject"), asked, before)
+            except BadInput as e:
+                return refused_one(meeting, 400, str(e))
+            if shares != before:
+                try:
+                    entry = there.app.library.set_sharing(meeting["id"], shares)
+                except NotFound:
+                    return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+                log.info("%s set %s/%s's sharing: %d share(s)", who.username, there.key, meeting["id"], len(shares))
+            return {**meeting, "ok": True, "changed": shares != before, "shares": sharing.shares_of(entry.sidecar)}
+
+        return {"results": await run_in_threadpool(lambda: [each_alone(m, own, one, "shared") for m in meetings])}
+
+    if teams is not None:
+        if callable(getattr(teams, "lookup", None)):
+            # A team's library is reached by its team's path as the provider has it now.
+            spaces.team_lookup = teams.lookup
+
+        @api.get("/ui/api/team-libraries")
+        def team_libraries(request: Request):
+            """The teams the person the request is from is on, with their meetings:
+            ``{"teams": [{id, name, path, space, owner, mayManage, sessions}], "partial"}``, each
+            meeting as /ui/api/sessions lists one, with its space, who added it and when, what
+            they may do with it (``access``) and, for those who manage it, whom it is shared with
+            beyond the team (``shares``). ``partial``: the provider can't be asked which teams
+            they are on, and only the teams' libraries their token's groups name are there."""
+            who, own = identity_of(request), request.state.space
+            partial = False
+            try:
+                mine = [({"id": team.id, "name": team.name, "path": team.path}, spaces.team_space(who.issuer, team, make=False))
+                        for team in teams.teams_of(who)]
+            except Exception as e:  # noqa: BLE001 - whatever went wrong: the libraries known here, by the token
+                log.info("The teams of %s can't be had from the provider now, so those of the libraries here are listed: %s",
+                         who.username, e)
+                partial = True
+                mine = [(team, there) for there, team in spaces.team_libraries_of(who)]
+            listed = []
+            for team, there in mine:
+                sessions = []
+                if there is not None:
+                    jobs: dict[str, list[dict]] = {}
+                    for j in reversed(there.app.jobs.all(limit=500)):
+                        jobs.setdefault(j["sessionId"], []).append(j)
+                    for entry in sorted(there.app.library.entries(), key=lambda e: e.session.get("createdAt", 0), reverse=True):
+                        view = sharing.access(who, own.key, there.key, there.person, entry.sidecar, team=team)
+                        if view is None or view.role != sharing.MEMBER:  # (one another member is recording)
+                            continue
+                        summary = session_summary(there.app, entry, jobs.get(entry.id, []), session_path(entry, view))
+                        summary["streams"] = []
+                        summary["people"] = {**summary["people"], "toConfirm": 0}
+                        added_by, added_at = added_shown(spaces, there.profile.get("issuer"), entry.sidecar)
+                        summary.update(space=there.key, addedBy=added_by, addedAt=added_at, access=view.shown(),
+                                       shares=sharing.shares_of(entry.sidecar) if view.manage else None)
+                        sessions.append(summary)
+                owner = sharing.owns_team(who.groups, team["path"]) if isinstance(team.get("path"), str) else False
+                listed.append({**team, "space": there.key if there is not None else None, "owner": owner,
+                               "mayManage": owner or bool(who.admin), "sessions": sessions})
+            listed.sort(key=lambda t: ((t["name"] or "").casefold(), t["id"] or ""))
+            return {"teams": listed, "partial": partial}
+
+        @api.post("/ui/api/move")
+        async def move_meetings(request: Request):
+            """Moves meetings into the library of a team, or out of one into the asker's own:
+            ``{"meetings": [{space, id}, ...], "to": {"team": id} | {"library": true}}``. Their own
+            into a team they are on; a team's into another, or into their own Library, by its
+            owners and the server's admins (Spaces.move). ``{"to": {space, team}, "results":
+            [...]}``, one for each meeting, in order."""
+            body = await read_json(request)
+            meetings = meetings_asked(body)
+            to = body.get("to")
+            if not (isinstance(to, dict) and (set(to) == {"team"} and isinstance(to["team"], str)
+                                              or set(to) == {"library"} and to["library"] is True)):
+                raise BadInput('say where to: {"team": "<team id>"} or {"library": true}')
+            who, own = identity_of(request), request.state.space
+
+            def work() -> dict:
+                if "team" in to:
+                    # (Its library is made for the first meeting that may go into it: a move of
+                    # nothing but meetings refused makes none.)
+                    target, team = team_named(spaces, teams, who, to["team"], make=False)
+                    shown = {"id": team.id, "name": team.name, "path": team.path}
+                    gate = spaces.putting_into(team.id)
+                else:
+                    target, team, shown, gate = own, None, None, contextlib.nullcontext()
+                added = sharing.added(who) if team is not None else None
+
+                def one(meeting: dict) -> dict:
+                    nonlocal target
+                    if not SESSION_ID.fullmatch(meeting["id"]):
+                        return refused_one(meeting, 400, "invalid session id")
+                    if meeting["space"] == own.key:
+                        source = own if own.app.library.get(meeting["id"]) is not None else None
+                        view = None
+                    else:
+                        found = spaces.access_to(who, own.key, meeting["space"], meeting["id"])
+                        source, view = (found[0], found[2]) if found is not None else (None, None)
+                    if source is None:
+                        return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+                    if view is not None and source.team is None:
+                        return refused_one(meeting, 403, "only your own meetings and your teams' meetings can be moved")
+                    if view is not None and not view.manage:
+                        return refused_one(meeting, 403, "only the team's owners and the server's admins can move its meetings")
+                    if target is not None and source.key == target.key:
+                        return refused_one(meeting, 400, "it is in that library already")
+                    if view is not None and view.role == sharing.ADMIN:
+                        try:
+                            spaces.admin_opened(source, meeting["id"], who)
+                        except NotFound:
+                            return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+                        except Exception:  # noqa: BLE001 - logged where it failed (Spaces.admin_opened)
+                            return refused_one(meeting, 503, "your opening of it couldn't be written down for its owner, so it isn't moved: try again")
+                    try:
+                        if target is None:
+                            refused = spaces.move_refused(source, source.app.library.require(meeting["id"]))
+                            if refused is not None:
+                                raise refused
+                            target = spaces.team_space(who.issuer, team)
+                        moved = spaces.move(source, target, meeting["id"], who, added)
+                    except MovedRefused as e:
+                        return refused_one(meeting, e.status, str(e))
+                    except NotFound:
+                        return refused_one(meeting, 404, f"unknown session {meeting['id']}")
+                    return {**meeting, "ok": True, "moved": {"space": target.key, "id": moved.id}}
+
+                with gate:
+                    results = [each_alone(m, own, one, "moved") for m in meetings]
+                return {"to": {"space": target.key if target is not None else None, "team": shown}, "results": results}
+
+            return await run_in_threadpool(work)
 
     @api.get("/ui/api/admin/accounts/{key}/sessions")
     def admin_sessions(key: str, request: Request):
@@ -2613,8 +3020,9 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=No
     @api.get("/ui/api/admin/accounts")
     def admin_accounts(request: Request):
         """Everybody's space: whose it is (the names they signed in with lately), when they
-        were first and last here, and whether an agent may use it."""
-        return refused(request) or {"accounts": spaces.accounts()}
+        were first and last here, and whether an agent may use it; and the teams' libraries
+        (``teams``: each one's team and how many meetings it has, nothing of what they are)."""
+        return refused(request) or {"accounts": spaces.accounts(), "teams": spaces.team_accounts()}
 
     @api.post("/ui/api/admin/accounts/{key}/pairing")
     def admin_reset_pairing(key: str, request: Request):
@@ -2655,11 +3063,14 @@ SHARED_PREFIX = "/ui/api/shared/"
 #: admins, and OWN by its owner alone: what would match the meeting's voices against the owner's
 #: voice library, or have their pictures seen to by it (sharing.py): transcribing it again (which
 #: tells the voices apart and matches them after), telling them apart, reading its screen, saying
-#: who said a line, taking or turning down a suggestion. Each is a method and the rest of the
-#: path, which a regular expression matches whole; a HEAD counts as a GET. Nothing else is
-#: reached there, whoever asks: what isn't in this list, a new route of the session's among it,
-#: stays its owner's.
-READ, EDIT, MANAGE, OWN = "read", "edit", "manage", "own"
+#: who said a line, taking or turning down a suggestion. RERUN is what of that a member of a team
+#: may do in the team's meetings too (transcribing them again, telling their voices apart, reading
+#: their screen), which runs in the team's library against its own voice library, nobody's, and
+#: cancelling a job of one (which would else hold up its being moved). Each
+#: is a method and the rest of the path, which a regular expression matches whole; a HEAD counts
+#: as a GET. Nothing else is reached there, whoever asks: what isn't in this list, a new route of
+#: the session's among it, stays its owner's.
+READ, EDIT, MANAGE, OWN, RERUN = "read", "edit", "manage", "own", "rerun"
 SHARED_ROUTES: tuple[tuple[str, re.Pattern, str], ...] = tuple((method, re.compile(rest), need) for method, rest, need in (
     ("GET", r"", READ),
     ("GET", r"/screen/[^/]+/frame", READ),
@@ -2680,15 +3091,16 @@ SHARED_ROUTES: tuple[tuple[str, re.Pattern, str], ...] = tuple((method, re.compi
     ("PUT", r"/sharing", MANAGE),
     ("PUT", r"/recordings/[^/]+/speakers", OWN),
     ("POST", r"/voices/[^/]+/suggestion", OWN),
-    ("POST", r"/transcribe", OWN),
-    ("POST", r"/speakers", OWN),
-    ("POST", r"/who", OWN),
+    ("POST", r"/transcribe", RERUN),
+    ("POST", r"/speakers", RERUN),
+    ("POST", r"/who", RERUN),
+    ("DELETE", r"/jobs/[^/]+", RERUN),
 ))
 
 
 def shared_need(method: str, rest: str) -> str | None:
     """What a request to a shared meeting needs to be let through (SHARED_ROUTES): READ, EDIT,
-    MANAGE or OWN; None where it is no route of a shared meeting."""
+    MANAGE, OWN or RERUN; None where it is no route of a shared meeting."""
     method = "GET" if method == "HEAD" else method
     return next((need for m, pattern, need in SHARED_ROUTES if m == method and pattern.fullmatch(rest)), None)
 
@@ -2762,16 +3174,20 @@ class _SpaceRoutes:
         if need is None:
             await error(404, "not found")(scope, receive, send)
             return
-        if need in (EDIT, OWN) and not view.edit:
+        if need in (EDIT, OWN, RERUN) and not view.edit:
             why = ("an admin may open a meeting that isn't theirs, not change what is in it" if view.role == sharing.ADMIN
                    else "this meeting is shared with you to read, not to change")
             await error(403, why)(scope, receive, send)
             return
-        if need == OWN and view.role != sharing.OWNER:
-            await error(403, "only the meeting's owner can do that: it uses their voice library")(scope, receive, send)
+        if need == OWN and view.role != sharing.OWNER or need == RERUN and view.role not in (sharing.OWNER, sharing.MEMBER):
+            why = ("only the meeting's owner can cancel its jobs" if rest.startswith("/jobs/")
+                   else "only the meeting's owner can do that: it uses their voice library")
+            await error(403, why)(scope, receive, send)
             return
         if need == MANAGE and not view.manage:
-            await error(403, "only the meeting's owner and the server's admins can do that")(scope, receive, send)
+            why = ("only the team's owners and the server's admins can do that" if view.team is not None
+                   else "only the meeting's owner and the server's admins can do that")
+            await error(403, why)(scope, receive, send)
             return
         if view.role == sharing.ADMIN:
             try:
@@ -2782,6 +3198,10 @@ class _SpaceRoutes:
             except Exception:  # noqa: BLE001 - logged where it failed (Spaces.admin_opened)
                 await error(503, "your opening of it couldn't be written down for its owner, so it isn't opened: try again")(scope, receive, send)
                 return
+        if need != READ and there.team is not None:
+            # Whatever anybody does with a team's meeting through the team ends its adder's voice
+            # library's naming it, which is for the first jobs of their adding it alone.
+            await run_in_threadpool(there.app.settle_names, sid)
         inner = f"/ui/api/sessions/{sid}{rest}"
         handed = {**state, "space": there}
         if view.role != sharing.OWNER:
@@ -2862,10 +3282,12 @@ class _Fresh(StaticFiles):
         return response
 
 
-def _import_zip(lib, archive: Path, dest: Path, shares: list[dict] | None = None) -> dict:
+def _import_zip(lib, archive: Path, dest: Path, shares: list[dict] | None = None, team: dict | None = None) -> dict:
     """Unpacks only what a session needs (session.json, notes.md, audio, photos, sidecar, and
     the pictures of its slides in their folder), safely, and imports it; the sessions that adds
-    are shared as ``shares`` say (Library.import_tree)."""
+    are shared as ``shares`` say, and in a team's library have ``team`` for who added them
+    (Library.import_tree). ``lib`` is the library, or what gives it once the zip has been found
+    to have something to import (a team's, which a refused zip doesn't make)."""
     allowed = {"session.json", "notes.md", "audiocool-desktop.json"}
     try:
         zf = zipfile.ZipFile(archive)
@@ -2890,4 +3312,4 @@ def _import_zip(lib, archive: Path, dest: Path, shares: list[dict] | None = None
             count += 1
     if count == 0:
         raise BadInput("no AudioCool sessions in that zip (looking for folders with session.json)")
-    return lib.import_tree(dest, max_depth=6, shares=shares)
+    return (lib() if callable(lib) else lib).import_tree(dest, max_depth=6, shares=shares, team=team)

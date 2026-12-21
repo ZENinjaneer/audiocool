@@ -107,7 +107,7 @@ def test_a_meeting_shared_with_a_person_is_theirs_to_read_until_it_is_taken_back
     mine = server.ui(ADA, "GET", "/sessions").json()["sessions"][0]
     assert listed(server, BOB) == [{"space": key(ADA), "id": SID, "title": "Mitochondria standup", "startedAt": T0,
                                     "durationMs": mine["durationMs"], "owner": {"username": "ada", "name": "Ada Example"},
-                                    "role": "viewer", "via": "person"}]
+                                    "role": "viewer", "via": "person", "sharedBy": {"username": "ada", "name": "Ada Example"}}]
     d = shared(server, BOB, ADA).json()
     assert d["access"] == {"role": "viewer", "owner": {"username": "ada", "name": "Ada Example"}, "via": "person", "space": key(ADA),
                            "mayEdit": False, "mayManage": False}
