@@ -95,8 +95,9 @@ it left off on the next start, and so does a recording that was streaming in (be
 
 Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run only),
 `--home DIR` (settings folder), `--no-prefetch`, and for [hosting it on a server](#hosting-it-on-a-server)
-`--remote-ui`, `--allow-host NAME`, `--https-cert FILE` with `--https-key FILE`, and
-`--https-self-signed`. Also `./run.sh test` and `./run.sh benchmark`.
+`--remote-ui`, `--allow-host NAME`, `--https-cert FILE` with `--https-key FILE`,
+`--https-self-signed` and `--no-pairing` ([Without phones](#without-phones)). Also `./run.sh test`
+and `./run.sh benchmark`.
 
 | Setting | Where |
 |---|---|
@@ -111,6 +112,7 @@ Options (`./run.sh --help`): `--port`, `--host`, `--library DIR` (for this run o
 | Never loading a model on a GPU without room for it, for a server whose GPUs other programs use too | `$AUDIOCOOL_GPU_WAIT_FOR_ROOM=1` (see "Waiting for room instead" under [Hosting it on a server](#hosting-it-on-a-server)) |
 | Keeping one GPU's memory for the server, so that other programs find it full | `$AUDIOCOOL_GPU_HOLD=1`, or one GPU by its UUID (see "Holding a GPU" under [Hosting it on a server](#hosting-it-on-a-server)) |
 | A deployment's default model, e.g. `hybrid` | `$AUDIOCOOL_DEFAULT_MODEL`, the model's name: used where Settings choose none, and on a server people sign in to for each person until they choose another (the chart's `models.default` sets it) |
+| Pairing with a phone off, for a server nobody's phone uses | `--no-pairing`, or `$AUDIOCOOL_PAIRING=off` (see [Without phones](#without-phones); the chart's `app.pairing: false` sets it) |
 
 If port 8765 is taken, `run.sh` says so and exits (the phone expects 8765; `--port` picks
 another for testing).
@@ -376,6 +378,31 @@ it holds each time that changes by a gigabyte or more; the web UI's `/ui/api/inf
 (`gpuHold`: the GPU's number and UUID, what it leaves free, and, for an admin only where people
 sign in, what is held in MiB and how many models and programs have room from it just now; null
 where nothing is held). The phone's API doesn't.
+
+### Without phones
+
+Where nobody pairs a phone (a server at work, say), `--no-pairing`, or `AUDIOCOOL_PAIRING=off`
+(also `0`, `no` or `false`; `on`, `1`, `yes`, `true` or nothing leave pairing on, and anything
+else stops the server), turns pairing with a phone off. The chart's `app.pairing: false` sets it
+(and then has the proxy let none of `/api/` through without a sign-in). It is on unless asked, on
+the single-user app as on a server people sign in to.
+
+- Nobody is offered it. The web UI has no Pair page (its address shows the page an unknown one
+  does) and no Pair in the top bar, gives no pairing code, and says nothing of a phone on its
+  pages: Settings has a section for agents alone (`#/settings/agents`), and an admin's People
+  has no New pairing code and speaks of agent tokens alone. `/ui/api/info` says
+  `"pairing": false`, which is how the page knows.
+- The server refuses every route of the [phone's API](#api-phone) outright, before it looks at
+  any token: `403 {"error": "pairing with a phone is off on this server"}`, for the code of a
+  phone paired before, a provider's token or none alike, and does nothing. The app shows it as
+  an error of the desktop's with those words. No route gives a pairing code or makes one: the
+  Pair page's (`/ui/api/pair`, `/ui/api/pair/reset`) and an admin's
+  (`/ui/api/admin/accounts/{key}/pairing`) answer the same 403. A person's code is kept as it
+  was, and works again if pairing is turned on again.
+- The Record page, imports, the web UI's API and agents ([Agents (MCP)](#agents-mcp)) are as
+  before. Where people sign in, what lapses ([Each person's space](#each-persons-space)) is then
+  their agent token alone.
+- The banner says `Pairing: off` and prints no pairing code or phone address.
 
 ### In a container
 
@@ -666,7 +693,8 @@ The space a meeting's folder is in decides whose it is. Whom it is shared with, 
 openings of it, are kept beside its owner ([Sharing a meeting](#sharing-a-meeting)).
 `session.json` doesn't change.
 
-**The phone and agents.** Each person pairs their phone from their own Pair page. The pairing
+**The phone and agents.** Each person pairs their phone from their own Pair page (unless the
+server pairs no phone: [Without phones](#without-phones)). The pairing
 code there is theirs and has 16 letters (about 79 bits), since it is the only thing that lets
 a phone in from anywhere. Their agents get a token on their own Settings page. These go in
 `Authorization: Bearer`, the code on `/api/...` and the agent token on `/mcp`. The server tells
@@ -835,7 +863,7 @@ job's), each put as "…".
 
 **Admins** (people in the admins group) have a list on their Settings page (People) of the
 spaces on the server: who each belongs to and when they were last here. From there an admin can give a
-person a new pairing code (for a lost phone) or take their agent token back. The admin never
+person a new pairing code (for a lost phone, where phones pair) or take their agent token back. The admin never
 sees a code or a token. An admin may open anybody's meeting, and its owner is shown that they
 did ([Sharing a meeting](#sharing-a-meeting)). The same is in the web UI's API:
 `GET /ui/api/admin/accounts`, `POST /ui/api/admin/accounts/{key}/pairing`,
@@ -3347,6 +3375,12 @@ None in request/response shapes or status codes. Choices the contract left open:
   deployment's groups and 503 while the provider's keys can't be had.
 - "Localhost only" for the web UI means requests from this computer: loopback, or one of the PC's
   own addresses (e.g. opening `http://192.168.x.x:8765/` on the PC itself).
+- On a server with pairing off ([Without phones](#without-phones): `--no-pairing`,
+  `AUDIOCOOL_PAIRING=off`), every `/api/` route answers
+  `403 {"error": "pairing with a phone is off on this server"}`, whatever the request carries
+  (the code of a phone paired before, a provider's token, or none), and does nothing. 403 rather
+  than 401, which the app takes for a wrong code and asks to pair again: the app shows a 403 as
+  "The desktop reported an error (HTTP 403)" with the server's words.
 
 ## Web UI
 

@@ -270,7 +270,10 @@ grouped by who shared each meeting or by the team it came through, and "Shared b
 person's own meetings that are shared, under whom they are shared with. A deployment can let people
 sign up themselves at its own email domains: each waits, seeing nothing of anybody's, until an
 admin lets them in from Settings › People, where a count beside the admin's account says how many
-wait ([Sign-up](../desktop/README.md#sign-up)).
+wait ([Sign-up](../desktop/README.md#sign-up)). A deployment where nobody uses the phone app can
+turn pairing off: nobody is offered a Pair page, a pairing code or anything of a phone, and the
+server refuses the phone's API, for a phone paired before as well; agents work as before
+([Without phones](../desktop/README.md#without-phones)).
 
 ## Backup and sharing
 

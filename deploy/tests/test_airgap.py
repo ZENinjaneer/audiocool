@@ -377,6 +377,9 @@ def test_the_readme_names_every_model_in_it_and_what_is_left_out(tmp_path):
     assert values["models"] == {"fill": {"source": "bundle"}, "parts": ["summaries", "pandemonium"],
                                 "speech": [{"repo": "nvidia/parakeet-tdt-0.6b-v3", "revision": "1" * 40}]}
     assert values["summaries"] == {"enabled": True} and values["persistence"]["models"]["size"] == "42Gi"
+    # Where the package goes, no phone is paired, as its README says.
+    assert values["app"] == {"pairing": False}
+    assert "`charts/values-package.yaml` also turns phone pairing off (`app.pairing: false`)" in text
 
 
 # ---- The kind scripts with a package ----

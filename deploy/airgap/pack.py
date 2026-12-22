@@ -32,7 +32,8 @@ it is used on the other side):
 - ``licenses/``: the licence files of the images' projects, as their repositories have them at
   the versions packaged, where they could be fetched.
 - ``charts/values-package.yaml``: the chart's values for what the bundles hold (the parts, the
-  speech models, the bundles carried in), an example to start from.
+  speech models, the bundles carried in), an example to start from, with phone pairing off
+  (``app.pairing: false``).
 - ``README.md`` and ``SHA256SUMS`` (over everything).
 
 The steps (--steps; all by default, in this order): source, tools, manifests, chart, images,
@@ -963,6 +964,9 @@ def write_values(package: Package) -> None:
         lines += ["summaries:", "  enabled: true       # the summary model, on a GPU; without GPUs, false"]
     lines += ["persistence:", "  models:",
               f"    size: {size}Gi    # what the bundles unpack into, and room for the largest while it is unpacked"]
+    # Where a package goes, phones aren't paired: no Pair page or pairing code, and the phone's
+    # API refused, at the proxy and by the server (the chart's README, "The way in").
+    lines += ["app:", "  pairing: false      # no phone is paired; true pairs them (the chart's default)"]
     (package.out / "charts" / "values-package.yaml").write_text("\n".join(lines) + "\n")
 
 

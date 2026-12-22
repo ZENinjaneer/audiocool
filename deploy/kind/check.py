@@ -14,6 +14,13 @@ password again (Keycloak's session ended with the proxy's), and grace, signing i
 her own space. Only Python's standard library; the names *.audiocool.test are sent to 127.0.0.1
 here.
 
+With pairing off (up.sh --no-pairing, or app.pairing false in a values file; check.sh passes
+--pairing as the server's settings have it, and without it the server's word is taken), nobody
+is given a pairing code or makes one, an admin neither, and the phone's API lets nobody in: the
+proxy answers it 401 for whoever hasn't signed in, and the server answers 403 with its words for
+whatever passes the proxy (a command-line token, a signed-in browser). Ada and grace then make
+their meetings with their pages' import instead of their phones.
+
     python3 -I check.py --state DIR --app http://audiocool.audiocool.test:28480 \\
         --issuer http://keycloak...:28481/realms/audiocool --clip desktop/tests/data/jfk.m4a
     python3 -I check.py ... --copied ID [--copied ID ...]     (after check-copy-in.sh)
@@ -32,7 +39,7 @@ the checks that need neither Keycloak nor the proxy (local.py), so that the chec
 are known to work:
 
     PYTHONPATH=<PyJWT and cryptography> desktop/.venv/bin/python deploy/kind/check.py \\
-        --local desktop --clip desktop/tests/data/jfk.m4a
+        --local desktop --clip desktop/tests/data/jfk.m4a [--pairing off]
 """
 
 from __future__ import annotations
@@ -128,6 +135,8 @@ def read_logins(path: Path) -> list:
 
 
 RESULTS: list[tuple[bool, str]] = []
+#: What the server answers on the phone's API where pairing is off (server.py's PAIRING_OFF).
+PAIRING_OFF = "pairing with a phone is off on this server"
 
 
 def check(ok: bool, what: str) -> None:
@@ -155,6 +164,9 @@ def main() -> int:
     p.add_argument("--speakers", type=int, metavar="N", help="with --meeting: how many people speak in it, to say beside what was found")
     p.add_argument("--speaker-model", default="pandemonium", choices=sorted(SPEAKER_MODELS),
                    help="with --meeting: the engine expected to tell the voices apart (default: pandemonium)")
+    p.add_argument("--pairing", choices=("on", "off"),
+                   help="whether the server was told to pair phones (check.sh: as its AUDIOCOOL_PAIRING has it; with --local, "
+                        "the server started here is told so); without it, the cluster's server's word is taken")
     args = p.parse_args()
     if args.make_library:
         print(" ".join(made_up_library(args.make_library)))
@@ -171,7 +183,7 @@ def main() -> int:
         spec = importlib.util.spec_from_file_location("audiocool_kind_local", Path(__file__).with_name("local.py"))
         local = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(local)
-        return local.run_local(args.local, args.clip.read_bytes(), sys.modules[__name__])
+        return local.run_local(args.local, args.clip.read_bytes(), sys.modules[__name__], pairing=args.pairing != "off")
     if not (args.state and args.app and args.issuer):
         p.error("--state, --app and --issuer are needed (or --local)")
     app, issuer = args.app.rstrip("/"), args.issuer.rstrip("/")
@@ -196,9 +208,7 @@ def main() -> int:
     check(status == 401, f"without signing in, the page's API answers 401, not a page ({status})")
     status, _, _ = Browser().one(app + "/static/app.js")
     check(status in (302, 303, 401, 403), f"without signing in, the page's script is not handed out ({status})")
-    status, headers, body = Browser().one(app + "/api/v1/ping")
-    check(status == 401 and "Location" not in headers and "Authorization: Bearer" in body,
-          f"without a code, the phone's API passes the proxy and the server answers 401 ({status} {body.strip()[:80]})")
+    # (The phone's API without a code is checked once the server has said whether it pairs phones: phone_unsigned.)
     status, headers, body = Browser().one(app + "/mcp", body=b"{}", headers={"Content-Type": "application/json"}, method="POST")
     check(status == 401 and "Location" not in headers, f"without a token, /mcp passes the proxy and the server answers 401 ({status})")
     for path in ("/healthz", "/readyz"):
@@ -227,6 +237,8 @@ def main() -> int:
                   f"{user} (not in the groups) is refused after signing in ({' -> '.join(b.trail)})")
             status, _, _ = b.one(app + "/ui/api/info", headers={"X-AudioCool": "1"})
             check(status in (401, 403), f"... and {user}'s session gets nothing from the API ({status})")
+    pairing = pairs_phones(app, browsers["ada"], args.pairing)
+    phone_unsigned(app, pairing)
 
     # The logins of the logins file: each signs in through the browser as itself, an admin or not
     # as the file says.
@@ -245,12 +257,38 @@ def main() -> int:
     check(url.startswith(issuer) and "<title>AudioCool Desktop</title>" not in body, f"a wrong password stays at Keycloak ({status})")
     sign_in_pages(app, password, browsers["ada"])
 
-    sid, word = kept_apart(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes())
+    sid, word = kept_apart(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes(), pairing)
     teams(app, issuer, browsers, lambda user: cli_token(issuer, user, password[user]), args.state / "teams-client-secret")
     shared(app, browsers, lambda user: cli_token(issuer, user, password[user]), args.clip.read_bytes())
     guarded(issuer, password, (args.state / "keycloak-admin").read_text().strip())
     signed_out(app, issuer, browsers["ada"], password, sid, word)
     return summary()
+
+
+def pairs_phones(app: str, b: Browser, told: str | None) -> bool:
+    """Whether the server pairs phones, as its page is told (``pairing`` of /ui/api/info, through
+    ``b``, signed in; a server that says nothing of it pairs them), and that it is as the chart
+    was told (``told``: --pairing, on or off) where that is given."""
+    status, _, body = b.one(app + "/ui/api/info", headers={"X-AudioCool": "1"})
+    said = (json.loads(body).get("pairing") is not False) if status == 200 else None
+    if told is None:
+        return said is not False
+    check(said is (told == "on"), f"the server {'pairs phones' if told == 'on' else 'pairs no phone'}, as the chart was told "
+                                  f"(pairing {told}; its page is told {'nothing' if said is None else 'pairing ' + ('on' if said else 'off')})")
+    return told == "on"
+
+
+def phone_unsigned(app: str, pairing: bool) -> None:
+    """The phone's API with no code and no sign-in. Where phones pair, it passes the proxy and the
+    server answers 401, saying what it wants; where pairing is off, the proxy answers 401 itself,
+    as for any API route nobody signed in to, and the server never sees it."""
+    status, headers, body = Browser().one(app + "/api/v1/ping")
+    if pairing:
+        check(status == 401 and "Location" not in headers and "Authorization: Bearer" in body,
+              f"without a code, the phone's API passes the proxy and the server answers 401 ({status} {body.strip()[:80]})")
+    else:
+        check(status == 401 and "Location" not in headers and "Authorization: Bearer" not in body and PAIRING_OFF not in body,
+              f"pairing off: without a sign-in, the phone's API doesn't pass the proxy, which answers 401 itself ({status} {body.strip()[:80]})")
 
 
 def csrf_cookies(b: Browser) -> list:
@@ -346,15 +384,22 @@ def signed_out(app: str, issuer: str, b: Browser, password: dict[str, str], sid:
 
 def copied(app: str, cli: Callable[[str], str | None], ids: list[str]) -> None:
     """After a single-user library is copied into ada's space (check-copy-in.sh): ada has its
-    meetings, grace has none of them, and neither has its pairing code as their phone's code."""
+    meetings, grace has none of them, and neither has its pairing code as their phone's code (on
+    a server that pairs no phone, as it says, neither is given a code at all)."""
     for user, has in (("ada", True), ("grace", False)):
         auth = {"Authorization": f"Bearer {cli(user) or 'x'}"}
         status, _, body = Browser().one(app + "/ui/api/sessions", headers=auth)
         there = [i for i in ids if i in body]
         check(status == 200 and (there == ids if has else not there),
               f"{user} {'has' if has else 'has none of'} the meetings copied into ada's space ({status}, {len(there)} of {len(ids)})")
+        status, _, body = Browser().one(app + "/ui/api/info", headers=auth)
+        off = status == 200 and json.loads(body).get("pairing") is False
         status, _, body = Browser().one(app + "/ui/api/pair", headers={**auth, "X-AudioCool": "1"})
-        check(status == 200 and MADE_UP_CODE not in body, f"{user}'s phone code isn't the single-user app's ({status})")
+        if off:
+            check(status == 403 and PAIRING_OFF in body and MADE_UP_CODE not in body and '"token"' not in body,
+                  f"pairing off: {user} is given no pairing code, the single-user app's or another ({status})")
+        else:
+            check(status == 200 and MADE_UP_CODE not in body, f"{user}'s phone code isn't the single-user app's ({status})")
 
 
 #: The pairing code of the made-up single-user app, which is never to be copied in.
@@ -1067,10 +1112,17 @@ def cli_token(issuer: str, user: str, password: str) -> str | None:
     return json.loads(body).get("access_token") if status == 200 else None
 
 
-def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | None], clip: bytes) -> tuple[dict[str, str], dict[str, str]]:
+def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | None], clip: bytes,
+               pairing: bool = True) -> tuple[dict[str, str], dict[str, str]]:
     """With sign-in on, each person's meetings are theirs: made by their phone's own code, seen
     in their lists, search and by id, and by nobody else's page, code, agent token or
-    command-line token; admin rights come with the browser's sign-in only."""
+    command-line token; admin rights come with the browser's sign-in only.
+
+    With pairing off (``pairing`` False), nobody is given a pairing code or makes one, nor an
+    admin for them; the meetings are imported through each person's page instead; and the
+    phone's API lets nobody in: whatever passes the proxy, the server answers 403 with its words
+    (PAIRING_OFF), and what doesn't (no sign-in, an agent token, a made-up code) the proxy
+    answers 401 (where there is no proxy, local.py, the server answers that 403 too)."""
     run = secrets.token_hex(4)
     ui = {"X-AudioCool": "1"}
 
@@ -1089,22 +1141,41 @@ def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], st
         message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
         return bearer(token, "/mcp", "POST", json.dumps(message).encode(), {"Accept": "application/json, text/event-stream"})
 
-    # Each person's own pairing code and agent token, from their own page.
+    # Each person's own pairing code (where phones pair) and agent token, from their own page.
     code, agent = {}, {}
     for user in ("ada", "grace"):
         status, body = page(user, "/ui/api/pair")
         code[user] = json.loads(body).get("token") if status == 200 else None
+        if not pairing:
+            again, made = page(user, "/ui/api/pair/reset", "POST")
+            check(status == 403 and PAIRING_OFF in body and again == 403 and PAIRING_OFF in made and '"token"' not in body + made,
+                  f"pairing off: {user}'s page is given no pairing code, nor makes one ({status}, {again})")
         status, body = page(user, "/ui/api/agents/token", "POST")
         agent[user] = json.loads(body).get("token") if status == 200 else None
-    check(all(code.values()) and code["ada"] != code["grace"], "ada and grace each have a pairing code of their own")
+    if pairing:
+        check(all(code.values()) and code["ada"] != code["grace"], "ada and grace each have a pairing code of their own")
     check(all(agent.values()) and agent["ada"] != agent["grace"], "ada and grace each have an agent token of their own")
-    if not (all(code.values()) and all(agent.values())):
+    if not ((all(code.values()) or not pairing) and all(agent.values())):
         return {}, {}
 
-    # Each makes a meeting with their phone's code: the session, then the public-domain clip.
-    sid, word = {}, {}
+    # Each makes a meeting with their phone's code: the session, then the public-domain clip. With
+    # pairing off, with their page's import: the clip made a file of their own by a free box after
+    # its last (the same sound, but no file the library has had, which would give the meeting it
+    # made then: shared() imports the clip as it is).
+    sid, word, rec = {}, {}, {}
     for user in ("ada", "grace"):
-        sid[user], word[user] = f"kind-{user}-{run}", f"{user}word{run}"
+        sid[user], word[user], rec[user] = f"kind-{user}-{run}", f"{user}word{run}", "r1"
+        if not pairing:
+            tag = f"kind {user} {run}".encode()
+            name = urllib.parse.quote(f"Meeting {word[user]}.m4a")
+            status, _, body = browsers[user].one(app + f"/ui/api/import/media?name={name}&transcribe=0", method="POST",
+                                                 headers={**ui, "Content-Type": "application/octet-stream"},
+                                                 body=clip + (8 + len(tag)).to_bytes(4, "big") + b"free" + tag)
+            sid[user] = (json.loads(body).get("id") if status == 201 else None) or ""
+            _, there = page(user, f"/ui/api/sessions/{sid[user]}") if sid[user] else (None, "{}")
+            rec[user] = ((json.loads(there).get("session") or {}).get("recordings") or [{}])[0].get("id") or ""
+            check(bool(sid[user] and rec[user]), f"pairing off: {user}'s page imports a meeting (public-domain clip) ({status})")
+            continue
         now = int(time.time() * 1000)
         session = {"id": sid[user], "version": 1, "title": f"Meeting {word[user]}", "createdAt": now, "updatedAt": now,
                    "recordings": [{"id": "r1", "file": "recording-1.m4a", "durationMs": 11000, "createdAt": now}],
@@ -1113,7 +1184,14 @@ def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], st
         made = status == 200
         status, _ = bearer(code[user], f"/api/v1/sessions/{sid[user]}/files/recording-1.m4a", "PUT", clip, {"Content-Type": "application/octet-stream"})
         check(made and status == 204, f"{user}'s phone, with {user}'s code, sends a meeting and its recording (public-domain clip) ({status})")
+    if not all(sid.values()):
+        return {}, {}
     other = {"ada": "grace", "grace": "ada"}
+
+    def refused(status: int, body: str) -> bool:
+        """Pairing off: the phone's API answered 401 (the proxy, for what isn't signed in) or 403
+        with the server's words, and nothing of either meeting in it."""
+        return (status == 401 or (status == 403 and PAIRING_OFF in body)) and not any(s in body for s in sid.values())
 
     for user in ("ada", "grace"):
         them = other[user]
@@ -1126,14 +1204,25 @@ def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], st
               f"{user}'s search finds {user}'s words and not {them}'s")
         status, _ = page(user, f"/ui/api/sessions/{sid[user]}")
         theirs, _ = page(user, f"/ui/api/sessions/{sid[them]}")
-        audio, _ = page(user, f"/ui/api/sessions/{sid[them]}/audio/r1")
+        audio, _ = page(user, f"/ui/api/sessions/{sid[them]}/audio/{rec[them]}")
         check(status == 200 and theirs == 404 and audio == 404, f"by id, {user}'s page opens {user}'s meeting, not {them}'s nor its sound ({status}, {theirs}, {audio})")
-        status, body = bearer(code[user], "/api/v1/sessions")
-        check(status == 200 and sid[user] in body and sid[them] not in body, f"{user}'s code lists {user}'s meeting and not {them}'s on the phone's API ({status})")
-        status, _ = bearer(code[user], f"/api/v1/sessions/{sid[them]}")
-        check(status == 404, f"{user}'s code can't open {them}'s meeting ({status})")
-        status, _ = bearer(code[user], f"/api/v1/sessions/{sid[them]}/files/recording-1.m4a", "PUT", b"x", {"Content-Type": "application/octet-stream"})
-        check(status == 404, f"{user}'s code can't put a file into {them}'s meeting ({status})")
+        if not pairing:
+            # What passes the proxy on the phone's API (a command-line token, the signed-in
+            # browser) is the server's to refuse.
+            status, body = bearer(cli(user) or "x", "/api/v1/sessions")
+            check(status == 403 and refused(status, body), f"pairing off: {user}'s command-line token is refused on the phone's API, by the server ({status})")
+            status, _, body = browsers[user].one(app + "/api/v1/sessions", headers=ui)
+            check(status == 403 and refused(status, body), f"pairing off: so is {user}'s browser, signed in ({status})")
+            status, _, body = browsers[user].one(app + f"/api/v1/sessions/{sid[user]}/files/recording-1.m4a", headers={**ui, "Content-Type": "application/octet-stream"},
+                                                 body=b"x", method="PUT")
+            check(status == 403 and refused(status, body), f"pairing off: nor can it put a file into {user}'s meeting by the phone's API ({status})")
+        else:
+            status, body = bearer(code[user], "/api/v1/sessions")
+            check(status == 200 and sid[user] in body and sid[them] not in body, f"{user}'s code lists {user}'s meeting and not {them}'s on the phone's API ({status})")
+            status, _ = bearer(code[user], f"/api/v1/sessions/{sid[them]}")
+            check(status == 404, f"{user}'s code can't open {them}'s meeting ({status})")
+            status, _ = bearer(code[user], f"/api/v1/sessions/{sid[them]}/files/recording-1.m4a", "PUT", b"x", {"Content-Type": "application/octet-stream"})
+            check(status == 404, f"{user}'s code can't put a file into {them}'s meeting ({status})")
         def result(status: int, body: str) -> dict:
             return json.loads(body).get("result", {}) if status == 200 else {}
         ids = [m["id"] for m in result(*mcp(agent[user], "list_meetings", {})).get("structuredContent", {}).get("meetings", [])]
@@ -1147,27 +1236,37 @@ def kept_apart(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], st
               f"{user}'s words and {not_found} of {them}'s; {them}'s meeting: {(theirs.get('content') or [{}])[0].get('text', '')[:40]!r})")
 
     # Codes and tokens used where they don't belong.
-    status, _ = bearer(code["grace"], "/mcp", "POST", b'{"jsonrpc":"2.0","id":1,"method":"ping"}')
-    check(status == 401, f"grace's pairing code is no agent token ({status})")
-    status, _ = bearer(agent["grace"], "/api/v1/sessions")
-    check(status == 401, f"grace's agent token is no pairing code ({status})")
-    status, _ = bearer("ABCDEFGHJKLMNPQR", "/api/v1/sessions")
-    check(status == 401, f"a made-up code gets nothing ({status})")
-    status, _, body = browsers["ada"].one(app + "/ui/api/sessions", headers={**ui, "Authorization": f"Bearer {code['grace']}"})
-    check(status in (401, 403) or (status == 200 and sid["grace"] not in body),
-          f"ada's page can't use grace's code ({status})")
     ada_cli = cli("ada")
-    status, body = bearer(code["grace"], "/api/v1/sessions", extra={"X-Forwarded-Access-Token": ada_cli or "x"})
-    check(sid["ada"] not in body, f"grace's code with ada's token beside it gets nothing of ada's ({status})")
-    status, body = bearer(code["grace"], f"/api/v1/sessions/{sid['ada']}", "PUT", json.dumps({"session": {
-        "id": sid["ada"], "title": f"Taken {run}", "recordings": []}, "files": {}}).encode())
-    _, mine = page("ada", f"/ui/api/sessions/{sid['ada']}")
-    check(f"Meeting {word['ada']}" in mine and f"Taken {run}" not in mine,
-          f"a meeting grace's phone sends with the id of ada's is grace's own; ada's is as it was ({status})")
+    if pairing:
+        status, _ = bearer(code["grace"], "/mcp", "POST", b'{"jsonrpc":"2.0","id":1,"method":"ping"}')
+        check(status == 401, f"grace's pairing code is no agent token ({status})")
+    status, body = bearer(agent["grace"], "/api/v1/sessions")
+    check(status == 401 if pairing else refused(status, body), f"grace's agent token is no pairing code ({status})")
+    status, body = bearer("ABCDEFGHJKLMNPQR", "/api/v1/sessions")
+    check(status == 401 if pairing else refused(status, body), f"a made-up code gets nothing ({status})")
+    if pairing:
+        status, _, body = browsers["ada"].one(app + "/ui/api/sessions", headers={**ui, "Authorization": f"Bearer {code['grace']}"})
+        check(status in (401, 403) or (status == 200 and sid["grace"] not in body),
+              f"ada's page can't use grace's code ({status})")
+        status, body = bearer(code["grace"], "/api/v1/sessions", extra={"X-Forwarded-Access-Token": ada_cli or "x"})
+        check(sid["ada"] not in body, f"grace's code with ada's token beside it gets nothing of ada's ({status})")
+    # A phone's meeting sent with the id of ada's: with grace's code, grace's own; with pairing
+    # off, refused, a made-up code's and a command-line token's alike.
+    taken = json.dumps({"session": {"id": sid["ada"], "title": f"Taken {run}", "recordings": []}, "files": {}}).encode()
+    for sender in ([code["grace"]] if pairing else ["ABCDEFGHJKLMNPQR", cli("grace") or "x"]):
+        status, body = bearer(sender, f"/api/v1/sessions/{sid['ada']}", "PUT", taken)
+        _, mine = page("ada", f"/ui/api/sessions/{sid['ada']}")
+        check(f"Meeting {word['ada']}" in mine and f"Taken {run}" not in mine and (pairing or refused(status, body)),
+              f"a meeting grace's phone sends with the id of ada's is grace's own; ada's is as it was ({status})" if pairing
+              else f"pairing off: a phone's meeting sent with the id of ada's is refused, {'a made-up code' if sender == 'ABCDEFGHJKLMNPQR' else 'by a command-line token'}; ada's is as it was ({status})")
 
     # Admin rights: through the browser only.
     status, body = page("ada", "/ui/api/admin/accounts")
     check(status == 200 and len(json.loads(body).get("accounts", [])) >= 2, f"ada (an admin), signed in through the browser, gets the admin settings ({status})")
+    if not pairing:
+        keys = [a.get("key") for a in (json.loads(body).get("accounts", []) if status == 200 else []) if a.get("username") == "grace"]
+        status, body = page("ada", f"/ui/api/admin/accounts/{keys[0]}/pairing", "POST") if keys else (None, "")
+        check(status == 403 and PAIRING_OFF in body and '"token"' not in body, f"pairing off: ada, an admin, makes grace no new pairing code ({status})")
     _, body = page("ada", "/ui/api/info")
     check((json.loads(body).get("signedIn") or {}).get("admin") is True, "... and her page says she is an admin")
     status, _ = page("grace", "/ui/api/admin/accounts")

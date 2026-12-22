@@ -19,7 +19,7 @@ pytest.importorskip("fastapi")
 
 from audiocool_desktop import gpuhold  # noqa: E402
 from audiocool_desktop.gpus import HOLD, WAIT_FOR_ROOM, Gpu, waits_for_room  # noqa: E402
-from audiocool_desktop.server import fixed_address, signout_address, trusted_networks  # noqa: E402
+from audiocool_desktop.server import fixed_address, pairing_setting, signout_address, trusted_networks  # noqa: E402
 from audiocool_desktop.spaces import lapse_days  # noqa: E402
 from audiocool_desktop.teams import CREATORS, ENV as TEAMS_ENV, Settings as TeamsSettings, keycloak_address  # noqa: E402
 
@@ -143,6 +143,16 @@ def test_the_days_the_chart_takes_the_server_takes():
     for n in (days["minimum"], 30, days["maximum"]):
         assert takes(lapse_days, str(n))
     assert not takes(lapse_days, str(days["maximum"] + 1))  # (the schema's maximum is the server's)
+
+
+def test_pairing_off_as_the_chart_sets_it_is_off_for_the_server():
+    """app.pairing false renders the server's setting with a value the server reads as off; true
+    renders none, which the server takes as on, as it does on its own."""
+    assert APP["pairing"]["type"] == "boolean"
+    deployment = (CHART / "templates" / "deployment.yaml").read_text()
+    rendered = re.findall(r'name: AUDIOCOOL_PAIRING, value: "([^"]*)"', deployment)
+    assert rendered == ["off"] and pairing_setting(rendered[0]) is False
+    assert '{{- if eq (toString $v.app.pairing) "false" }}' in deployment and pairing_setting(None) is True
 
 
 def test_waiting_for_room_as_the_chart_sets_it_is_on_for_the_server():

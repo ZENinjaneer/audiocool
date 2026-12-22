@@ -15,7 +15,8 @@ again. The steps:
    on AudioCool, signed in as themselves.
 3. They record a short meeting on the Record page, and the transcript comes (with
    ``--expect``'s word in it). Their phone, with their own pairing code from their page, sends
-   a second meeting with a photo, which their page shows.
+   a second meeting with a photo, which their page shows (on a server with pairing off, as its
+   page is told, the page gives no code, and no phone sends anything).
 4. They sign out with the page's Sign out, in the menu of their account (their initials at the
    end of the top bar). Going Back shows nothing of theirs, and AudioCool can't be opened again
    without the password: it asks for it, and a wrong one gets nowhere.
@@ -760,9 +761,14 @@ def main() -> int:
         run.shot(f"{first}-transcript")
         recording_ids = [rec.get("id") for rec in recordings if rec.get("id")]
 
+        about = run.api("/ui/api/info")
+        pairing = not (about["status"] == 200 and json.loads(about["body"]).get("pairing") is False)
         pair = run.api("/ui/api/pair")
         code = json.loads(pair["body"]).get("token") if pair["status"] == 200 else None
-        check(bool(code), f"{first}'s page gives {first}'s own pairing code ({pair['status']})")
+        if pairing:
+            check(bool(code), f"{first}'s page gives {first}'s own pairing code ({pair['status']})")
+        else:
+            check(pair["status"] == 403 and not code, f"pairing off: {first}'s page gives no pairing code ({pair['status']})")
         phone_sid, photo = f"cluster-{secrets.token_hex(6)}", "photo-n1.jpg"
         if code:
             now = int(time.time() * 1000)

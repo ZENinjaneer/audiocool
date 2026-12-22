@@ -12,8 +12,11 @@ bad() { echo "FAIL $*"; failed=1; }
 in_server() { k -n "$NAMESPACE" exec deploy/"$RELEASE" -c server -- "$@"; }
 
 say "Sign-in, from outside (http://$APP_HOST:$APP_PORT)"
+# Pairing with a phone as the chart was told (app.pairing: up.sh --no-pairing, or a values file),
+# from the server's settings: check.py checks the phone's API as the server should have it.
+pairing="$(k -n "$NAMESPACE" get deploy "$RELEASE" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="AUDIOCOOL_PAIRING")].value}')"
 python3 -I "$KIND_DIR/check.py" --state "$STATE" --app "http://$APP_HOST:$APP_PORT" --issuer "$ISSUER" \
-  ${LOGINS:+--logins "$LOGINS"} --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" || failed=1
+  ${LOGINS:+--logins "$LOGINS"} --clip "$REPO_DIR/desktop/tests/data/jfk.m4a" --pairing "$([ "$pairing" = off ] && echo off || echo on)" || failed=1
 
 say "Pods"
 [ "$(k get namespace "$NAMESPACE" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')" = restricted ] \

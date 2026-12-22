@@ -8,7 +8,9 @@ provider made up here in a JWK Set file (AUDIOCOOL_OIDC_JWKS_FILE: nothing is fe
 people's tokens are made here as the test realm signs them, and a "browser" sends its person's
 as oauth2-proxy would (X-Forwarded-Access-Token), except on the phone's API and the agents'
 endpoint, which the proxy lets through without it. What only Keycloak and the proxy do (the
-sign-in page, the cookie, sign-out) is left to the cluster.
+sign-in page, the cookie, sign-out) is left to the cluster. With --pairing off the server is
+started with pairing off (AUDIOCOOL_PAIRING=off), and the browser sends its token on the phone's
+API as well, as the proxy then does (it lets none of it through without a sign-in).
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_server(desktop: Path, folder: Path, provider: Provider, port: int) -> subprocess.Popen:
+def start_server(desktop: Path, folder: Path, provider: Provider, port: int, pairing: bool = True) -> subprocess.Popen:
     package = folder / "desktop" / "audiocool_desktop"
     shutil.copytree(desktop / "audiocool_desktop", package, ignore=shutil.ignore_patterns("__pycache__"))
     public = f"http://audiocool.audiocool.test:{port}"
@@ -76,6 +78,7 @@ def start_server(desktop: Path, folder: Path, provider: Provider, port: int) -> 
         "AUDIOCOOL_TOKENS_LAPSE_DAYS": "30", "AUDIOCOOL_SIGNOUT_URL": public + "/oauth2/sign_out?rd=%2F",
         "HF_HOME": str(folder / "huggingface"), "HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "",
         "HOME": str(folder), "XDG_CACHE_HOME": str(folder / "cache"),
+        **({} if pairing else {"AUDIOCOOL_PAIRING": "off"}),  # (as the chart sets it for app.pairing false)
     }
     log = (folder / "server.log").open("w")
     return subprocess.Popen([sys.executable, "-m", "audiocool_desktop", "--host", "127.0.0.1", f"--port={port}", "--no-prefetch",
@@ -103,14 +106,14 @@ def copy_in_first(folder: Path, provider: Provider, desktop: Path, check_py: Mod
     return ids
 
 
-def run_local(desktop: Path, clip: bytes, check_py: ModuleType) -> int:
+def run_local(desktop: Path, clip: bytes, check_py: ModuleType, pairing: bool = True) -> int:
     check, Browser = check_py.check, check_py.Browser
     folder = Path(tempfile.mkdtemp(prefix="audiocool-local-check-"))
     provider = Provider(folder)
     port = free_port()
     app = f"http://audiocool.audiocool.test:{port}"
     copied_ids = copy_in_first(folder, provider, Path(desktop).resolve(), check_py)
-    server = start_server(Path(desktop).resolve(), folder, provider, port)
+    server = start_server(Path(desktop).resolve(), folder, provider, port, pairing)
     try:
         for _ in range(240):
             if server.poll() is not None:
@@ -128,7 +131,8 @@ def run_local(desktop: Path, clip: bytes, check_py: ModuleType) -> int:
             return check_py.summary()
 
         class Proxied(Browser):
-            """A browser behind the proxy: its person's token on every path the proxy signs in for."""
+            """A browser behind the proxy: its person's token on every path the proxy signs in for
+            (with pairing off, the phone's API among them)."""
 
             def __init__(self, token: str | None):
                 super().__init__()
@@ -136,7 +140,7 @@ def run_local(desktop: Path, clip: bytes, check_py: ModuleType) -> int:
 
             def one(self, url, data=None, headers=None, body=None, method=None):
                 path = urllib.parse.urlsplit(url).path
-                passed = path.startswith("/api/") or path == "/mcp"
+                passed = (pairing and path.startswith("/api/")) or path == "/mcp"
                 extra = {} if passed or self.token is None else {"X-Forwarded-Access-Token": self.token}
                 return super().one(url, data=data, headers={**extra, **(headers or {})}, body=body, method=method)
 
@@ -144,7 +148,10 @@ def run_local(desktop: Path, clip: bytes, check_py: ModuleType) -> int:
         status, _, _ = Browser().one(app + "/ui/api/sessions")
         check(status == 401, f"without a token, the page's API answers 401 ({status})")
         status, _, body = Browser().one(app + "/api/v1/ping")
-        check(status == 401 and "Authorization: Bearer" in body, f"without a code, the phone's API answers 401 ({status} {body.strip()[:80]})")
+        if pairing:
+            check(status == 401 and "Authorization: Bearer" in body, f"without a code, the phone's API answers 401 ({status} {body.strip()[:80]})")
+        else:
+            check(status == 403 and check_py.PAIRING_OFF in body, f"pairing off: the phone's API answers 403, with its words ({status} {body.strip()[:80]})")
         status, _, _ = Browser().one(app + "/mcp", body=b"{}", headers={"Content-Type": "application/json"}, method="POST")
         check(status == 401, f"without a token, /mcp answers 401 ({status})")
         for path in ("/healthz", "/readyz"):
@@ -165,10 +172,11 @@ def run_local(desktop: Path, clip: bytes, check_py: ModuleType) -> int:
                 check(who["signOutUrl"] == app + "/oauth2/sign_out?rd=%2F", f"{user}'s Sign out goes to the proxy's ({who['signOutUrl']})")
         status, _, _ = browsers["mallory"].one(app + "/ui/api/info", headers={"X-AudioCool": "1"})
         check(status == 403, f"mallory (in neither group) is refused ({status})")
+        check_py.pairs_phones(app, browsers["ada"], "on" if pairing else "off")
 
         cli = lambda user: provider.token(user, client="audiocool-cli")  # noqa: E731
         check_py.copied(app, cli, copied_ids)
-        check_py.kept_apart(app, browsers, cli, clip)
+        check_py.kept_apart(app, browsers, cli, clip, pairing)
         print("     (sign-in at Keycloak, the proxy's cookie and Sign out are the cluster's to check: check.sh)", flush=True)
     finally:
         server.terminate()

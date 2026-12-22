@@ -5,7 +5,7 @@ People sign in through {{ .Values.auth.oidc.issuerUrl }}; those in {{ .Values.au
 {{- if not .Values.auth.oidc.issuerUrl }}
 Nobody signs in to this server (allowNoSignIn): it is one person's. Its web UI answers only through
   kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ include "audiocool.fullname" . }} {{ .Values.app.port }}
-and then http://localhost:{{ .Values.app.port }}/ ; its pairing code is in its log.
+and then http://localhost:{{ .Values.app.port }}/{{ if ne (toString .Values.app.pairing) "false" }} ; its pairing code is in its log.{{ end }}
 {{- end }}
 {{- if .Values.copyIn.enabled }}
 

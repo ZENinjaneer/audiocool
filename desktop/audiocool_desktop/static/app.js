@@ -377,6 +377,56 @@
   // ---------------------------------------------------------------------------------------
   // Shared state: models and job count (refreshed in the background)
 
+  /** Whether this server pairs phones (``pairing`` of /ui/api/info, ``info``): not where it says
+   * pairing is off (--no-pairing, AUDIOCOOL_PAIRING=off), and then the page offers nothing of it,
+   * neither the Pair page nor a code nor a hint (phoneWords). A server that says nothing of it
+   * (one from before it could) pairs, as it always did. */
+  function pairingOn(info) {
+    return !(info && info.pairing === false);
+  }
+
+  /** The words of the pages that speak of a phone, as this server has it (``pairing``:
+   * pairingOn): where it pairs phones, as they always were; where pairing is off, the same with
+   * nothing of a phone in them. Each is a string, or a function of what it says beside it. */
+  function phoneWords(pairing) {
+    if (pairing) {
+      return {
+        library: 'Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.',
+        jobs: 'Transcriptions you start here or from the phone show up in this list, with what follows them.',
+        kept: ' (the phone keeps its copy)',
+        awaited: 'Waiting for the audio from the phone.',
+        awaitedFile: (file) => `The audio for this recording (${file}) hasn't arrived from the phone yet.`,
+        model: 'Used when the phone or the Transcribe button doesn\'t pick one.',
+        name: () => 'Shown on the phone when it finds this computer.',
+        folder: 'Sessions are stored here in the phone\'s backup layout: this can be the phone\'s backup folder.',
+        voicesKept: 'never in the library of sessions or on the phone',
+        backup: 'Sessions from an AudioCool phone backup (Backup & restore on the phone) update the ones already here; desktop transcripts are kept.',
+        summaries: (model, cuda) => [`${model} writes each session's summary here, and the phone's while the phone can reach this computer.`,
+          `The phone then has it write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${cuda ? 'this GPU' : 'this computer'}. A session's summary has its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.`],
+        summariesDelete: (model) => `Delete ${model}? The phone goes back to its own model until it's downloaded again.`,
+        accounts: ['Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents.',
+          'Nobody else sees it unless they share a meeting. An admin can open anybody\'s meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.'],
+      };
+    }
+    return {
+      library: 'Record one here, or import an audio or video file or a backup.',
+      jobs: 'Transcriptions you start here show up in this list, with what follows them.',
+      kept: '',
+      awaited: 'Its audio isn\'t in the library.',
+      awaitedFile: (file) => `The audio for this recording (${file}) isn't in the library.`,
+      model: 'Used when the Transcribe button doesn\'t pick one.',
+      name: (server) => `What the Record page calls this ${server ? 'server' : 'computer'}.`,
+      folder: 'Sessions are stored here, a folder for each.',
+      voicesKept: 'never in the library of sessions',
+      backup: 'Sessions from an AudioCool backup update the ones already here; desktop transcripts are kept.',
+      summaries: (model) => [`${model} writes each session's summary here.`,
+        'A session\'s summary has its topics, decisions and action items (the Summary tab of a session\'s page). It runs only while it is needed.'],
+      summariesDelete: (model) => `Delete ${model}? No summary is written here until it is downloaded again.`,
+      accounts: ['Everybody who has signed in has a space of their own: their meetings, voice library and agents.',
+        'Nobody else sees it unless they share a meeting. An admin can open anybody\'s meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a leaked agent token from getting in: the person makes a new token on their own Settings.'],
+    };
+  }
+
   let INFO = null;
   let refused = 0; // how many answers in a row have said, to a page signed in, that nobody is
   async function loadInfo() {
@@ -395,6 +445,8 @@
     const badge = $('#jobs-badge');
     badge.hidden = !INFO.activeJobs;
     badge.textContent = INFO.activeJobs || '';
+    // (Pair is only where the server pairs phones: index.html has it hidden until this says so.)
+    $('#pair-nav').hidden = !pairingOn(INFO);
     // (Teams are only on a server people sign in to, and so is the menu of a person's account.)
     $('#teams-nav').hidden = !INFO.signedIn;
     drawAccount(INFO.signedIn);
@@ -1726,9 +1778,9 @@
           <div class="card empty">
             <svg class="big" viewBox="0 0 24 24">${raw(ICONS.mic.replace(/<\/?svg[^>]*>/g, ''))}</svg>
             <h2>No sessions yet</h2>
-            <p>Record one here, pair the AudioCool app on your phone and send a session, or import an audio or video file or a phone backup folder.
+            <p>${phoneWords(pairingOn(INFO)).library}
                ${data.library ? html`Sessions are kept in <span class="mono">${data.library}</span>.` : ''}</p>
-            <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a><a class="btn" href="#/pair">${icon('phone')}Pair your phone</a><a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
+            <div class="row wrap" style="justify-content:center"><a class="btn primary" href="#/">${icon('mic')}Record</a>${pairingOn(INFO) ? html`<a class="btn" href="#/pair">${icon('phone')}Pair your phone</a>` : ''}<a class="btn" href="#/import">${icon('upload')}Import audio or a backup</a></div>
           </div>`);
         return;
       }
@@ -2041,7 +2093,9 @@
     el.innerHTML = '<div class="skeleton" style="height:60px"></div><div class="skeleton" style="height:110px"></div><div class="skeleton" style="height:320px"></div>';
     let data;
     try {
-      data = sharedAnswer(await api(base), sid, base);
+      // (With the server's info, which says whether it pairs phones (phoneWords), first opened here.)
+      const [got] = await Promise.all([api(base), INFO ? null : loadInfo().catch(() => null)]);
+      data = sharedAnswer(got, sid, base);
     } catch (e) {
       // (A team's library has a key of its own: "t" and the rest.)
       el.innerHTML = out(space && space[0] === 't' ? html`<div class="card empty" id="not-shared">${icon('alert')}<h2>This session isn't in a library of yours</h2>
@@ -2296,7 +2350,7 @@
       $('#delete', el)?.addEventListener('click', async () => {
         closeMenus();
         const whose = may().owner ? '' : `${accessWords(data.access, myGroups(INFO)).split(' · ')[0]} `;
-        if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}${keptWords((data.who || {}).keptFrom)}\n\nThis can't be undone (the phone keeps its copy).`)) return;
+        if (!confirm(`Delete ${whose}“${s().title}” and its audio from the library?${may().folder ? `\n\n${data.folder}` : ''}${keptWords((data.who || {}).keptFrom)}\n\nThis can't be undone${phoneWords(pairingOn(INFO)).kept}.`)) return;
         try { await api(base, { method: 'DELETE' }); toast('Session deleted'); location.hash = backTo().href; } catch (e) { toast(e.message, 'err'); }
       });
       const shareBtn = $('#share-btn', el);
@@ -2628,7 +2682,7 @@
       const info = recInfo();
       if (!info.hasAudio) {
         audio.removeAttribute('src');
-        box.innerHTML = out(html`<div class="player-row muted">${icon('alert')}<span>The audio for this recording (${rec().file}) hasn't arrived from the phone yet.</span></div>`);
+        box.innerHTML = out(html`<div class="player-row muted">${icon('alert')}<span>${phoneWords(pairingOn(INFO)).awaitedFile(rec().file)}</span></div>`);
         return;
       }
       const src = `/ui/api${base}/audio/${encodeURIComponent(rec().id)}`;
@@ -3792,7 +3846,7 @@
         const device = info.device ? ` on the ${info.device === 'cuda' ? 'GPU' : 'CPU'}` : '';
         const made = info.transcriptSource === 'live' ? html`<p><strong>${info.modelName}</strong> wrote this text while the recording was made: a preview until it is transcribed.</p>`
           : info.transcriptSource === 'desktop' || info.transcriptSource === 'phone-edited' ? html`<p><strong>${info.modelName}</strong> wrote the words${info.transcribedAt ? `, ${ago(info.transcribedAt)}` : ''}${device}.${info.edited ? ' Lines of it were corrected by hand.' : ''}</p>`
-            : info.transcriptSource === 'phone' ? html`<p>The transcript is the phone’s own.</p>` : html`<p>${info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</p>`;
+            : info.transcriptSource === 'phone' ? html`<p>The transcript is the phone’s own.</p>` : html`<p>${info.hasAudio ? 'Not transcribed yet.' : phoneWords(pairingOn(INFO)).awaited}</p>`;
         const fromScreen = info.speakersFrom === 'screen' ? html`<p><strong>Speakers told apart by the screen.</strong></p><ul>
           <li>Each line goes to whoever the meeting app marked as speaking when it was said, by the name on their tile; ${info.modelName} doesn't tell voices apart.</li>
           <li>The app marks the loudest source, which isn't always the person speaking, and is slow to move its mark: words where two people change over can be given to the wrong one.</li>
@@ -4136,7 +4190,7 @@
       if (!lines.length) {
         const untouched = !data.summary.recordings.some((x) => x.transcriptSource);
         box.innerHTML = out(html`<div class="transcript-empty"><svg viewBox="0 0 24 24">${raw(ICONS.speech.replace(/<\/?svg[^>]*>/g, ''))}</svg>
-          <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : 'Waiting for the audio from the phone.'}</div>
+          <div>${info.transcriptSource ? 'No words were recognized. Listen to the recording to check for missed speech.' : info.hasAudio ? 'Not transcribed yet.' : phoneWords(pairingOn(INFO)).awaited}</div>
           ${!info.transcriptSource && data.summary.lastError ? html`<div class="failed">The last attempt failed: ${data.summary.lastError}</div>` : ''}
           ${!info.transcriptSource && info.hasAudio && may().rerun ? (untouched ? transcribeForm(false) : html`<div><button class="btn primary" type="button" data-open-transcribe>${icon('wave')}Transcribe…</button></div>`) : ''}</div>`);
         bindTranscribe();
@@ -4876,6 +4930,8 @@
    * group whose work is going on, or failed, is open on its steps; a finished one is one row,
    * with its steps named in it, and opens with a click. */
   routes.jobs = async (el) => {
+    // (What the empty list says of a phone is as this server pairs phones: phoneWords.)
+    if (!INFO) { try { await loadInfo(); } catch (e) { /* drawn without it */ } }
     let last = '';
     let jobs = [];
     const opened = new Map(); // a group opened or closed by hand: session id -> true or false
@@ -4993,7 +5049,7 @@
               ${open ? g.steps.map(stepRow) : ''}
             </div>`;
           })}
-        </div>` : html`<div class="card empty"><svg class="big" viewBox="0 0 24 24">${raw(ICONS.wave.replace(/<\/?svg[^>]*>/g, ''))}</svg><h2>No jobs yet</h2><p>Transcriptions you start here or from the phone show up in this list, with what follows them.</p></div>`}`);
+        </div>` : html`<div class="card empty"><svg class="big" viewBox="0 0 24 24">${raw(ICONS.wave.replace(/<\/?svg[^>]*>/g, ''))}</svg><h2>No jobs yet</h2><p>${phoneWords(pairingOn(INFO)).jobs}</p></div>`}`);
     }
 
     async function load() {
@@ -5057,7 +5113,8 @@
   }
 
   routes.import = async (el, r) => {
-    const s = await api('/settings');
+    // (With the server's info, which says whether it pairs phones (phoneWords), first opened here.)
+    const [s] = await Promise.all([api('/settings'), INFO ? null : loadInfo().catch(() => null)]);
     // Signed in to a server that several people use, files are uploaded: the server's own disk is nobody's to import from.
     const signedIn = !!s.signedIn;
     // Signed in: where the files go (the person's own Library or one of their teams', offered once
@@ -5065,7 +5122,7 @@
     // their own Library, who can see them.
     const about = { signedIn: s.signedIn }, asked = (r && r.params && r.params.get('team')) || '';
     el.innerHTML = out(html`
-      <div class="page-head"><div><h1>Import</h1><div class="sub">Any audio or video file becomes a session of its own, with its channels kept. Sessions from an AudioCool phone backup (Backup &amp; restore on the phone) update the ones already here; desktop transcripts are kept.</div></div></div>
+      <div class="page-head"><div><h1>Import</h1><div class="sub">Any audio or video file becomes a session of its own, with its channels kept. ${phoneWords(pairingOn(INFO)).backup}</div></div></div>
       <div class="grid-2">
         <section class="card card-pad stack" ${signedIn ? 'hidden' : ''}>
           <div><h2>${icon('folder')} From a path on this computer</h2>
@@ -5209,16 +5266,19 @@
    * was refused, which stopped them at once; ``lapsesAt``: when they stop, or stopped, without a
    * browser sign-in; ``lapsed``: whether they have stopped now, by the server's clock;
    * ``browserAt``: the last one): a line and the rest, [line, rest]. null where nothing is known
-   * or they don't lapse. */
-  function accountCodesWords(a) {
+   * or they don't lapse. Where the server pairs no phone (``pairing`` false: pairingOn), of their
+   * agent token alone, and nothing for somebody who lets no agent in (``agents``), who has none. */
+  function accountCodesWords(a, pairing = true) {
+    if (!pairing && a.agents !== true) return null;
+    const what = pairing ? 'Their pairing code and agent token' : 'Their agent token', again = pairing ? 'They work again' : 'It works again';
     if (typeof a.refusedAt === 'number') {
-      return [`Their pairing code and agent token stopped working on ${fmtDateTime(a.refusedAt)}: their sign-in through the browser was refused.`,
-        'Their account isn\'t in the users group any more. They work again once a sign-in of theirs is let in.'];
+      return [`${what} stopped working on ${fmtDateTime(a.refusedAt)}: their sign-in through the browser was refused.`,
+        `Their account isn't in the users group any more. ${again} once a sign-in of theirs is let in.`];
     }
     if (typeof a.lapsesAt !== 'number') return null;
     const since = typeof a.browserAt === 'number' ? `since ${fmtDate(a.browserAt)}` : 'since their space was made';
-    if (a.lapsed === true) return [`Their pairing code and agent token stopped working on ${fmtDate(a.lapsesAt)}: they haven't signed in through the browser ${since}.`, 'They work again once they do.'];
-    return [`Their pairing code and agent token work until ${fmtDate(a.lapsesAt)}.`,
+    if (a.lapsed === true) return [`${what} stopped working on ${fmtDate(a.lapsesAt)}: they haven't signed in through the browser ${since}.`, `${again} once they do.`];
+    return [`${what} ${pairing ? 'work' : 'works'} until ${fmtDate(a.lapsesAt)}.`,
       `Last signed in through the browser: ${typeof a.browserAt === 'number' ? fmtDate(a.browserAt) : 'never; counted from when their space was made'}. Each sign-in through the browser puts that off.`];
   }
 
@@ -5249,8 +5309,12 @@
     return null;
   };
 
-  routes.pair = async (el) => {
-    const [first, about] = await Promise.all([api('/pair'), loadInfo().catch(() => null)]);
+  routes.pair = async (el, r) => {
+    // Where the server pairs no phone (pairingOn), its address is answered as an unknown one's,
+    // and no code is asked for.
+    const about = await loadInfo().catch(() => null);
+    if (!pairingOn(about)) return routes.notfound(el, r);
+    const first = await api('/pair');
     const lapsesAt = codesLapseAt(about);
     let info = first;
     let shown = 0;
@@ -5564,9 +5628,11 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
   /** The sections of Settings a person gets, in the order of the menu, as [key, name]: People
    * (the spaces on the server) is an admin's alone, and what is the computer's is called This
    * server where people sign in to it. ``signedIn``: of /info or /settings (null on the
-   * single-user app). */
-  function settingsSections(signedIn) {
-    return [['you', 'You'], ['transcription', 'Transcription'], ['voices', 'Voices'], ['summaries', 'Summaries'], ['phone', 'Phone and agents'],
+   * single-user app). Where the server pairs no phone (``pairing`` false: pairingOn), the phone's
+   * and the agents' section is the agents' alone, at an address of its own (#/settings/agents). */
+  function settingsSections(signedIn, pairing = true) {
+    return [['you', 'You'], ['transcription', 'Transcription'], ['voices', 'Voices'], ['summaries', 'Summaries'],
+      pairing ? ['phone', 'Phone and agents'] : ['agents', 'Agents'],
       ...(signedIn && signedIn.admin ? [['people', 'People']] : []), ['about', signedIn ? 'This server' : 'This computer']];
   }
   /** Where a section of Settings is (``key``, of the person's ``sections``): the first at
@@ -5690,7 +5756,9 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     const servers = admin ? '' : 'disabled';
     // Signed in, the glossary is the person's own, among their settings (when the server has it there).
     const hasGlossary = Object.prototype.hasOwnProperty.call(s, 'glossary');
-    const sections = settingsSections(me);
+    // Where the server pairs no phone, nothing here speaks of one: no section, card or hint of it.
+    const pairing = pairingOn(info), words = phoneWords(pairing);
+    const sections = settingsSections(me, pairing);
     const opened = new Set(); // the folds that are open (foldHint's ids): they stay open as their part of the page is drawn again
     const fold = (id, line, rest, cls) => foldHint(id, line, rest, opened.has(id), cls);
     // A speech model in a line: its name and what it runs on; what it is and what to know of it folded under that.
@@ -5727,7 +5795,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
           <section class="settings-section" data-section="transcription" hidden>
             <form class="card card-pad stack" id="transcription-form" data-save="transcription">
               <div class="field"><label for="model">Default model</label>
-                ${fold('model', 'Used when the phone or the Transcribe button doesn\'t pick one.')}
+                ${fold('model', words.model)}
                 <select class="select" id="model" aria-describedby="hint-model">${info.models.map((m) => html`<option value="${m.id}" ${m.id === s.defaultModel ? 'selected' : ''}>${m.name}</option>`)}</select></div>
               <div class="field"><label for="live-model">Live text while recording</label>
                 ${fold('live-model', `The words that show as a recording is made: the default model writes them unless another is picked here.${admin ? '' : ' Set by an admin of this server.'}`,
@@ -5742,18 +5810,18 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
           </section>
           <section class="settings-section" data-section="voices" hidden><div class="settings-cards" id="who"></div><audio id="voice-player" preload="none" hidden></audio></section>
           <section class="settings-section" data-section="summaries" hidden><div class="card card-pad stack" id="summaries"></div></section>
-          <section class="settings-section" data-section="phone" hidden>
-            <div class="card card-pad stack" id="phone"></div>
+          <section class="settings-section" data-section="${pairing ? 'phone' : 'agents'}" hidden>
+            ${pairing ? html`<div class="card card-pad stack" id="phone"></div>` : ''}
             <div class="card card-pad stack" id="agents"></div>
           </section>
           ${me && me.admin ? html`<section class="settings-section" data-section="people" hidden>${Object.prototype.hasOwnProperty.call(me, 'signUps') ? html`<div class="card card-pad stack" id="signups"></div>` : ''}<div class="card card-pad stack" id="accounts"></div></section>` : ''}
           <section class="settings-section" data-section="about" hidden>
             <form class="card card-pad stack" id="about-form" data-save="about">
               <div class="field"><label for="name">Computer name</label>
-                ${fold('name', `Shown on the phone when it finds this computer.${admin ? '' : ' Set by an admin of this server.'}`)}
+                ${fold('name', `${words.name(!!me)}${admin ? '' : ' Set by an admin of this server.'}`)}
                 <input class="input" id="name" value="${s.name}" maxlength="60" ${servers} aria-describedby="hint-name"></div>
               ${s.library != null ? html`<div class="field"><label for="library">Library folder</label>
-                ${fold('library', `Sessions are stored here in the phone's backup layout: this can be the phone's backup folder.${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}`)}
+                ${fold('library', `${words.folder}${s.libraryOverridden ? ' (Currently set by --library / AUDIOCOOL_LIBRARY for this run.)' : ''}`)}
                 <input class="input wide mono" id="library" value="${s.library}" spellcheck="false" aria-describedby="hint-library"></div>` : ''}
               ${admin ? html`<div class="row"><button class="btn primary" type="submit">Save</button><span class="muted small" id="about-saved"></span></div>` : ''}
             </form>
@@ -6017,7 +6085,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
         <div class="card card-pad stack">
           <div class="card-title"><h2>Voice library</h2>${lib.people.length ? html`<span class="muted small">${lib.people.length === 1 ? '1 person' : `${lib.people.length} people`}</span>` : ''}</div>
           <div class="switch"><label class="toggle"><input type="checkbox" id="voice-library" aria-describedby="hint-voice-library" ${now.voiceLibrary ? 'checked' : ''}>Remember voices when asked, and recognize them in other recordings</label>
-            ${fold('voice-library', 'A voice is remembered only when you tick "Remember this voice" on a name you gave.', `A voice with less than ${lib.minSeconds} s of its own speech (but ${lib.sampleSeconds} s or more) is kept as a sample, and a person is recognized once what is kept of them comes to ${lib.minSeconds} s. Its voiceprint identifies the person, so it is kept with the settings on this computer, never in the library of sessions or on the phone. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.`)}</div>
+            ${fold('voice-library', 'A voice is remembered only when you tick "Remember this voice" on a name you gave.', `A voice with less than ${lib.minSeconds} s of its own speech (but ${lib.sampleSeconds} s or more) is kept as a sample, and a person is recognized once what is kept of them comes to ${lib.minSeconds} s. Its voiceprint identifies the person, so it is kept with the settings on this computer, ${words.voicesKept}. Switched off, nothing is remembered or matched; what is listed below stays until you delete it.`)}</div>
           <div class="people">${lib.people.length ? lib.people.map(personRow) : html`<p class="muted small">Nobody's voice is remembered yet.</p>`}</div>
         </div>`);
       const flip = (id, key) => $(id, box) && $(id, box).addEventListener('change', async (e) => {
@@ -6079,8 +6147,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       const pct = Math.round(st.progress * 100);
       box.innerHTML = out(html`
         <div><h2>Summaries</h2>
-          ${fold('summaries', `${st.model} writes each session's summary here, and the phone's while the phone can reach this computer.`,
-            `The phone then has it write its summaries here (chapters, whole sessions, answers to questions) instead of its own much smaller model: better, and quicker on ${info.cuda ? 'this GPU' : 'this computer'}. A session's summary has its topics, decisions and action items (the Summary tab of a session's page). It runs only while it is needed.`)}</div>
+          ${fold('summaries', ...words.summaries(st.model, info.cuda))}</div>
         ${st.state === 'ready' ? html`<div class="row small"><span class="badge ok">ready</span>${admin && st.running ? html`<span class="badge accent">running</span>` : ''}${admin && st.lastSeconds != null ? html`<span class="muted">last reply took ${st.lastSeconds} s</span>` : ''}<span style="flex:1"></span>${admin ? html`<button class="btn sm danger" type="button" id="sum-delete">Delete (frees ${gb} GB)</button>` : ''}</div>` : ''}
         ${st.state === 'downloading' ? html`<div class="stack"><div class="progress ${pct === 0 ? 'indet' : ''}"><div style="width:${pct}%"></div></div><div class="row small"><span class="muted">Downloading ${st.model}: ${pct}% of ${gb} GB</span><span style="flex:1"></span>${admin ? html`<button class="btn sm" type="button" id="sum-cancel">Stop</button>` : ''}</div></div>` : ''}
         ${st.state === 'missing' || st.state === 'error' ? html`<div class="row">${st.error ? html`<span class="badge warn">${st.error}</span>` : ''}${admin ? html`<button class="btn primary" type="button" id="sum-download">Download ${st.model} (${gb} GB)</button>` : html`<span class="muted small">Not downloaded yet: an admin of this server downloads it.</span>`}</div>` : ''}
@@ -6102,7 +6169,7 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       act('#sum-download', '/summaries/download', 'POST');
       act('#sum-cancel', '/summaries/cancel', 'POST');
       $('#sum-delete', box)?.addEventListener('click', async () => {
-        if (!confirm(`Delete ${st.model}? The phone goes back to its own model until it's downloaded again.`)) return;
+        if (!confirm(words.summariesDelete(st.model))) return;
         try { await api('/summaries', { method: 'DELETE' }); } catch (err) { toast(err.message, 'err'); }
         renderSummaries();
       });
@@ -6111,7 +6178,8 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       if (st.state === 'downloading' || (admin && st.running)) setTimeout(renderSummaries, st.state === 'downloading' ? 1500 : 5000);
     };
     renderSummaries();
-    // The phone: where it is paired, and signed in, until when its pairing code works (lapseParts) and how to stop it.
+    // The phone: where it is paired, and signed in, until when its pairing code works (lapseParts)
+    // and how to stop it. (Where the server pairs no phone, there is no card for it.)
     const renderPhone = () => {
       const box = $('#phone', el);
       if (!box || !document.body.contains(box)) return;
@@ -6160,7 +6228,8 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
     };
     renderAgents();
     // An admin's: everybody's space on this server, whose it is, and taking back the pairing
-    // code of a phone or the token of an agent. What is in a space isn't shown, nor any code.
+    // code of a phone (where the server pairs phones) or the token of an agent. What is in a
+    // space isn't shown, nor any code.
     // Then each team's library (``teams`` of the same answer), whose meetings an admin opens from
     // here as anybody's: one that isn't on the team has no other way to them.
     let teamLibs = [];
@@ -6177,15 +6246,14 @@ New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desk
       }
       box.innerHTML = out(html`
         <div><h2>People on this server</h2>
-          ${fold('accounts', 'Everybody who has signed in has a space of their own: their meetings, voice library, phone and agents.',
-            'Nobody else sees it unless they share a meeting. An admin can open anybody\'s meeting from here, and its owner is shown on its page that they did. Here an admin can also stop a lost phone or a leaked agent token from getting in: the person pairs the phone again, or makes a new token, on their own Settings.')}</div>
+          ${fold('accounts', ...words.accounts)}</div>
         <div class="accounts">${list.map((a) => {
-          const codes = accountCodesWords(a), stopped = typeof a.refusedAt === 'number' || a.lapsed === true;
+          const codes = accountCodesWords(a, pairing), stopped = typeof a.refusedAt === 'number' || a.lapsed === true;
           return html`<div class="account" data-account="${a.key}">
             <div class="account-top"><div class="grow"><div><strong>${a.name || a.username || a.key}</strong>${a.name && a.username ? html` <span class="muted small">${a.username}</span>` : ''}</div>
                 <div class="muted small">Last here: ${a.seenAt ? `${groupLabel(a.seenAt)}, ${whenLabel(a.seenAt)}` : 'not yet'}${a.agents ? ' · lets agents in' : ''}</div></div>
               <div class="row wrap account-acts"><button class="btn sm" type="button" data-meetings="${a.key}" aria-expanded="${meetingsOpen.has(a.key) ? 'true' : 'false'}">Meetings</button>
-                <button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>
+                ${pairing ? html`<button class="btn sm" type="button" data-pairing="${a.key}">New pairing code…</button>` : ''}
                 ${a.agents ? html`<button class="btn sm danger" type="button" data-agents="${a.key}">Take back the agent token…</button>` : ''}</div></div>
             ${codes ? html`<div class="small ${stopped ? 'err-text' : 'muted'}" data-codes="${a.key}">${fold(`codes-${a.key}`, codes[0], codes[1], '')}</div>` : ''}
             ${meetingsOpen.has(a.key) ? html`<div class="account-meetings" data-meetings-of="${a.key}">${accountMeetings(a.key)}</div>` : ''}</div>`;

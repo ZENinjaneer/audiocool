@@ -279,8 +279,10 @@ def test_the_top_bar_has_room_for_the_account_between_the_narrow_bar_and_a_wide_
 def test_the_settings_page_has_a_section_for_each_and_shows_another_without_being_drawn_again():
     app = (STATIC / "app.js").read_text()
     route = app[app.index("routes.settings = async (el, r) => {"):app.index("routes.notfound = async")]
-    for key in ("you", "transcription", "voices", "summaries", "phone", "about"):
+    for key in ("you", "transcription", "voices", "summaries", "about"):
         assert f'<section class="settings-section" data-section="{key}" hidden>' in route, key
+    # (The phone's and the agents', or the agents' alone where the server pairs no phone: test_pairing_off_pages.py.)
+    assert "<section class=\"settings-section\" data-section=\"${pairing ? 'phone' : 'agents'}\" hidden>" in route
     # People is an admin's: with sign-up on (signedIn has signUps), the people waiting to be let in come first.
     assert ('${me && me.admin ? html`<section class="settings-section" data-section="people" hidden>${Object.prototype.hasOwnProperty.call(me, \'signUps\') '
             '? html`<div class="card card-pad stack" id="signups"></div>` : \'\'}<div class="card card-pad stack" id="accounts"></div></section>` : \'\'}') in route

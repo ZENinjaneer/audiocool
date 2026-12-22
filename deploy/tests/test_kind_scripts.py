@@ -607,7 +607,7 @@ def test_every_up_sh_option_named_is_one_it_takes():
     # option up.sh doesn't have and would hand on to helm. carry-bundle.sh is the way.)
     up = (KIND / "up.sh").read_text()
     taken = set(re.findall(r"^\s*(--[a-z-]+)\)", up, re.M))
-    assert taken == {"--check", "--gpu", "--summaries", "--pandemonium", "--hybrid"}
+    assert taken == {"--check", "--gpu", "--summaries", "--pandemonium", "--hybrid", "--no-pairing"}
     root = KIND.parents[1]
     named = {}
     for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", root / "docs" / "EVALUATION.md"]:

@@ -1,0 +1,123 @@
+suite: pairing with a phone, on (the chart's default) and off (app.pairing false)
+templates:
+  - templates/deployment.yaml
+  - templates/oauth2-proxy.yaml
+  - templates/validate.yaml
+values: [values/base.yaml]
+release:
+  name: ac
+# Off, the server pairs no phone and refuses the phone's API (AUDIOCOOL_PAIRING=off), and the proxy
+# lets none of /api/ through without a sign-in; the health checks and the agents' endpoint are
+# as before. On, as it is unless asked, everything is as it was.
+tests:
+  - it: pairs phones unless told not to, letting the phone's API through to the server's own codes
+    template: templates/deployment.yaml
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].env", any: true, content: {name: AUDIOCOOL_PAIRING}}
+
+  - it: lets the phone's API through the proxy unless told not to
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/(healthz|readyz)$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+
+  - it: tells the server to pair no phone when pairing is off
+    template: templates/deployment.yaml
+    set:
+      app.pairing: false
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PAIRING, value: "off"}}
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--no-pairing"}
+
+  - it: tells a server nobody signs in to as well
+    template: templates/deployment.yaml
+    set:
+      app.pairing: false
+      allowNoSignIn: true
+      auth.oidc.issuerUrl: ""
+      oauth2Proxy.enabled: false
+    asserts:
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: AUDIOCOOL_PAIRING, value: "off"}}
+
+  - it: lets none of the phone's API through the proxy without a sign-in when pairing is off
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      app.pairing: false
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      # The health checks and the agents' endpoint pass as before; the phone's API is answered
+      # 401 rather than sent to sign in, as it was.
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/(healthz|readyz)$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--api-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-strip-headers=true"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-jwt-bearer-tokens=true"}
+
+  - it: leaves out ^/api/ when it is named among routes of one's own, and keeps the others
+    template: templates/oauth2-proxy.yaml
+    documentIndex: 0
+    set:
+      app.pairing: false
+      oauth2Proxy.skipAuthRoutes: ["^/(healthz|readyz)$", "^/api/", "^/mcp$", "GET=^/robots\\.txt$"]
+    asserts:
+      - notContains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/api/"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=GET=^/robots\\.txt$"}
+      - contains: {path: "spec.template.spec.containers[0].args", content: "--skip-auth-route=^/mcp$"}
+
+  - it: refuses, with pairing off, any other route that lets a path of the phone's API past the sign-in
+    template: templates/validate.yaml
+    set:
+      app.pairing: false
+      oauth2Proxy.skipAuthRoutes: ["^/(healthz|readyz)$", "^/mcp$", "^/api/v1/", "GET=^/api/v1/ping$", "POST!=^/ui/", "^/a", "POST=^/mcp$"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "oauth2Proxy.skipAuthRoutes: \\^/api/v1/ lets the phone's API \\(/api/\\) past the sign-in, and app.pairing is false"
+      - failedTemplate: {errorPattern: "GET=\\^/api/v1/ping\\$ lets the phone's API"}
+      - failedTemplate: {errorPattern: "POST!=\\^/ui/ lets the phone's API"}
+      - failedTemplate: {errorPattern: "\\^/a lets the phone's API"}
+
+  - it: takes routes of one's own that let none of it through
+    template: templates/validate.yaml
+    set:
+      app.pairing: false
+      oauth2Proxy.skipAuthRoutes: ["^/(healthz|readyz)$", "^/mcp$", "POST=^/mcp$", "GET=^/robots\\.txt$", "!=^/"]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: takes such routes where phones pair
+    template: templates/validate.yaml
+    set:
+      oauth2Proxy.skipAuthRoutes: ["^/(healthz|readyz)$", "^/api/v1/", "^/mcp$"]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: refuses the server's own option, which the proxy's routes would not follow
+    template: templates/validate.yaml
+    set:
+      app.extraArgs: ["--no-pairing"]
+    asserts:
+      - failedTemplate: {errorPattern: "app.extraArgs: --no-pairing is not allowed \\(set app.pairing: false"}
+
+  - it: refuses the start of the server's own option too
+    template: templates/validate.yaml
+    set:
+      app.extraArgs: ["--no-pa"]
+    asserts:
+      - failedTemplate: {errorPattern: "app.extraArgs: --no-pairing is not allowed"}
+
+  - it: takes the server's other options that begin alike
+    template: templates/validate.yaml
+    set:
+      app.extraArgs: ["--no-prefetch"]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: refuses the server's own variable, which the proxy's routes would not follow
+    template: templates/validate.yaml
+    set:
+      app.extraEnv: [{name: AUDIOCOOL_PAIRING, value: "off"}]
+    asserts:
+      - failedTemplate: {errorPattern: "app.extraEnv: AUDIOCOOL_PAIRING is not allowed \\(set app.pairing"}

@@ -16,6 +16,11 @@
 #                                      Nemotron 3 Diarization: meetings speaker by speaker, where
 #                                      people talk at once too), its three environments made on
 #                                      the volume by the models Job (with the others too, all)
+#   deploy/kind/up.sh --no-pairing     no phone paired: the chart's app.pairing false (no Pair
+#                                      page or pairing code, the phone's API refused and not let
+#                                      through the proxy without a sign-in); a values file of one's
+#                                      own (-f) can say app.pairing: false instead, as a kept
+#                                      instance's does, so that every run keeps it
 #   AUDIOCOOL_KIND_GPUS=0 deploy/kind/up.sh --gpu   only GPU 0 (indices or UUIDs, comma-separated),
 #                                      on a machine whose other GPUs are in use; a cluster keeps
 #                                      the GPUs it was made with (later runs need not name them)
@@ -54,7 +59,7 @@
 # arguments go to helm (--set ...).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-gpu=0 summaries=0 pandemonium=0 hybrid=0 check=0 helm_args=()
+gpu=0 summaries=0 pandemonium=0 hybrid=0 pairing=1 check=0 helm_args=()
 for arg in "$@"; do
   case "$arg" in
     --check) check=1 ;;
@@ -62,6 +67,7 @@ for arg in "$@"; do
     --summaries) summaries=1 ;;
     --pandemonium) pandemonium=1 ;;
     --hybrid) hybrid=1 ;;
+    --no-pairing) pairing=0 ;;
     *) helm_args+=("$arg") ;;
   esac
 done
@@ -355,6 +361,11 @@ if [ $summaries = 1 ]; then
 fi
 if [ $summaries = 1 ] || [ $pandemonium = 1 ] || [ $hybrid = 1 ]; then
   values+=(--set "models.parts={$(model_parts $summaries $pandemonium $hybrid)}")
+fi
+if [ $pairing = 0 ]; then
+  # No phone paired (the chart's app.pairing). Without the option, app.pairing is what the values
+  # files given say, and the chart's true where none does.
+  values+=(--set app.pairing=false)
 fi
 # The image's ID on the server's pod and on the models Job's. Each build is loaded into the node
 # under its tag, often the same one, which leaves both pods as they were: the server would go on

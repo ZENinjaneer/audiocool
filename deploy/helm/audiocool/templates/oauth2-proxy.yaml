@@ -111,9 +111,12 @@ spec:
             {{- end }}
             # What passes without a sign-in at the proxy: the server's health checks, and the
             # phone's API and the agents' endpoint, where the server takes each person's own
-            # pairing code or agent token, and checks it itself.
+            # pairing code or agent token, and checks it itself. With pairing off (app.pairing
+            # false), not the phone's API: nothing of /api/ passes without a sign-in.
             {{- range $p.skipAuthRoutes }}
+            {{- if not (and (eq (toString $v.app.pairing) "false") (eq (toString .) "^/api/")) }}
             - {{ printf "--skip-auth-route=%s" . | quote }}
+            {{- end }}
             {{- end }}
             # On those, the proxy drops any X-Forwarded-Access-Token a client sent (its default,
             # set here so that nobody turns it off by accident).

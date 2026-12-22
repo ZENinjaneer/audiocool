@@ -92,7 +92,7 @@ them means taking on their licences.
 Besides these, the server's images hold the Silero VAD model, which finds the speech in a
 recording, inside the `silero-vad` Python package (https://github.com/snakers4/silero-vad; NOTICE
 records it as MIT for the Android app's copy). `charts/values-package.yaml` holds the chart's
-values for what the bundles hold.
+values for what the bundles hold, and has the server pair no phone (below).
 
 ### What is left out
 
@@ -143,6 +143,11 @@ packaged (`licenses/SOURCES.txt` says where each came from).
    helm install audiocool charts/{{CHART_FILE}} --namespace audiocool --create-namespace -f my-values.yaml -f charts/values-package.yaml
    ```
 
+   `charts/values-package.yaml` also turns phone pairing off (`app.pairing: false`): nobody is
+   offered a Pair page, a pairing code or anything of a phone, the server refuses the phone's API
+   (`/api/v1`), and the proxy lets none of it through without a sign-in. Agents (`/mcp`) work as
+   before. To pair phones, take that line out of it, or add `--set app.pairing=true`.
+
 3. Carry the bundles into the models Job's pod, one after another, each followed by its `.sha256`,
    and the next only once the Job's log says it has unpacked the one before (`/models/.incoming`
    is gone):
@@ -181,6 +186,9 @@ export AUDIOCOOL_IMAGE={{SERVER_CUDA}}
 deploy/kind/up.sh {{GPU_FLAGS}}
 deploy/kind/check.sh                                # and deploy/kind/check-gpu.sh MEETING.wav
 ```
+
+`up.sh --no-pairing` makes it as the install above has it, pairing no phone (`check.sh` then
+checks that the phone's API lets nobody in and that no pairing code is given).
 
 With `AUDIOCOOL_KIND_PACKAGE` set, `up.sh` and what it calls take kind, kubectl and helm from
 `tools/`, the manifests from `manifests/`, and every image from `images/` (each checked by its ID

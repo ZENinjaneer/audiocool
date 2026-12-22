@@ -28,9 +28,10 @@ def port_free(host: str, port: int) -> bool:
 
 def banner(version: str, port: int, host: str, lan: list[str], token: str, library: Path, gpu: str | None, model: str,
            summaries: str | None, live: str | None, https: bool = False, remote_ui: bool = False, self_signed: bool = False,
-           signin: str | None = None) -> str:
+           signin: str | None = None, pairing: bool = True) -> str:
     """What the server prints when it starts: where it is, and what it is open to. ``signin``
-    describes sign-in through a provider, when that is on."""
+    describes sign-in through a provider, when that is on; ``pairing`` False says that no phone
+    is paired (--no-pairing), and then nothing is printed for a phone: no address, no code."""
     scheme = "https" if https else "http"
     everywhere = host in ("0.0.0.0", "::")
     line = "─" * 64
@@ -39,15 +40,18 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
     if remote_ui:
         for ip in lan if everywhere else [host]:
             out.append(f"  Web UI (other machines):  {scheme}://{ip}:{port}/")
-    if everywhere:
+    if everywhere and pairing:
         for ip in lan:
             out.append(f"  Phone URL (same Wi-Fi):   {scheme}://{ip}:{port}")
         if not lan:
             out.append("  Phone URL:                none: no LAN address found (is Wi-Fi/Ethernet connected?)")
     else:
-        out.append(f"  Listening on:             {scheme}://{host}:{port} (LAN access needs --host 0.0.0.0)")
+        out.append(f"  Listening on:             {scheme}://{host}:{port}" + ("" if everywhere else " (LAN access needs --host 0.0.0.0)"))
     if signin:
         out.append(f"  Sign-in:                  {signin}")
+    if not pairing:
+        out.append("  Pairing:                  off: no phone is paired, and the phone API is refused")
+    elif signin:
         out.append("  Pairing code:             not taken while sign-in is on")
     else:
         out.append(f"  Pairing code:             {token}")
@@ -55,7 +59,7 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
     out.append(f"  GPU:                      {gpu + ' (CUDA)' if gpu else 'none found; transcribing on the CPU'}")
     out.append(f"  Default model:            {model}")
     out.append(f"  Live text (recording):    {live or 'off'}")
-    out.append(f"  Summaries for the phone:  {summaries + ' (ready)' if summaries else 'off (Settings › Summaries)'}")
+    out.append(f"  {'Summaries for the phone:' if pairing else 'Summaries:':<26}{summaries + ' (ready)' if summaries else 'off (Settings › Summaries)'}")
     out.append(line)
     if remote_ui and not signin:
         out += [
@@ -74,11 +78,11 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
     if self_signed:
         out += [
             "  HTTPS with a self-signed certificate: a browser warns the first time and has",
-            "  to be told to go on. The phone app does not accept such a certificate, so",
-            "  the phone can't pair with this server while it runs like this.",
+            "  to be told to go on." + (" The phone app does not accept such a certificate, so" if pairing else ""),
+            *(["  the phone can't pair with this server while it runs like this."] if pairing else []),
             line,
         ]
-    out.append("  Ctrl+C stops." if signin else "  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.")
+    out.append("  Ctrl+C stops." if signin or not pairing else "  Pair the phone from the Pair page of the web UI (QR code). Ctrl+C stops.")
     out += [line, ""]
     return "\n".join(out)
 
@@ -92,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--library", default=os.environ.get("AUDIOCOOL_LIBRARY"), help="library folder for this run (default: the saved setting, initially ~/AudioCool Library)")
     p.add_argument("--home", default=None, help="settings folder (default ~/.config/audiocool-desktop or $AUDIOCOOL_HOME)")
     p.add_argument("--no-prefetch", action="store_true", help="don't download the default model at startup")
+    p.add_argument("--no-pairing", action="store_true",
+                   help="pair no phone: no Pair page or pairing code, and the phone API (/api/v1) refused "
+                        "(also AUDIOCOOL_PAIRING=off; agents are as before)")
     p.add_argument("--log-level", default=os.environ.get("AUDIOCOOL_LOG", "info"))
     hosting = p.add_argument_group("hosting it on a server (see README.md; all of it off by default)")
     hosting.add_argument("--remote-ui", action="store_true", default=os.environ.get("AUDIOCOOL_REMOTE_UI", "").lower() in ("1", "true", "yes", "on"),
@@ -115,6 +122,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "huggingface_hub", "urllib3", "filelock"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    # Pairing with a phone: on unless --no-pairing or AUDIOCOOL_PAIRING says off. A word the
+    # setting doesn't know stops the server, as one meant to have pairing off mustn't start with it on.
+    from .server import pairing_setting
+
+    try:
+        pairing = pairing_setting(os.environ.get("AUDIOCOOL_PAIRING")) and not args.no_pairing
+    except ValueError as e:
+        print(f"\nAUDIOCOOL_PAIRING: {e} (on, or off to pair no phone)", file=sys.stderr)
+        return 2
 
     # Sign-in through a provider (auth.py), when the deployment's environment asks for it: settings
     # that are there but wrong stop the server, so that it never starts without the login it was meant to have.
@@ -259,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         __version__, args.port, args.host, netinfo.lan_addresses(), config.token, config.library, registry.gpu_name,
         registry.name_of(registry.default_id), summaries["model"] if summaries["state"] == "ready" else None,
         f"{live.name} ({'GPU' if live.device == 'cuda' else 'CPU'})" if live else None,
-        https=cert is not None, remote_ui=args.remote_ui, self_signed=args.https_self_signed, signin=signin,
+        https=cert is not None, remote_ui=args.remote_ui, self_signed=args.https_self_signed, signin=signin, pairing=pairing,
     ), flush=True)
 
     import uvicorn
@@ -269,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         served = create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
-                            certificate=cert if args.https_self_signed else None, verifier=verifier,
+                            certificate=cert if args.https_self_signed else None, verifier=verifier, pairing=pairing,
                             **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
                                 "tokens_lapse_days": lapse, "teams": teams, "signups": signups} if verifier is not None else {}))
         if teams is not None:

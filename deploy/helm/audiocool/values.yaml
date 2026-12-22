@@ -32,6 +32,12 @@ app:
   # Threads for PyTorch's work on the CPU (OMP_NUM_THREADS). Empty: as many as the node has
   # cores, whatever the pod's CPU limit, so set it to the CPUs the pod is given.
   threads: ""
+  # Whether people pair the AudioCool app on their phones with the server (AUDIOCOOL_PAIRING).
+  # false: no phone is paired. The page offers no Pair page, pairing code or word of a phone; the
+  # server refuses the phone's API (/api/v1), a phone paired before included; and the proxy lets
+  # none of /api/ through without a sign-in (^/api/ is left out of oauth2Proxy.skipAuthRoutes).
+  # Agents (/mcp) are as before.
+  pairing: true
   # The address people (and their phones) open AudioCool by, as the Pair page shows it
   # (AUDIOCOOL_PUBLIC_URL; the request's headers are then not looked at). Empty: the base of
   # oauth2Proxy.redirectUrl, or else https://<host> (http without https).
@@ -304,7 +310,8 @@ oauth2Proxy:
   # Paths let through with no sign-in at the proxy (regular expressions, optionally METHOD=):
   # the server's health checks, and the phone's API and the agents' endpoint, where the server
   # takes each person's own pairing code or agent token and checks it itself. The proxy drops
-  # any X-Forwarded-Access-Token a client sends on these (--skip-auth-strip-headers=true).
+  # any X-Forwarded-Access-Token a client sends on these (--skip-auth-strip-headers=true). With
+  # app.pairing false, ^/api/ is left out, and a route that lets any of /api/ through is refused.
   skipAuthRoutes:
     - ^/(healthz|readyz)$
     - ^/api/

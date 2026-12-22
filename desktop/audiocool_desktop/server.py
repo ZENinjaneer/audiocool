@@ -31,6 +31,12 @@ sign up themselves at the provider (signups.py), each waits for an admin, who le
 turns them away there too; until then their browser is shown a page that says so
 (``waiting_page``), and nothing else.
 
+With pairing off (``pairing``: ``--no-pairing``, ``AUDIOCOOL_PAIRING=off``; on unless asked) no
+phone is paired: every path of the phone API is refused outright (PAIRING_OFF), whatever token it
+carries, a code that paired a phone before included; no route gives a pairing code or makes a new
+one; and the page is told (``pairing`` in /ui/api/info), so that it offers none of it. Agents
+(/mcp) are as before.
+
 A meeting its owner shares (sharing.py) is reached by the others at
 ``/ui/api/shared/{space}/{id}``, followed by what follows ``/ui/api/sessions/{id}`` on its
 owner's routes. ``_SpaceRoutes`` checks the request against the meeting's sharing and an
@@ -513,6 +519,26 @@ def fixed_address(text: str | None) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+#: What a request is answered with where pairing is off (403): on the phone API, whatever token
+#: it carries, and where a pairing code would be given or made. The phone app shows the words of
+#: an answer other than 401 and 404 to its person ("The desktop reported an error (HTTP 403) ...").
+PAIRING_OFF = "pairing with a phone is off on this server"
+#: The words of $AUDIOCOOL_PAIRING (pairing_setting) that leave pairing on, and those that turn it off.
+PAIRING_ON_WORDS, PAIRING_OFF_WORDS = ("", "1", "yes", "true", "on"), ("0", "no", "false", "off")
+
+
+def pairing_setting(text: str | None) -> bool:
+    """Whether phones are paired, as $AUDIOCOOL_PAIRING says: on unless it says off ("off", "no",
+    "false" or "0", in any case); unset or empty is on. Raises ValueError for anything else, so
+    that a server meant to have pairing off doesn't start with it on for a word it didn't know."""
+    value = (text or "").strip().lower()
+    if value in PAIRING_ON_WORDS:
+        return True
+    if value in PAIRING_OFF_WORDS:
+        return False
+    raise ValueError(f"{(text or '').strip()[:40]!r} is neither on nor off")
+
+
 #: The most characters a person's glossary may have (the Settings page takes no more).
 GLOSSARY_MAX = 4000
 
@@ -631,7 +657,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                certificate: Path | None = None, verifier: Verifier | None = None, spaces: Spaces | None = None,
                space: Space | None = None, trusted_proxies: str | Iterable[str] = (), public_address: str | None = None,
                signout: str | None = None, tokens_lapse_days: float | None = None, teams: Any = None,
-               peers: Callable[[Space], FastAPI] | None = None, signups: Any = None) -> FastAPI:
+               peers: Callable[[Space], FastAPI] | None = None, signups: Any = None, pairing: bool = True) -> FastAPI:
     """``remote_ui`` serves the web UI to other machines too; ``hosts`` are further names this
     server is reached by; ``https`` says the server is started with a certificate, and
     ``certificate`` is that certificate's file where it was made here (self-signed), for an
@@ -651,7 +677,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
     person its agents read (sharing.py). ``signups`` are the people who signed up at the provider
     and wait for an admin (signups.Signups, None while sign-up is off): the guard shows them the
     waiting page, the signed-in server has the admins' routes, and each space's routes tell an
-    admin's page how many wait."""
+    admin's page how many wait. ``pairing`` False turns pairing with a phone off (the module's
+    docstring): the guard refuses the phone API, and so do the routes of the pairing code,
+    each space's and the admin's."""
     trusted = trusted_networks(trusted_proxies)
     public_address = fixed_address(public_address)
     signout = signout_address(signout)
@@ -751,7 +779,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if origin and not own_origin(origin):
                 return error(403, "no web page may use /mcp")
             if app.config.agent_token is None:
-                return error(404, "agents aren't let in here: Settings › Phone and agents makes a token for them")
+                return error(404, f"agents aren't let in here: Settings › {'Phone and agents' if pairing else 'Agents'} makes a token for them")
             auth = request.headers.get("authorization", "")
             scheme, _, token = auth.partition(" ")
             if scheme.lower() != "bearer" or not token or not app.config.check_agent_token(token):
@@ -759,6 +787,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 return error(401, "missing or wrong agent token", {"WWW-Authenticate": "Bearer"})
             return await call_next(request)
         if path.startswith("/api/"):
+            if not pairing:  # (no code is looked at, so none is guessed at: nothing to throttle)
+                return error(403, PAIRING_OFF)
             auth = request.headers.get("authorization", "")
             scheme, _, token = auth.partition(" ")
             if scheme.lower() != "bearer" or not token or not app.config.check_token(token.strip()):
@@ -801,6 +831,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         path = request.url.path
         if path in ("/healthz", "/readyz"):
             return await call_next(request)
+        if not pairing and path.startswith("/api/"):
+            # Pairing off: the phone API is nobody's, whatever token comes with the request (a
+            # provider's, or a code that paired a phone before), so none is looked at.
+            return refuse(path, 403, PAIRING_OFF)
         machine = path == "/mcp" or path.startswith("/api/")
         if path == "/mcp":
             origin = request.headers.get("origin")
@@ -977,8 +1011,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         signed_in_routes(api, spaces, lambda each, peers: create_app(each.app, port=port, remote_ui=remote_ui, hosts=hosts, https=https,
                                                                       certificate=certificate, space=each, spaces=spaces,
                                                                       public_address=public_address, signout=signout, teams=teams,
-                                                                      peers=peers, signups=signups),
-                         teams, signups)
+                                                                      peers=peers, signups=signups, pairing=pairing),
+                         teams, signups, pairing)
         return api
 
     def entry_or_404(sid: str) -> Entry:
@@ -1519,6 +1553,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "liveDevice": live[2] if live else None,
             "remoteUi": remote_ui,
             "https": https,
+            # Whether a phone is paired with this server: false where pairing is off, and the page
+            # then offers nothing of it (no Pair page, code or hint).
+            "pairing": pairing,
             # What the voice on the microphone of a meeting recorded here is called: the name set
             # in Settings (None: none is), else the plain label.
             "yourName": app.config.your_name, "recorderLabel": naming.RECORDER_LABEL,
@@ -2312,10 +2349,14 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/pair")
     def ui_pair(request: Request):
+        if not pairing:  # (no code given: none would let a phone in)
+            return error(403, PAIRING_OFF)
         return pair_info(app, port, url_scheme, pair_urls(request))
 
     @api.post("/ui/api/pair/reset")
     def ui_pair_reset(request: Request):
+        if not pairing:  # (nor is one made)
+            return error(403, PAIRING_OFF)
         app.config.reset_token()
         return pair_info(app, port, url_scheme, pair_urls(request))
 
@@ -2794,10 +2835,11 @@ def each_alone(meeting: dict, own: Space, one: Callable[[dict], dict], done: str
         return refused_one(meeting, 500, f"it couldn't be {done} just now: try again")
 
 
-def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=None) -> None:
+def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=None, pairing: bool = True) -> None:
     """The routes of a server people sign in to, behind its guard: what is shared with the person
     a request is from; an admin's, which say whose each space is and take its pairing code or
-    agent token back (never showing either, nor what is in the space), and with ``signups``
+    agent token back (never showing either, nor what is in the space; with ``pairing`` False, no
+    new pairing code is made, as no phone is paired: create_app), and with ``signups``
     (signups.py) list the people who signed up and let them in or turn them away; the teams' when
     there are ``teams`` (teams.py); and then everything else, which is answered by the routes of
     the space of whoever the request is from, or of a meeting's owner for those it is shared with
@@ -3034,6 +3076,8 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=No
         """Gives a space a new pairing code: the phone paired with it is let in no more."""
         if (no := refused(request)) is not None:
             return no
+        if not pairing:
+            return error(403, PAIRING_OFF)
         if not spaces.reset_pairing(key):
             raise NotFound("no such account")
         return {"accounts": spaces.accounts()}

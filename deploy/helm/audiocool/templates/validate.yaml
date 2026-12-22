@@ -127,6 +127,40 @@ or doesn't fit with the others. Renders nothing otherwise.
 {{- if hasPrefix "AUDIOCOOL_SIGNUP_" (toString .name) -}}
 {{- $errors = append $errors (printf "app.extraEnv: %s is not allowed (set signup.*)" (toString .name)) -}}
 {{- end -}}
+{{- if eq (toString .name) "AUDIOCOOL_PAIRING" -}}
+{{- $errors = append $errors "app.extraEnv: AUDIOCOOL_PAIRING is not allowed (set app.pairing, which the proxy's routes follow too)" -}}
+{{- end -}}
+{{- end -}}
+{{- /* Pairing with a phone is app.pairing, which the proxy's routes follow too: not the
+     server's own option (--no-pairing, or any start of it that is no other option's). With it
+     off, nothing of the phone's API (/api/) passes the proxy without a sign-in: ^/api/ is left
+     out of skipAuthRoutes (oauth2-proxy.yaml), and any other route there that would let a path of
+     it through is refused, read as the proxy reads one (METHOD=regex or METHOD!=regex, the
+     method optional; != lets through what doesn't match). */ -}}
+{{- range $v.app.extraArgs -}}
+{{- $option := regexReplaceAll "=.*" (toString .) "" -}}
+{{- if and (ge (len $option) 7) (hasPrefix $option "--no-pairing") -}}
+{{- $errors = append $errors "app.extraArgs: --no-pairing is not allowed (set app.pairing: false, which the proxy's routes follow too)" -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (toString $v.app.pairing) "false" -}}
+{{- $phone := list "/api/" "/api/v1/ping" "/api/v1/sessions" "/api/v1/sessions/a1b2c3d4e5f6" "/api/v1/sessions/a1b2c3d4e5f6/files/recording-1.m4a" "/api/v1/sessions/a1b2c3d4e5f6/transcribe" "/api/v1/reply" "/api/v1/imports" "/api/v1/streams" "/api/v1/streams/9c41d07be2a35f68/end" -}}
+{{- range $v.oauth2Proxy.skipAuthRoutes -}}
+{{- $route := toString . -}}
+{{- if ne $route "^/api/" -}}
+{{- $regex := last (regexSplit "!?=" $route 2) -}}
+{{- $negated := contains "!=" $route -}}
+{{- $through := false -}}
+{{- range $phone -}}
+{{- if ne (regexMatch $regex .) $negated -}}
+{{- $through = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $through -}}
+{{- $errors = append $errors (printf "oauth2Proxy.skipAuthRoutes: %s lets the phone's API (/api/) past the sign-in, and app.pairing is false: no phone is paired, so none of it passes without one" $route) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* Sign-up: an admin's Let in puts a person waiting in the users group through the teams
      client, and the waiting page's Check again is a new sign-in at the proxy. The waiting group

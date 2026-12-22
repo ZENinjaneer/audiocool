@@ -138,6 +138,10 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if eq (toString $v.app.pairing) "false" }}
+            # No phone is paired: the phone's API is refused, and nothing of pairing is offered.
+            - {name: AUDIOCOOL_PAIRING, value: "off"}
+            {{- end }}
             # The address the Pair page shows the phone.
             - {name: AUDIOCOOL_PUBLIC_URL, value: {{ include "audiocool.publicUrl" . | quote }}}
             {{- with $v.app.trustedProxies }}

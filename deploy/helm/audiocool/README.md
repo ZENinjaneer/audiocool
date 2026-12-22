@@ -135,6 +135,9 @@ loopback (the chart never renders `--remote-ui`, and refuses it in `app.extraArg
 refuses `AUDIOCOOL_REMOTE_UI`, `AUDIOCOOL_HOST` and `AUDIOCOOL_OIDC_*` in `app.extraEnv`). Its
 probes are then TCP ones, as the server's HTTP answers only its loopback.
 
+**Pairing with a phone** is on unless `app.pairing: false`, which a deployment where nobody uses
+the phone app sets ([The way in](#the-way-in) says what it does there).
+
 With sign-in on, the chart also sets:
 
 | Server setting | From | Default |
@@ -434,12 +437,25 @@ goes over its limit is stopped, and everybody's recordings and jobs with it.
   `oauth2Proxy.apiRoutes` (`/ui/api/`, `/api/`, `/mcp`) get 401 rather than a sign-in page. A
   program with a provider token in `Authorization: Bearer` gets through, and the server checks
   it again. The paths in `oauth2Proxy.skipAuthRoutes` pass with no sign-in at the proxy: the
-  server's `/healthz` and `/readyz`, the phone's API (`/api/`) and the agents' endpoint
-  (`/mcp`), where the server takes each person's own pairing code or agent token in
-  `Authorization: Bearer` and checks it itself (or a provider token, which it verifies). On
-  those the proxy drops any `X-Forwarded-Access-Token` a client sent
+  server's `/healthz` and `/readyz`, the phone's API (`/api/`, unless pairing is off: below) and
+  the agents' endpoint (`/mcp`), where the server takes each person's own pairing code or agent
+  token in `Authorization: Bearer` and checks it itself (or a provider token, which it
+  verifies). On those the proxy drops any `X-Forwarded-Access-Token` a client sent
   (`--skip-auth-strip-headers=true`, which the chart sets and won't let `extraArgs` undo).
   Every other path needs the proxy's sign-in.
+- **Pairing off** (`app.pairing: false`), for a deployment where nobody uses the phone app: the
+  server is told so (`AUDIOCOOL_PAIRING=off`) and pairs no phone. Nobody is offered a Pair page,
+  a pairing code or anything of a phone, admins included, and the server answers every path of
+  the phone's API 403 ("pairing with a phone is off on this server"), whatever token it carries,
+  the code of a phone paired before included (the desktop's README, "Without phones"). The proxy
+  then lets none of `/api/` through without a sign-in: the chart leaves `^/api/` out of
+  `oauth2Proxy.skipAuthRoutes`, whatever they are set to, and refuses any other route there that
+  would let a path of the phone's API through (read as the proxy reads one, `METHOD=` and
+  `METHOD!=` too). `/api/` stays among `apiRoutes`, so it is answered 401 rather than sent to sign
+  in, and the health checks and `/mcp` pass as before. The chart refuses `--no-pairing` in
+  `app.extraArgs` and `AUDIOCOOL_PAIRING` in `app.extraEnv`: the proxy's routes follow
+  `app.pairing` alone. Agents are as before, and only their tokens lapse
+  (`app.tokensLapseDays`).
 - **A sign-in page left open** still signs the person in for `oauth2Proxy.cookieCsrfExpire` (a
   day) after it was opened, and two begun at once (two tabs) both do: the proxy gives each
   sign-in a cookie of its own, named by its state (`--cookie-csrf-per-request`, ten at most,
@@ -1083,6 +1099,15 @@ deploy/kind/check-gpu.sh MEETING.wav 4   # the hybrid's three environments, and 
 The recording for `check-gpu.sh` is one that may be used, such as an excerpt of the AMI corpus
 (CC BY 4.0); it is not in the repository, and without one that check is skipped.
 
+`up.sh --no-pairing` installs it with pairing off (`app.pairing: false`, in [The way
+in](#the-way-in)), and `check.sh` checks it so, as the server's settings say: the server's page is
+told so, nobody is given a pairing code or makes one (an admin neither), the proxy answers the
+phone's API 401 for whoever hasn't signed in, and the server answers it 403 for whatever passes the
+proxy (a command-line token, a signed-in browser); ada and grace make their meetings with their
+pages' import instead of their phones. A values file of one's own given to `up.sh` (`-f`) can say
+`app.pairing: false` instead, and an [instance people keep](#an-instance-people-keep) keeps it off
+that way, through every run.
+
 `host-setup.sh` makes the NVIDIA Container Runtime this account's docker's default runtime, with
 settings of the account's own and a CDI spec of the machine's GPUs, in
 `~/.config/docker/audiocool-gpu/` (`AUDIOCOOL_DOCKER_GPU_DIR`), beside the `daemon.json` that
@@ -1157,7 +1182,8 @@ nodes of the clusters it already runs; they come back by themselves, and `check.
 `check.py --local desktop` runs the checks of people kept apart, and of a library moved in,
 against a server started on the machine with no container at all: sign-in on, a provider's keys
 made up for it in a file, and tokens made as the realm and the proxy would hand them on (it needs
-PyJWT and cryptography, which the server has).
+PyJWT and cryptography, which the server has). With `--pairing off` the server is started with
+pairing off, and the checks are those of a cluster with pairing off.
 
 Everything it makes is named `audiocool-…`; it uses a kubeconfig of its own
 (`~/.local/state/audiocool-kind/kubeconfig`, or `$KUBECONFIG_AUDIOCOOL`) and stops before any
@@ -1486,5 +1512,5 @@ two people at once (`two_people_check.py`); on one GPU, the `cuda` image, `up.sh
 `check-gpu.sh`, `check.sh` and `cluster_check.py`. Not tried on a cluster yet: `host-setup.sh`
 setting a machine up as a whole, two GPUs for one pod, the summary model and its mounts, two
 people at once on a GPU, a Gateway API route, and a cluster that really has no internet (the kind
-cluster stands in for one by closing the NetworkPolicies). Without a cluster, `check.py --local` has run the checks of people kept apart
-and of a library moved in, and `gpu/check_in_pod.py` has run on the host's GPUs.
+cluster stands in for one by closing the NetworkPolicies), nor pairing off (`up.sh --no-pairing`). Without a cluster, `check.py --local` has run the checks of people kept apart
+and of a library moved in, with pairing on and off, and `gpu/check_in_pod.py` has run on the host's GPUs.
