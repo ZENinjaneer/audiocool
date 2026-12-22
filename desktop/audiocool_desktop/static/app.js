@@ -922,6 +922,45 @@
       hint: `${teamName(t)}'s library: everybody on the team can open it and change what is in it, and the team's owners can also move it, share it and delete it.` }));
     return from ? [...into, { to: { library: true }, words: 'My Library', said: 'your Library', hint: 'Your own Library: yours alone, but for whom it is shared with now.' }] : into;
   }
+
+  // Which team a session of the person's own Library might go to: the server suggests the team of
+  // theirs on which at least two of the other people named in it are (``teamSuggestion``: {team,
+  // named, onTeam}, how many are named besides the person and how many of them are on the team;
+  // suggest.py). Its page offers to move it there or not ("Not this one", which the server keeps),
+  // its row in the Library says so, and the Library's select mode moves each ticked to its own.
+  // Nothing moves unless the person moves it.
+
+  /** A suggestion in words: "4 of the 5 people named are on research"; '' for none. */
+  function suggestionWords(sg) {
+    if (!sg || !sg.team || !(sg.onTeam > 0) || !(sg.named > 0)) return '';
+    const name = teamName(sg.team);
+    if (sg.onTeam >= sg.named) return sg.named === 2 ? `Both people named are on ${name}` : `All ${sg.named} people named are on ${name}`;
+    return `${sg.onTeam} of the ${sg.named} people named are on ${name}`;
+  }
+  /** The hint on a session's row in the Library where a team is suggested for it: {words, title}, or null. */
+  function suggestHint(s) {
+    const said = suggestionWords(s && s.teamSuggestion);
+    return said ? { words: `Suggested: ${teamName(s.teamSuggestion.team)}`, title: `${said}. Its page moves it there, or Select here.` } : null;
+  }
+  /** The sessions ticked (``list``) by the team suggested for each: {moves: [{team, sessions}],
+   * none: [those with none]}, the teams in the order they first come. */
+  function suggestedPlan(list) {
+    const moves = new Map(), none = [];
+    for (const s of Array.isArray(list) ? list : []) {
+      const t = s && s.teamSuggestion && s.teamSuggestion.team;
+      if (!t || !t.id) { none.push(s); continue; }
+      if (!moves.has(t.id)) moves.set(t.id, { team: t, sessions: [] });
+      moves.get(t.id).sessions.push(s);
+    }
+    return { moves: [...moves.values()], none };
+  }
+  /** Where the sessions of a suggestedPlan go, in a sentence: the team's name, or for more than
+   * one team "the teams suggested for them (2 to research, 1 to design)". */
+  function suggestedTo(plan) {
+    const moves = plan && Array.isArray(plan.moves) ? plan.moves.filter((m) => m.sessions.length) : [];
+    if (moves.length === 1) return teamName(moves[0].team);
+    return `the teams suggested for them (${moves.map((m) => `${m.sessions.length} to ${teamName(m.team)}`).join(', ')})`;
+  }
   /** Where a new recording or upload goes (``teams``: the person's, teamLibraries): their own
    * Library, or one of their teams', so that a team's meeting never sits in their own Library
    * first. [[value, words]], the value '' for their own and a team's id for one of theirs. */
@@ -1162,10 +1201,12 @@
   function sessionCard(s, when = whenLabel(s.createdAt), opts = {}) {
     const recs = s.recordings.length;
     const who = [peopleLine(s), opts.also].filter(Boolean).join(' · ');
+    // (A team suggested for it, by the people named in it: suggestHint.)
+    const hint = suggestHint(s);
     const facts = [recs ? fmtDuration(s.durationMs) : null, s.noteCount ? plural(s.noteCount, 'note') : null, recs > 1 ? `${recs} recordings` : null].filter(Boolean).join(' · ');
     const body = html`<span class="session-when">${when}</span>
       <span class="session-main">${s.thumbnail ? html`<img class="session-thumb" src="${s.thumbnail}" alt="" loading="lazy">` : ''}
-        <div><div class="session-title">${s.title || 'Untitled'}</div>${who ? html`<div class="session-people">${who}</div>` : ''}</div></span>
+        <div><div class="session-title">${s.title || 'Untitled'}</div>${who || hint ? html`<div class="session-people">${who}${hint ? html`<span class="session-suggest" title="${hint.title}">${who ? ' · ' : ''}${icon('team')}${hint.words}</span>` : ''}</div>` : ''}</div></span>
       <span class="session-facts">${facts}</span>
       <span class="session-status">${statusBadge(s)}</span>`;
     if (typeof opts.pick === 'boolean') {
@@ -1260,8 +1301,9 @@
   // and the server's admins, can be ticked (or all those the list shows at once). The bar over
   // the list then offers what the person may do to them: share them with a person or a group, as
   // viewers or editors, each one's other shares staying as they are; stop sharing them with one
-  // of those they are shared with; and move them, the person's own into one of their teams, a
-  // team's into another team or into the person's own Library. The server does each session on
+  // of those they are shared with; and move them, the person's own into one of their teams (or
+  // each into the team suggested for it), a team's into another team or into the person's own
+  // Library. The server does each session on
   // its own (POST /ui/api/sharing and /ui/api/move), so that one refused leaves the others done,
   // and the bar says what was done and, for each it refused, why, in its words.
 
@@ -1300,6 +1342,7 @@
    * out (a team's own, for a team's sessions); ``changed()``, which draws the list again (ticks
    * and all); ``reload()``, which asks for the list again once something is done. */
   function libraryPicker(el, how) {
+    // (``how.suggested``: the person's own list, whose sessions may each have a team suggested.)
     const picked = new Set();
     let on = false, busy = false, said = null, found = [], among = [], searching = 0, searchTimer = 0;
     const groups = () => myGroups(INFO);
@@ -1324,6 +1367,7 @@
             <div class="menu-pop share-pop left" id="bulk-unshare-pop" role="dialog" aria-label="Stop sharing the sessions selected" hidden></div></span>` : ''}
         ${targets.length ? html`<span class="menu"><button class="btn sm" type="button" data-menu id="bulk-move">${icon('folder')}Move to…</button>
             <div class="menu-pop left" id="bulk-move-pop" role="dialog" aria-label="Move the sessions selected" hidden></div></span>` : ''}
+        ${how.suggested ? html`<button class="btn sm" type="button" id="bulk-suggested" title="Each session ticked that has a team suggested for it, by the people named in it, into that team's library">${icon('team')}Move to suggested teams</button>` : ''}
         </span><span class="grow"></span>
         <button class="btn sm ghost" type="button" id="pick-done">Done</button></div>
         <div class="pick-said" id="pick-said" role="status"></div>`);
@@ -1342,6 +1386,8 @@
       $('#pick-all-words', box).textContent = `All ${shown.length}`;
       $('#pick-count', box).textContent = n ? `${n} selected` : 'Tick sessions, or all of them';
       $$('#bulk-share, #bulk-unshare, #bulk-move', box).forEach((b) => { b.disabled = !n || busy; });
+      const suggested = $('#bulk-suggested', box);
+      if (suggested) suggested.disabled = busy || !suggestedPlan(ticked()).moves.length;
     }
     function drawSaid() {
       const box = $('#pick-said', el);
@@ -1392,6 +1438,35 @@
       const n = ticked().length;
       if (!t || !confirm(`Move ${plural(n, 'session')} to ${t.said}? ${t.hint}`)) return;
       await run({ act: 'move', to: t.said }, '/move', { to: t.to });
+    }
+    /** Moves each session ticked into the team suggested for it (POST /ui/api/move, once for each
+     * team), and says what came of it; one with no team suggested stays where it is, and the bar
+     * says so. */
+    async function moveSuggested() {
+      const plan = suggestedPlan(ticked()), n = plan.moves.reduce((a, m) => a + m.sessions.length, 0);
+      if (!n || busy || !confirm(`Move ${plural(n, 'session')} to ${suggestedTo(plan)}? Each is then the team's and no longer yours: everybody on the team can open it and change what is in it.`)) return;
+      busy = true;
+      closeMenus();
+      said = { busy: `Moving ${plural(n, 'session')}…` };
+      sync();
+      drawSaid();
+      const refused = plan.none.map((s) => ({ title: s.title, why: 'no team is suggested for it' })), moved = new Set();
+      for (const m of plan.moves) {
+        const refs = m.sessions.map(how.ref);
+        let outcome;
+        try {
+          outcome = bulkOutcome(m.sessions, refs, await api('/move', { method: 'POST', json: { meetings: refs, to: { team: m.team.id } } }), 'move');
+        } catch (e) { outcome = { done: [], ok: [], refused: m.sessions.map((s) => ({ title: s.title, why: e.message })) }; }
+        outcome.ok.forEach((id) => { picked.delete(id); moved.add(id); });
+        refused.push(...outcome.refused);
+      }
+      busy = false;
+      const to = suggestedTo({ moves: plan.moves.map((m) => ({ team: m.team, sessions: m.sessions.filter((s) => moved.has(s.id)) })) });
+      said = bulkSaid({ act: 'move', to }, moved.size, refused);
+      if (said.said) toast(said.said);
+      drawSaid();
+      sync();
+      await how.reload();
     }
 
     /** Share with…: a search for a person or a group, and what they may do. */
@@ -1456,6 +1531,7 @@
         const b = e.target.closest('button');
         if (!b || b.disabled) return;
         if (b.id === 'pick-done') { stop(); return; }
+        if (b.id === 'bulk-suggested') { moveSuggested(); return; }
         // (Opened, its menu is drawn afresh; the page's own click on [data-menu] opens it after.)
         const pop = b.parentElement.querySelector('.menu-pop');
         if (b.id === 'bulk-share' && pop.hidden) openShare();
@@ -1777,7 +1853,7 @@
     const sessions = () => (lastData ? lastData.sessions : []);
     // Signed in, sessions are ticked to be shared, or moved into one of the person's teams.
     const picker = signedIn ? libraryPicker(el, {
-      all: sessions, shown: () => sessions().filter(matches), ref: (s) => ({ id: s.id }), share: true,
+      all: sessions, shown: () => sessions().filter(matches), ref: (s) => ({ id: s.id }), share: true, suggested: true,
       targets: () => moveTargets(teamLibraries ? teamLibraries.teams : [], null),
       changed: () => draw(lastData), reload: () => load(),
     }) : null;
@@ -2268,6 +2344,7 @@
           </aside>
           <section class="reading" aria-label="Transcript">
             <div id="ended"></div>
+            <div id="suggest"></div>
             <div id="banner"></div>
             <div id="notices"></div>
             <div class="card transcript" id="transcript"></div>
@@ -2286,6 +2363,7 @@
       renderTabs();
       renderSlide();
       renderBanner();
+      renderSuggestion();
     }
 
     /** Draws the page again where it stands: the window and the panel keep their places. */
@@ -2557,6 +2635,38 @@
         addShare(shareFound[Number(b.dataset.shareAdd)]);
       }
     };
+
+    // -- the team it might go to, by the people named in it: its owner's, in their own Library --
+    let suggestShown = null; // what the box says now, so that it is drawn again only as that changes
+    /** Says which team the server suggests for it (suggestionWords), with Move to it and Not this
+     * one, which the server keeps (and then says what it suggests instead, if anything). */
+    function renderSuggestion() {
+      const box = $('#suggest', el);
+      if (!box) return;
+      const sg = !space && may().owner && data.teamSuggestion && data.teamSuggestion.team && suggestionWords(data.teamSuggestion) ? data.teamSuggestion : null;
+      const sig = JSON.stringify(sg);
+      if (sig === suggestShown && !!box.firstElementChild === !!sg) return;
+      suggestShown = sig;
+      if (!sg) { box.innerHTML = ''; return; }
+      const name = teamName(sg.team);
+      box.innerHTML = out(html`<div class="card ended-share team-suggest" role="region" aria-label="A team for this session">
+        <span class="ended-icon">${icon('team')}</span>
+        <div class="grow"><strong id="suggest-words">${suggestionWords(sg)}.</strong>
+          <span class="muted small"> Moved into ${name}'s library, it is the team's and no longer yours: everybody on the team can open it and change what is in it. Nothing moves unless you move it.</span>
+          <div class="row wrap"><button class="btn sm primary" type="button" id="suggest-move">${icon('team')}Move to ${name}</button>
+            <button class="btn sm" type="button" id="suggest-not">Not this one</button></div></div></div>`);
+      $('#suggest-move', box).addEventListener('click', (e) => moveTo(moveTargets([sg.team], null)[0], e.currentTarget));
+      $('#suggest-not', box).addEventListener('click', async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        try {
+          const got = await api(`${base}/team-suggestion/${encodeURIComponent(sg.team.id)}`, { method: 'DELETE' });
+          data.teamSuggestion = (got && got.teamSuggestion) || null;
+          toast(`It won’t be suggested for ${name} again`);
+          renderSuggestion();
+        } catch (err) { b.disabled = false; toast(sentence(err.message), 'err'); }
+      });
+    }
 
     // -- the question as a recording ends: who can see it, kept or changed --------------
     /** Asks once more who can see the meeting that has just been recorded: the answer given as
@@ -4827,11 +4937,13 @@
         // Keep what's on screen (and what an edit refers to) until the edit is done; the next
         // refresh after it brings the new content.
         data.jobs = fresh.jobs;
+        data.teamSuggestion = fresh.teamSuggestion;
         renderBanner();
+        renderSuggestion();
         return;
       }
       data = fresh;
-      if (changed) redraw(); else { renderBanner(); renderRecapJob(); }
+      if (changed) redraw(); else { renderBanner(); renderRecapJob(); renderSuggestion(); }
       lastSig = sessionSig;
       if (force) renderBanner();
     }

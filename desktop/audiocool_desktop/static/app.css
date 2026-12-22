@@ -382,6 +382,8 @@ label.field, .field > label { font-weight: 560; }
 .session-thumb { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border); background: var(--bg-sunken); flex: none; }
 .session-title { font-weight: 620; letter-spacing: -.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-people { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-suggest { color: var(--accent-text); }
+.session-suggest svg { width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .session-facts { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .session-status { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; min-width: 0; }
 .session-status .progress { width: 120px; }

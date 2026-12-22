@@ -37,7 +37,9 @@ with a team is dropped when the team is deleted and again before a team of that 
 (``Teams.drop_shares``: the server's spaces), so that a new team of an old name gets none of it.
 Each team has a library of its own there (spaces.py), which its members reach by the team's path
 as Keycloak has it now (``Teams.lookup``, kept for a minute too); a team is deleted only once its
-library has no meetings (``Teams.meetings_of``).
+library has no meetings (``Teams.meetings_of``). Which team a meeting of somebody's own might go
+to is suggested by the people named in it who are on their teams (suggest.py): those teams and
+their people are read in a thread of their own (``Teams.people_on_teams``), kept for a minute.
 
 The teams' work waits on Keycloak in at most WORKERS threads of its own at once (and
 current_groups in at most WORKERS of the server's), and once Keycloak can't be reached it isn't
@@ -110,6 +112,7 @@ LOGINS_SHOWN = 20                 # the most people the login search gives
 LOGINS_FRESH = 30.0               # seconds the users group's members are kept for the login search
 GROUPS_FRESH = 60.0               # seconds a person's groups are kept for current_groups
 GROUPS_KEPT = 1000                # the most people whose groups are kept at once
+PEOPLE_WAIT = 1.0                 # seconds a request waits at most the first time for people_on_teams
 WORKERS = 4                       # the most threads the teams' work waits on Keycloak in at once
 DOWN_FOR = 5.0                    # seconds Keycloak isn't asked again after it couldn't be reached
 MAX_AUDITED = 5000                # the most groups read at start for the roles they carry
@@ -519,6 +522,13 @@ class Teams:
         self._looked: dict[str, tuple[float, Team | None]] = {}  # lookup's answers, by id
         self._mine: dict[tuple, tuple[float, tuple[Team, ...]]] = {}  # teams_of's, by subject and token groups
         self._forgot = 0  # how many times they have been forgotten (forget_teams)
+        # people_on_teams's answers, by subject and token groups (None: Keycloak couldn't say), the
+        # people on each team by its id, the reads of them going on, and how many may at once.
+        self._people: dict[tuple, tuple[float, tuple[tuple[Team, tuple[dict[str, Any], ...]], ...] | None]] = {}
+        self._on_team: dict[str, tuple[float, tuple[dict[str, Any], ...]]] = {}
+        self._reading: dict[tuple, threading.Event] = {}
+        self._readers = threading.BoundedSemaphore(WORKERS)
+        self._people_forgot = 0  # how many times they have been forgotten (forget_teams, forget_people)
 
     @property
     def parent(self) -> str:
@@ -542,6 +552,17 @@ class Teams:
             self._looked = {k: v for k, v in self._looked.items()
                             if not (v[1] is not None and (v[1].path == path or v[1].path.startswith(path + "/")))}
             self._mine.clear()
+            self._people_forgot += 1
+            self._people.clear()
+            self._on_team.clear()
+
+    def forget_people(self, team_id: str) -> None:
+        """The people on the team of an id, and everybody's teams with their people
+        (people_on_teams), are read again at their next use: somebody was put on it or taken off."""
+        with self._guard:
+            self._people_forgot += 1
+            self._on_team.pop(team_id, None)
+            self._people.clear()
 
     def forget_group(self, path: str) -> None:
         """The id kept of the group of a full path (_id_of) is looked up again at its next use:
@@ -654,6 +675,7 @@ class Teams:
                 if not self._other_owners(owners, user):
                     raise Conflict(f"{person['username']} is the team's last owner: make somebody else an owner first")
                 self._kc("DELETE", f"/users/{user}/groups/{owners}", ok=(204,))
+            self.forget_people(team.id)
         log.info("Teams: %s put %s on %s%s", caller.username, person["username"], team.path,
                  " as an owner" if owner else " (not an owner)" if owner is False else "")
         return self._detail(team, self._caller(identity))
@@ -679,6 +701,7 @@ class Teams:
                                if user != caller.id else "you are the team's last owner: make somebody else an owner first")
             for group in sorted(inside, key=lambda g: g["path"].count("/"), reverse=True):
                 self._kc("DELETE", f"/users/{user}/groups/{group['id']}", ok=(204,))
+            self.forget_people(team.id)
         log.info("Teams: %s took %s off %s", caller.username, "themselves" if user == caller.id else user, team.path)
         caller = self._caller(identity)
         return self._detail(team, caller) if caller.admin or caller.on(team) else None
@@ -799,6 +822,87 @@ class Teams:
                         self._mine.clear()
                 self._mine[mark] = (now, found)
         return list(found)
+
+    def people_on_teams(self, identity: Identity, wait: float = PEOPLE_WAIT) -> list[tuple[Team, tuple[dict[str, Any], ...]]] | None:
+        """The teams the person ``identity`` names is on, as teams_of finds them, each with
+        everybody on it whose login is switched on, ``{id, username, first, last}``: for
+        suggesting which team a meeting of theirs goes to, by the people named in it (suggest.py).
+        Read from Keycloak in a thread of its own, at most WORKERS at once, at most once every
+        GROUPS_FRESH seconds for each person (and each team's people at most once in that time
+        for everybody: _team_people), and waited on for at most ``wait`` seconds, and only where
+        nothing is known yet of that person: otherwise the last answer is given at once, while it
+        is read again. None until there is one, and where Keycloak couldn't say (kept for
+        GROUPS_FRESH seconds too). So a slow Keycloak holds up no list of meetings; somebody put
+        on a team or taken off here counts at once (forget_people)."""
+        groups = tuple(sorted({g for g in identity.groups if isinstance(g, str)}))
+        mark, now = (identity.subject, groups), self._clock()
+        with self._guard:
+            kept, reading = self._people.get(mark), self._reading.get(mark)
+            fresh = kept is not None and 0 <= now - kept[0] < GROUPS_FRESH
+            start = not fresh and reading is None and self._readers.acquire(blocking=False)
+            if start:
+                reading = self._reading[mark] = threading.Event()
+                forgot = self._people_forgot
+        if start:
+            try:
+                threading.Thread(target=self._read_people, args=(identity, mark, groups, reading, forgot),
+                                 name="audiocool-teams-people", daemon=True).start()
+            except Exception:  # noqa: BLE001 - no thread to be had: asked again next time
+                log.exception("Teams: the people on the teams of %s couldn't be read", identity.username)
+                with self._guard:
+                    self._reading.pop(mark, None)
+                self._readers.release()
+                reading.set()
+        if kept is None and reading is not None:
+            reading.wait(max(0.0, wait))
+            with self._guard:
+                kept = self._people.get(mark)
+        return None if kept is None or kept[1] is None else list(kept[1])
+
+    def _read_people(self, identity: Identity, mark: tuple, groups: tuple[str, ...], reading: threading.Event, forgot: int) -> None:
+        """people_on_teams's reading, in a thread of its own: its answer kept, None where Keycloak
+        couldn't say (not where a team went or came, or somebody was put on one, meanwhile: asked
+        again next time)."""
+        found = None
+        try:
+            mine = [team for team in self._teams_of(self._caller(identity)) if in_group(groups, team.path)]
+            found = tuple((team, self._team_people(team)) for team in mine)
+        except TeamsError as e:
+            log.info("Teams: the people on the teams of %s can't be had from Keycloak now, so no team is suggested to them: %s",
+                     identity.username, e)
+        except Exception:  # noqa: BLE001 - whatever went wrong: nothing suggested, and told to the log
+            log.exception("Teams: the people on the teams of %s couldn't be read", identity.username)
+        finally:
+            with self._guard:
+                if self._people_forgot == forgot:
+                    now = self._clock()
+                    if len(self._people) >= GROUPS_KEPT:
+                        self._people = {k: v for k, v in self._people.items() if 0 <= now - v[0] < GROUPS_FRESH}
+                        if len(self._people) >= GROUPS_KEPT:
+                            self._people.clear()
+                    self._people[mark] = (now, found)
+                self._reading.pop(mark, None)
+            self._readers.release()
+            reading.set()
+
+    def _team_people(self, team: Team) -> tuple[dict[str, Any], ...]:
+        """Everybody on a team whose login is switched on, ``{id, username, first, last}``, as
+        kept for GROUPS_FRESH seconds for everybody who asks."""
+        now = self._clock()
+        with self._guard:
+            kept, forgot = self._on_team.get(team.id), self._people_forgot
+        if kept is not None and 0 <= now - kept[0] < GROUPS_FRESH:
+            return kept[1]
+        people, _ = self._roster(team, names=True)
+        found = tuple(people)
+        with self._guard:
+            if self._people_forgot == forgot:
+                if len(self._on_team) >= GROUPS_KEPT:
+                    self._on_team = {k: v for k, v in self._on_team.items() if 0 <= now - v[0] < GROUPS_FRESH}
+                    if len(self._on_team) >= GROUPS_KEPT:
+                        self._on_team.clear()
+                self._on_team[team.id] = (now, found)
+        return found
 
     def current_groups(self, subject: Any) -> list[str] | None:
         """The full paths of the groups Keycloak has the login ``subject`` (its user id) directly
@@ -1042,9 +1146,11 @@ class Teams:
                 return True
         return False
 
-    def _roster(self, team: Team) -> tuple[list[dict[str, Any]], set[str]]:
+    def _roster(self, team: Team, names: bool = False) -> tuple[list[dict[str, Any]], set[str]]:
         """Everybody on a team, each once (its group's members and those of the groups under
-        it), and the ids of its owners."""
+        it), and the ids of its owners. With ``names``, only those whose login is switched on,
+        each as ``{id, username, first, last}`` (their first and last names apart, as Keycloak
+        has them), for matching them to the names in a meeting (people_on_teams)."""
         people: dict[str, dict[str, Any]] = {}
         owners: set[str] = set()
         queue, read = [(team.id, team.path)], 0
@@ -1053,6 +1159,10 @@ class Teams:
             read += 1
             for user in self._pages(f"/groups/{gid}/members", MAX_MEMBERS, {"briefRepresentation": "true"}, missing="no such team"):
                 person = _person(user)
+                if person is not None and names:
+                    person = None if user.get("enabled") is False else {
+                        "id": person["id"], "username": person["username"],
+                        **{k: str(user.get(field) or "").strip() or None for k, field in (("first", "firstName"), ("last", "lastName"))}}
                 if person is not None:
                     people.setdefault(person["id"], person)
                     if path == f"{team.path}/{OWNERS}":

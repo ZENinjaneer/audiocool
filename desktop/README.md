@@ -1280,6 +1280,72 @@ In the web UI's API, while teams are on (otherwise 404):
   {"id", "name", "path"}, "createdAt", "sessions"}]` (`path` null for a team that has gone), and `/ui/api/admin/accounts/{key}/sessions`
   takes a team library's key too.
 
+### A team suggested for a meeting
+
+With teams on, a meeting in a person's own Library is suggested to go to one of the teams they
+are on, by the people named in it (`suggest.py`). Where at least two of the other people named in
+it are on a team of theirs, its page says so above its transcript, "4 of the 5 people named are on
+research", with **Move to research** and **Not this one**; its row in the Library says "Suggested:
+research"; and the Library's select mode has **Move to suggested teams**, which moves each meeting
+ticked into the team suggested for it (one with none stays where it is, and the bar says so).
+Nothing moves until the person says so, and a move from a suggestion is a move like any other
+(`POST /ui/api/move`, "Team libraries", above).
+
+- The people named are the names its voices go by now, as its page shows them (given by a person,
+  the phone's, or a machine's), each person once. What is counted is who is named, never who spoke
+  how much: nothing of the meeting's figures comes with a suggestion, which is why its owner is
+  shown it though the figures are for the admins alone. The person whose Library it is counts for
+  nobody: not the voice on its microphone, nor any name that is theirs (their name in Settings, the
+  name and username they sign in with, and any name that fits their own at Keycloak, as below).
+- Each name is matched to the people on the person's teams by their names and usernames at
+  Keycloak, compared under Unicode's compatibility forms, case and accents aside, a remark in
+  brackets left out ("Ada Lovelace (Guest)"), apostrophes dropped and any other mark that is no
+  letter or digit read as a space, its words in any order. A name fits somebody when it is their
+  first and last name ("Ada Lovelace", or "Lovelace, Ada" as a meeting app may show it), their first
+  given name and last name (a middle name left out), their first name or its first word alone
+  ("Ada"), or their username, an address by its part before the @; a last name alone, or a name with
+  an initial in it, fits nobody. A name that fits several people on a team counts once, and so do
+  two names that fit only one of them (what is counted is the most names that can each be a
+  different person). A login switched off is nobody to match.
+- Only the teams the person is on now count, as for their teams' libraries: those Keycloak has
+  them in that their token names too. Of the teams with two or more of the people named, the one
+  with the most is suggested; of teams with as many, the one with fewer people on it (the meeting
+  is more that team's), and then by name.
+- Only a meeting's owner is suggested anything, in their own Library and in the browser: nothing
+  is suggested in a team's library, for a meeting shared with somebody, or to an admin opening
+  somebody else's; nor for a meeting that couldn't be moved just then (being recorded, with a job
+  queued or running, or its audio still arriving from the phone), whose names may still change.
+  Agents and the phone are told nothing of it.
+- **Not this one** keeps that team from being suggested for that meeting again, whatever its
+  names become later; another team the names fit may be suggested instead, and **Move to a
+  team…** moves it anywhere still. A meeting moved out of a team's library into a person's has
+  that team turned down for it the same way, so that it isn't suggested to go straight back. It is
+  kept in the meeting's sidecar, and `session.json` doesn't change; a meeting imported from a zip
+  brings none of it:
+
+```json
+"teamSuggestion": {"declined": [{"team": "<the team's group id>", "at": 1790000000000},
+                                {"team": "<id>", "at": 1790000100000, "movedOut": true}]}
+```
+
+The people on a person's teams are asked of Keycloak in threads of their own, at most four at
+once, and kept for a minute (each team's people for everybody on it; read again at once when
+somebody is put on a team or taken off here, `teams.Teams.people_on_teams`): a list of many
+meetings asks for them once. The Library's list and a meeting's page as it opens wait for them at
+most a second, and only the first time; what the routes that change a meeting answer with never
+waits. Until they are known, and while Keycloak can't be asked, nothing is suggested, and
+everything else is as it is.
+
+In the web UI's API, while teams are on:
+
+- `GET /ui/api/sessions`, signed in: each meeting also has `"teamSuggestion": {"team": {"id",
+  "name", "path"}, "named", "onTeam"}` (how many people besides you are named in it, and how many
+  of them are on the team), or null; and so does a meeting's own answer for its owner (`GET
+  /ui/api/sessions/{id}`, and the routes that answer with the meeting). Anybody else's has null.
+- `DELETE /ui/api/sessions/{id}/team-suggestion/{team}`: Not this one, for the team of that id; the
+  owner's alone (no route under `/ui/api/shared/` reaches it). The answer is `{"teamSuggestion"}`,
+  what is suggested for it now: another team, or null.
+
 ### Sign-up
 
 With teams on, a deployment can also let people sign up themselves on Keycloak's sign-in page,
@@ -3582,12 +3648,17 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   shown at once, and a bar over the list offers **Share with…** (a person or a group, as viewers or
   as editors: whom each is shared with already keep it as they have it), **Stop sharing with…** (one
   of those they are shared with, each with how many of them) and **Move to…** (the person's own into
-  one of their teams; a team's into another of the person's teams or into **My Library**). The
+  one of their teams; a team's into another of the person's teams or into **My Library**), and in
+  the person's own list **Move to suggested teams** (each ticked into the team suggested for it, by
+  the people named in it: [A team suggested for a meeting](#a-team-suggested-for-a-meeting)). The
   server does each session on its own, and the bar says what was done ("research can edit 2 sessions
   now") and, for each it refused, why, in its words ("“Live call”: It is being recorded: move it
   once its recording has ended."). A meeting's own page has **Move to a team…** for its owner, and
   in a team's library **Move…** for the team's owners and admins; moved, it opens at its new
   address, and a page left open on it in the team's library says that it isn't there any more. A
+  meeting of the person's own with a team suggested for it says so above its transcript ("4 of the
+  5 people named are on research"), with **Move to research** and **Not this one**, and its row in
+  the Library says "Suggested: research". A
   shared meeting opens at `#/shared/<space>/<id>`, and every request its page makes goes to
   `/ui/api/shared/<space>/<id>/...` (any other address under `#/shared/`, one with `..` in it
   say, is no page and asks for nothing); a line under its date says whose it is and what the person
@@ -3900,6 +3971,7 @@ meeting on screen, `tools/meeting_check.py` (below), which are not part of the s
 | `audiocool_desktop/auth.py` | sign-in through a provider: the token a request carries, its checks, the provider's keys, groups |
 | `audiocool_desktop/spaces.py` | each signed-in person's space: its folders, settings, pairing code and agent token; copying a single-user library in; moving every space to another issuer |
 | `audiocool_desktop/sharing.py` | meetings shared between people: the shares in a sidecar, what each role may do, the checks on a share, the admins' openings, the index of what is shared with whom |
+| `audiocool_desktop/suggest.py` | the team suggested for a meeting of somebody's own Library: names folded and matched to the people on their teams, the threshold, the teams turned down |
 | `audiocool_desktop/model_volume.py` | filling a folder with the models for a server that doesn't download (a container's `/models`): fetching, checking, bundles |
 | `audiocool_desktop/netinfo.py` | LAN address detection |
 | `audiocool_desktop/static/` | the web UI: `app.js` and `app.css`, and the Record page in `record.js`, `record.css`, `pcm-reader.js` (the capture straight from a track, in a worker) and `pcm-worklet.js` (the capture in an audio graph, on the browser's audio thread) |

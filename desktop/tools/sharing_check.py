@@ -61,7 +61,16 @@ and muted. Each person's provider token is sent as oauth2-proxy would send it, m
 21. one deleted from the team's library, from its page, which then opens the team's list;
 22. Boss, an admin not on the team: the team's library in his Settings (People), by date and
     length alone; its meeting opened as an admin, with Share and Move…, which Ada, on the team, is
-    then shown.
+    then shown;
+23. a team suggested by the people named: three meetings from Ada's phone, two of them naming
+    Grace and Alan (on her team) and one Grace alone; the two rows of her Library that say
+    "Suggested: research", and the third that says nothing; a page of one of them, which says how
+    many of the people named are on research, with Move to research and Not this one; Not this
+    one on the other, which takes it away, and the server keeps it so;
+24. moving from a suggestion: Move to research on a meeting's page, which opens it in the team's
+    library, where nothing is suggested; and in her Library's select mode, Move to suggested
+    teams with two ticked, one with a team suggested and one without: the bar says one was moved
+    to research, and why the other wasn't.
 
 The people, their meetings and their sound are invented or generated here.
 """
@@ -981,6 +990,85 @@ def main() -> int:
         team_call = next((s["id"] for s in team_sessions(ADA, rid) if s["title"] == "Team call"), "")
         go(ada, f"#/shared/{tkey}/{team_call}", "document.querySelector('#admin-trail') !== null")
         check(ada.text("#admin-trail").startswith("Opened by an admin: Boss Example,"), f"and Ada, on the team, is shown that he did ({ada.text('#admin-trail')!r})")
+
+        print("23. A team suggested by the people named in Ada's meetings", flush=True)
+        import numpy as np
+
+        from audiocool_desktop import audio
+        audio.encode_aac((0.3 * np.sin(2 * np.pi * 440 * np.arange(2 * 44_100) / 44_100)).astype(np.float32), work / "phone.m4a")  # (two seconds of a tone)
+        code = ask(ADA, "GET", "/ui/api/pair")["token"]
+
+        def phone(method: str, path: str, body: dict | None = None, data: bytes | None = None):
+            """The server's answer to a request of Ada's phone, by her pairing code."""
+            headers = {"Authorization": f"Bearer {code}", **({"Content-Type": "application/json"} if body is not None else {})}
+            request = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else data, headers=headers)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read() or b"null")
+
+        def from_phone(sid: str, title: str, names: list[str]) -> str:
+            """A meeting of Ada's sent from her phone, as the app sends one: its voices called
+            ``names`` (named on the phone), and its audio, with nothing asked of it after."""
+            at, sound = int(time.time() * 1000), (work / "phone.m4a").read_bytes()
+            session = {"version": 1, "id": sid, "title": title, "createdAt": at, "updatedAt": at, "notes": [],
+                       "recordings": [{"id": "r1", "file": "recording-1.m4a", "createdAt": at, "durationMs": 2000}],
+                       "voices": [{"id": 1000 + i, "name": name} for i, name in enumerate(names)]}
+            phone("PUT", f"/api/v1/sessions/{sid}", {"session": session, "files": {"recording-1.m4a": len(sound)}})
+            phone("PUT", f"/api/v1/sessions/{sid}/files/recording-1.m4a", data=sound)
+            return sid
+
+        def suggested(session: str):
+            return ask(ADA, "GET", f"/ui/api/sessions/{session}")["teamSuggestion"]
+
+        def hints() -> dict:
+            """What each row of her Library (not ticking) says of a team suggested for it, by its session's id."""
+            return dict(ada.js("[...document.querySelectorAll('#sessions a.session-card')].map((a) => [decodeURIComponent(a.getAttribute('href').split('/').pop()),"
+                               " ((a.querySelector('.session-suggest') || {}).textContent || '').replace(/^[\\s·]+/, '').trim()])") or [])
+        review = from_phone("5e5e5e5e5e01", "Research review", ["Ada Example", "Grace Example", "Alan Example"])
+        crit = from_phone("5e5e5e5e5e02", "Design crit", ["Grace Example", "Alan Example"])
+        one = from_phone("5e5e5e5e5e03", "One-to-one", ["Ada Example", "Grace Example"])
+        app.jobs.wait_idle(60)
+        got = [suggested(x) for x in (review, crit, one)]
+        check([((g or {}).get("team") or {}).get("id") for g in got] == [rid, rid, None] and [(g or {}).get("named") for g in got[:2]] == [2, 2],
+              f"research for the two naming Grace and Alan, besides her, and nothing for one naming Grace alone ({got})")
+        go(ada, "#/library", f"document.querySelectorAll('#sessions .session-suggest').length === 2 && document.querySelector(\"a.session-card[href='#/session/{one}']\") !== null")
+        rows = hints()
+        check([rows.get(x) for x in (review, crit, one)] == ["Suggested: research", "Suggested: research", ""], f"her Library's rows say so, the third nothing ({rows})")
+        shot(ada, "suggested-in-library.png")
+        go(ada, f"#/session/{review}", "document.querySelector('#suggest-words') !== null")
+        said = (ada.text("#suggest-words"), ada.text("#suggest-move"), ada.text("#suggest-not"))
+        check(said == ("Both people named are on research.", "Move to research", "Not this one"), f"its page says how many of the people named are on research ({said})")
+        shot(ada, "suggested-meeting.png")
+        go(ada, f"#/session/{crit}", "document.querySelector('#suggest-not') !== null")
+        ada.click("#suggest-not")
+        check(became(ada, "document.querySelector('#suggest .team-suggest') === null", 10), "Not this one takes it away from the page")
+        check(suggested(crit) is None and suggested(review) is not None, "the server keeps it so, for that meeting alone")
+        go(ada, "#/library", f"document.querySelectorAll('#sessions .session-suggest').length === 1")
+        go(ada, f"#/session/{crit}", "document.querySelector('#suggest') !== null && document.querySelector('#move-btn') !== null")
+        check(not became(ada, "document.querySelector('#suggest .team-suggest') !== null", 3), "opened again, it suggests nothing")
+
+        print("24. Moving from a suggestion: from a meeting's page, and from her Library's select mode", flush=True)
+        go(ada, f"#/session/{review}", "document.querySelector('#suggest-move') !== null")
+        ada.click("#suggest-move")
+        wait(ada, f"location.hash.startsWith('#/shared/{tkey}/') && document.querySelector('#session-access') !== null", timeout=20, what="its page in the team's library")
+        check("Research review" in [s["title"] for s in team_sessions(ADA, rid)] and review not in own_ids(ADA), "Move to research puts it in research's library")
+        check(not became(ada, "document.querySelector('#suggest .team-suggest') !== null", 3), "where nothing suggests it go anywhere")
+        planning = from_phone("5e5e5e5e5e04", "Planning with the team", ["Grace Example", "Alan Example", "Somebody Else"])
+        app.jobs.wait_idle(60)
+        go(ada, "#/library", f"document.querySelector(\"a.session-card[href='#/session/{planning}'] .session-suggest\") !== null")
+        ada.click("#pick-on")
+        wait(ada, f"document.querySelector(\".pick-box[data-pick='{planning}']\") !== null && document.querySelector('#bulk-suggested') !== null", what="the boxes to tick")
+        tick(ada, (one,))
+        check(ada.js("document.querySelector('#bulk-suggested').disabled") is True, "Move to suggested teams is no use with only one with no team suggested ticked")
+        tick(ada, (planning,))
+        check(ada.js("document.querySelector('#bulk-suggested').disabled") is False, "and is there to use once one with a team suggested is")
+        shot(ada, "bulk-suggested.png")
+        ada.click("#bulk-suggested")
+        done, refused = bar_said(ada)
+        check(done == "1 session moved to research" and refused == ["“One-to-one”: No team is suggested for it."],
+              f"the bar says one was moved to research, and why the other wasn't ({done!r}, {refused})")
+        check("Planning with the team" in [s["title"] for s in team_sessions(ADA, rid)] and planning not in own_ids(ADA) and one in own_ids(ADA),
+              "it is in research's library, and the other is still hers")
+        ada.click("#pick-done")
         check(not ada.problems, f"Ada's pages' script raised nothing ({ada.problems})")
         check(not grace.problems, f"Grace's pages' script raised nothing ({grace.problems})")
     finally:

@@ -269,7 +269,12 @@ the team opens it and changes what is in it, while the team's owners and the ser
 move it out again, share it beyond the team and delete it
 ([Team libraries](../desktop/README.md#team-libraries)). In the Library, people tick meetings, or
 all of them at once, to share them with a person or a team, to stop sharing them with one, or to
-move them, and are told what was done and, for each meeting refused, why. "Shared with you" can be
+move them, and are told what was done and, for each meeting refused, why. Where at least two of
+the other people named in a meeting of somebody's own are on one of their teams, its page suggests
+moving it there ("4 of the 5 people named are on research", with Move to research and Not this
+one), its row in the Library says so, and the Library can move each meeting ticked to the team
+suggested for it; nothing moves until they say so, and a team turned down isn't suggested for
+that meeting again ([A team suggested for a meeting](../desktop/README.md#a-team-suggested-for-a-meeting)). "Shared with you" can be
 grouped by who shared each meeting or by the team it came through, and "Shared by you" lists a
 person's own meetings that are shared, under whom they are shared with. A deployment can let people
 sign up themselves at its own email domains: each waits, seeing nothing of anybody's, until an

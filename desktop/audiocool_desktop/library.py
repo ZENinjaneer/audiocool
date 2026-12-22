@@ -64,7 +64,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import media, naming, recap, screen, sharing, stats, talkover
+from . import media, naming, recap, screen, sharing, stats, suggest, talkover
 from . import sessionfmt as fmt
 from .config import atomic_write_text
 from .sessionfmt import AUDIO_NAME, PHOTO_NAME, BadInput
@@ -2174,6 +2174,13 @@ class Library:
             else:
                 sidecar.pop(sharing.SHARING, None)
             return self._write_own(entry, sidecar)
+
+    def decline_team(self, session_id: str, team: str, at: int) -> Entry:
+        """Keeps that a session is not to be suggested to go to the team of the id ``team``
+        (suggest.py: "Not this one"), in its sidecar alone."""
+        with self._lock:
+            entry = self.require(session_id)
+            return self._write_own(entry, suggest.decline(copy.deepcopy(entry.sidecar), team, at))
 
     def drop_group_shares(self, session_id: str, path: str) -> int:
         """Takes away a session's shares with the group ``path`` and with every group under it (a

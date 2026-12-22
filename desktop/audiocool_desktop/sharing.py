@@ -95,6 +95,8 @@ MEMBER = "member"
 REACHED = (VIEWER, EDITOR, MEMBER)
 #: Where a sidecar says who put the meeting in a team's library, and when (the module's docstring).
 TEAM = "team"
+#: Where it keeps the teams it is not to be suggested to go to (suggest.KEY).
+SUGGESTION = "teamSuggestion"
 #: A team's group of its owners, under the team's own (teams.py).
 OWNERS = "owners"
 #: The most shares a meeting has, and the longest a subject, a username or a name in one may be.
@@ -443,11 +445,13 @@ def opened(sidecar: Any, who: Any, now: float | None = None) -> list[dict] | Non
 
 def without(sidecar: dict) -> dict:
     """A sidecar that came with an import, without whom its session was shared with or who opened
-    it, nor who put it in a team's library: what a meeting is shared with is said by whoever
-    imports it, for their own copy."""
+    it, nor who put it in a team's library, nor the teams it was not to be suggested to
+    (suggest.KEY): what a meeting is shared with is said by whoever imports it, for their own copy,
+    and so is which team it goes to."""
     sidecar.pop(SHARING, None)
     sidecar.pop(ADMIN_OPENS, None)
     sidecar.pop(TEAM, None)
+    sidecar.pop(SUGGESTION, None)
     return sidecar
 
 

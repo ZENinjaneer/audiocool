@@ -85,7 +85,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Match, Mount
 
 from . import APP_ID, API_VERSION, __version__
-from . import agents, gpuhold, gpus, media, models_cache, naming, netinfo, people, screen, screenread, sharing, stats, talkover
+from . import agents, gpuhold, gpus, media, models_cache, naming, netinfo, people, screen, screenread, sharing, stats, suggest, talkover
 from . import sessionfmt as fmt
 from .app import App, Busy
 from .channels import mic_has_meeting
@@ -1567,19 +1567,57 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "signedIn": signed_in(request),
         }
 
+    def suggester(request: Request | None, wait: float | None = None) -> Callable[[Entry], dict | None] | None:
+        """Which team each meeting of its own Library is suggested to go to, for this space's
+        person in the browser, as one request asks (suggest.py): a function of a meeting that
+        gives its suggestion, or None. None where nothing is suggested to anybody: on the
+        single-user app, in a team's library, for a meeting of somebody else's (shared_of: one
+        shared with the asker, a team's meeting, an admin's opening of one), for a request a
+        pairing code or an agent token let in, with teams off, and while the people on the
+        person's teams aren't known (Teams.people_on_teams, which no list waits on for long). The
+        people on their teams are asked for once a request, however many meetings it is about.
+        A meeting that couldn't be moved just now (Spaces.move_refused: being recorded, a job of
+        it queued or running, its audio still arriving) is suggested nowhere: its names may
+        still change, and a move would be refused. ``wait``: how long to wait at most for those
+        people the first time (None: the teams' own, teams.PEOPLE_WAIT; 0 in the event loop)."""
+        people_on = getattr(teams, "people_on_teams", None) if teams is not None else None
+        if request is None or space is None or space.team is not None or not callable(people_on) \
+                or shared_of(request) is not None or getattr(request.state, "by_code", None) is not None:
+            return None
+        who = identity_of(request)
+        try:
+            found = people_on(who) if wait is None else people_on(who, wait=wait)
+        except Exception:  # noqa: BLE001 - nothing suggested, and everything else as it is
+            log.exception("The people on the teams of %s couldn't be had", who.username)
+            return None
+        if not found:
+            return None
+        made = suggest.Suggester(found, who.subject, [app.config.your_name, who.name, who.username,
+                                                      space.profile.get("name"), space.profile.get("username")])
+
+        def of(entry: Entry) -> dict | None:
+            suggested = made.of(entry.session, entry.sidecar)
+            if suggested is not None and spaces is not None and spaces.move_refused(space, entry) is not None:
+                return None
+            return suggested
+        return of
+
     @api.get("/ui/api/sessions")
-    def ui_sessions():
+    def ui_sessions(request: Request):
         """The sessions of the library, newest first. Signed in, each with whom it is shared
         with (``shares``, as GET /ui/api/sessions/{id}/sharing gives them), for the page's list
-        of what its person has shared."""
+        of what its person has shared, and the team it is suggested to go to (``teamSuggestion``,
+        null for none: suggester)."""
         entries = sorted(lib.entries(), key=lambda e: e.session.get("createdAt", 0), reverse=True)
         jobs_by_session: dict[str, list[dict]] = {}
         for j in reversed(app.jobs.all(limit=500)):
             jobs_by_session.setdefault(j["sessionId"], []).append(j)
         found = [session_summary(app, e, jobs_by_session.get(e.id, [])) for e in entries]
         if space is not None:
+            suggested = suggester(request)
             for summary, e in zip(found, entries):
                 summary["shares"] = sharing.shares_of(e.sidecar)
+                summary["teamSuggestion"] = suggested(e) if suggested is not None else None
         return {"sessions": found, "library": str(lib.root) if shows_folders else None}
 
     def known_names() -> list[str]:
@@ -1727,15 +1765,20 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # seconds of their speech it has and whether they are recognized (People.standing).
                 "library": [{"id": p["id"], "name": p["name"], **standing.get(p["id"], {"seconds": 0, "recognized": False})} for p in library]}
 
-    def ui_detail(entry: Entry, view: sharing.Access | None = None, figures: bool | None = None) -> dict:
+    def ui_detail(entry: Entry, view: sharing.Access | None = None, figures: bool | None = None,
+                  request: Request | None = None, people_wait: float | None = 0) -> dict:
         """A session as its page has it. ``view``: what somebody it is shared with, or an admin,
         may do with it (shared_of); their answer has nothing that is its owner's alone (its
         folder, the voice library: who_is_who, recordings streaming into it now) and gives the
         addresses of its routes for them. Signed in, ``access`` says what the asker may do, and
-        its owner is shown the admins' openings of it (``adminOpens``: sharing.py). ``figures``:
-        whether the asker is shown how much each person spoke (sees_figures; unsaid, on the
-        single-user app only): without them the answer has no ``statistics`` and no
-        ``talkover``, and who_is_who leaves out how long anybody spoke."""
+        its owner is shown the admins' openings of it (``adminOpens``: sharing.py) and, asked by
+        ``request``, the team it is suggested to go to (``teamSuggestion``: suggester; null for
+        none, and for anybody else). ``people_wait``: how long that may wait for the people on
+        the owner's teams when they aren't known yet (suggester's ``wait``): none by default, as
+        most of the routes that answer with this run in the event loop. ``figures``: whether the
+        asker is shown how much each person spoke (sees_figures; unsaid, on the single-user app
+        only): without them the answer has no ``statistics`` and no ``talkover``, and who_is_who
+        leaves out how long anybody spoke."""
         figures = space is None if figures is None else figures
         jobs = app.jobs.for_session(entry.id)
         recs = entry.session.get("recordings", [])
@@ -1790,13 +1833,18 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 found["adminOpens"] = sharing.opens_of(entry.sidecar)
             # Who put it in a team's library, and when (null in a person's).
             found["addedBy"], found["addedAt"] = added_shown(spaces, space.profile.get("issuer"), entry.sidecar)
+            # The team its owner might move it to, by the people named in it (null for none).
+            suggested = suggester(request, wait=people_wait) if view is None else None
+            found["teamSuggestion"] = suggested(entry) if suggested is not None else None
         return found
 
     api.state.detail = ui_detail  # (for the agents of those this space's meetings are shared with: shared_entry)
 
     @api.get("/ui/api/sessions/{sid}")
     def ui_session(sid: str, request: Request):
-        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
+        # (Out of the event loop, as a plain def: so its page's first answer may wait a little for
+        # the people on the owner's teams, as the Library's list does.)
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request), request=request, people_wait=None)
 
     @api.get("/ui/api/sessions/{sid}/search")
     def ui_session_search(sid: str, q: str = "", limit: int = 300):
@@ -1825,6 +1873,23 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             who = identity_of(request)
             log.info("%s set %s/%s's sharing: %d share(s)", who.username, space.key, sid, len(shares))
             return {"shares": sharing.shares_of(entry.sidecar)}
+
+        @api.delete("/ui/api/sessions/{sid}/team-suggestion/{team}")
+        def ui_not_this_team(sid: str, team: str, request: Request):
+            """"Not this one": the meeting isn't suggested to go to the team of the id ``team``
+            again, whatever its names become (suggest.py), as its sidecar keeps. Its owner's, in
+            their own Library: no shared route reaches it (SHARED_ROUTES), and a team's library
+            has nobody's own requests. ``{"teamSuggestion"}``: what it is suggested now, another
+            team or null."""
+            entry_or_404(sid)
+            if space.team is not None:
+                raise NotFound("a team's meetings aren't suggested to go anywhere")
+            if not suggest.TEAM_ID.fullmatch(team):
+                raise BadInput("say which team: its id, as the suggestion gives it")
+            entry = lib.decline_team(sid, team, int(time.time() * 1000))
+            log.info("%s turned down the team %s for %s/%s", identity_of(request).username, team, space.key, sid)
+            suggested = suggester(request)
+            return {"teamSuggestion": suggested(entry) if suggested is not None else None}
 
     def not_managed(request: Request) -> Response | None:
         """A refusal for somebody who may not delete a meeting or change its sharing: only its owner
@@ -1981,7 +2046,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(body, dict) or not isinstance(body.get("title"), str):
             raise BadInput("expected {\"title\": \"...\"}")
         await run_in_threadpool(lib.rename, sid, body["title"])
-        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request), request=request)
 
     @api.delete("/ui/api/sessions/{sid}")
     def ui_delete(sid: str, request: Request):
@@ -2042,7 +2107,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(body.get("e"), list):
             raise BadInput('expected the lines\' end times, "e"')
         await run_in_threadpool(app.correct_speakers, sid, rid, body.get("lines"), body.get("s"), to, body["e"])
-        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request), request=request)
 
     def voice_of(entry: Entry, voice: str) -> int:
         if not (voice.isascii() and voice.isdigit() and len(voice) <= 10) or int(voice) not in entry.voice_ids():
@@ -2069,7 +2134,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if remember and view is not None:
             return error(403, "a voice goes into the voice library of the meeting's owner, who alone remembers it")
         await run_in_threadpool(name_voice, sid, number, name, remember, False, view is not None)
-        return ui_detail(entry_or_404(sid), view, sees_figures(request))
+        return ui_detail(entry_or_404(sid), view, sees_figures(request), request=request)
 
     def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False, alone: bool = False,
                    source: str | None = None, person_id: str | None = None, confirmed: bool = False) -> str:
@@ -2120,7 +2185,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         await run_in_threadpool(lib.clear_voice_name, sid, number)
         if view is None:
             app.queue_pictures(sid)
-        return ui_detail(entry_or_404(sid), view, sees_figures(request))
+        return ui_detail(entry_or_404(sid), view, sees_figures(request), request=request)
 
     @api.post("/ui/api/sessions/{sid}/voices/{voice}/suggestion")
     async def ui_suggestion(sid: str, voice: str, request: Request):
@@ -2157,7 +2222,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         else:
             await run_in_threadpool(lib.reject_voice_name, sid, number, name)
         app.queue_pictures(sid)
-        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request), request=request)
 
     @api.post("/ui/api/sessions/{sid}/who")
     async def ui_who(sid: str):
@@ -2221,7 +2286,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         """Deletes the picture kept of a recording (what was read from it stays)."""
         entry_or_404(sid)
         await run_in_threadpool(lib.drop_screen, sid, rid)
-        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request), request=request)
 
     @api.post("/ui/api/sessions/{sid}/slides")
     def ui_slides(sid: str, recording: str | None = None):
@@ -2275,7 +2340,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(done, bool):
             raise BadInput('expected {"done": true} or {"done": false}')
         await run_in_threadpool(lib.mark_action, sid, action, done)
-        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request), request=request)
 
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):

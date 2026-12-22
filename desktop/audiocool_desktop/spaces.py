@@ -89,7 +89,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import naming, sharing
+from . import naming, sharing, suggest
 from .config import PERSONAL, PersonConfig, atomic_write_text, normalize_token
 from .sessionfmt import now_ms
 
@@ -783,7 +783,8 @@ class Spaces:
         it what is in it, its shares (but one with the person whose space it goes into, which means
         nothing there), the admins' openings of it, and its finished jobs; its names are made its
         own (naming.settled: nothing of the voice library of the space it leaves goes with it, and
-        a voice on the microphone is called by whoever recorded it, where nothing names it). Refused
+        a voice on the microphone is called by whoever recorded it, where nothing names it); moved
+        out of a team's library into a person's, it is never suggested to go back (suggest.py). Refused
         (library.MovedRefused) while it is being recorded, while a job of it is queued or running,
         while its audio is still arriving from the phone, and where ``target`` has a meeting of its
         id: each looked at again with both libraries' locks held (Library.move_to's ``check``).
@@ -821,6 +822,9 @@ class Spaces:
                 sidecar[sharing.TEAM] = dict(added)
             else:
                 sidecar.pop(sharing.TEAM, None)
+            if source.team is not None and target.team is None and isinstance(source.team.get("id"), str):
+                # Moved out of a team into a person's Library: not to be suggested to go back.
+                suggest.decline(sidecar, source.team["id"], now_ms(), moved_out=True)
             shares = sharing.shares_of(sidecar)
             kept = [s for s in shares if not (s["kind"] == sharing.PERSON and s["subject"] == theirs)]
             if kept:
