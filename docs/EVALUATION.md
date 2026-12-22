@@ -3712,6 +3712,73 @@ wrote the change, the cluster runs by the agent that merged it, the remote round
 wrote their new steps and by the agent that merged it. Agent-checked: the review, by an agent that
 wrote none of it. Not person-checked.
 
+## Phone pairing turned off, and the statistics for admins alone, on a kind cluster
+
+**Question.** Whether a deployment with phone pairing off (`app.pairing: false`, `up.sh
+--no-pairing`) offers no pairing anywhere and refuses the phone's API at the proxy and the server,
+while one with it on works as before; and whether a meeting's statistics and the transcript's marks
+where people talk at once reach the server's admins alone, through the pages and the API.
+
+**Data.** The JFK clip (public domain, `desktop/tests/data/jfk.m4a`), played into the browser's
+microphone by the check from a browser on another machine; the test realm's three invented people,
+of whom ada is an admin.
+
+**Method.** On 22 December 2026: the changes' tests (`desktop/tests/test_pairing_off.py`,
+`test_pairing_off_pages.py`, `test_figures_for_admins.py`, `test_figures_page.py`,
+`deploy/tests/test_kind_pairing.py`, the chart's `pairing_test.yaml`), the desktop suite (not
+slow), the deploy tests and the chart's; then the kind cluster made by `deploy/kind/up.sh` with the
+cpu image of each change and of both together, with pairing off and then on: `deploy/kind/check.sh`
+(with pairing off it checks that the phone's API lets nobody in and that no pairing code is given;
+it checks the figures as an admin and as a person who is none), `desktop/tools/sharing_check.py`,
+and two rounds of the check of the pages from the other machine, through the cluster's public
+address.
+
+**Result.**
+
+- Both changes together: the desktop suite passed (1707 tests), the deploy tests (455) and the
+  chart's (226).
+- The pairing change alone, pairing off: `check.sh` 194 checks, none failed; `sharing_check.py`
+  153; the two remote rounds 202. Pairing on again: `check.sh` 194, none failed.
+- Both together, pairing off: `check.sh` 197 checks (three more, of the figures), none failed;
+  `sharing_check.py` 153; the two remote rounds 202. Pairing on again: `check.sh` 197, none
+  failed.
+
+**What was not measured.** An instance with people's real meetings (none is recorded here). The
+phone app itself against a server with pairing off (its answer, a 403 with the server's words, was
+read from the app's code, not seen on a phone). Exports other than Markdown and text.
+
+**Marks.** Agent-run, 22 December 2026: the tests by the agents that wrote each change, the cluster
+runs and the remote rounds by the agent that merged them. Not agent-checked. Not person-checked.
+
+## A team suggested by the people named in a meeting
+
+**Question.** Whether a meeting's owner is offered the team most of the people named in it are on,
+as `desktop/README.md` says, and nobody else is; and whether moving a meeting from the suggestion
+works through the page.
+
+**Data.** Names made up for the tests, and the test people and teams of the stand-in for
+Keycloak's admin API that `desktop/tools/sharing_check.py` uses.
+
+**Method.** On 22 December 2026: the change's tests (30 of the server, 5 of the page in Node), the
+desktop suite (not slow) and the deploy tests; `sharing_check.py`, whose steps 23 and 24 are new
+(the suggestion on the meeting's page and in the Library, Not this one, and a move from it), in a
+muted headless Chrome; then the kind cluster made by `deploy/kind/up.sh` with the change's cpu
+image: `deploy/kind/check.sh` and two rounds of the check of the pages from a browser on another
+machine, which don't reach the suggestion (below) but go through the rest.
+
+**Result.** The desktop suite passed (1746 tests) and the deploy tests (455); `sharing_check.py`
+165 checks, none failed; `check.sh` 197, none failed; the two remote rounds 198, none failed.
+
+**What was not measured.** The suggestion against a real Keycloak: the test realm's teams can hold
+only two of its people (ada and grace), and a team is suggested only where at least two people
+besides the owner are named, so nothing can be suggested there; the members' names it compares
+with are those the Teams page shows, through the same client. How often a first name alone
+matches the wrong person. An instance with people's real meetings (none is recorded here).
+
+**Marks.** Agent-run, 22 December 2026: the tests and `sharing_check.py` by the agent that wrote
+the change, the cluster runs and the remote rounds by the agent that merged it. Not agent-checked.
+Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
