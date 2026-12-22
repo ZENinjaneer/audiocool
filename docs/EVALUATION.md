@@ -3653,6 +3653,65 @@ page, light and dark, were looked at by that agent. The run with the three chang
 the runs of the dark default, were made by the agent that merged them, which looked at the
 picture of the sign-in page dark. Not agent-checked. Not person-checked.
 
+## Team libraries, moving meetings and bulk sharing, on a kind cluster
+
+**Question.** Whether a team's library, moving meetings into and out of one, and sharing many
+meetings at once do what `desktop/README.md`'s "Team libraries" and "Sharing a meeting" say,
+through the pages and the whole stack: for a team's members and owners, somebody a meeting is
+shared with beyond the team, somebody on no team, and an admin; and whether a team's library goes
+when the team is deleted.
+
+**Data.** The JFK clip (public domain, `desktop/tests/data/jfk.m4a`), which the check from a
+browser on another machine plays into the browser's microphone; the browser's stand-in microphone
+for `desktop/tools/sharing_check.py`; the test realm's three invented people and the teams the
+checks make.
+
+**Method.** On 21 and 22 December 2026:
+
+- The change's tests (`desktop/tests/test_team_libraries.py`, `test_library_pages.py`,
+  `test_sharing_pages.py`), the desktop suite (not slow) and the deploy tests.
+- `sharing_check.py`, in a muted headless Chrome, against the server with stand-ins for Keycloak
+  and the models; its steps 11 to 22 are new: bulk sharing and taking back, "Shared by you",
+  "Shared with you" by person and by team, a move into a team refused while the meeting records,
+  another member editing and transcribing again in the team's library, a move back out.
+- The kind cluster made by `deploy/kind/up.sh` with the cpu image of the change (before it was
+  committed, then at `15f51d7`), Keycloak 26.8.2: `deploy/kind/check.sh`, and rounds of the check
+  of the pages from a browser on another machine through the cluster's public address, as the
+  realm's people, with new steps: two of ada's meetings shared with grace as viewers in one go and
+  taken back in one go; grace's "Shared with you" grouped by person and by team, with the filter;
+  ada's "Shared by you"; a meeting moved into ada's team, seen in the team's tab by both, "added
+  by" ada, retitled there by grace, refused to mallory; the meeting moved back out; the team
+  deleted.
+- A review of the whole change by an agent that wrote none of it, which read it end to end and ran
+  scratch tests of what it found, before the cluster runs of the fixed change.
+
+**Result.**
+
+- The desktop suite passed at `15f51d7` (1674 tests), and the deploy tests (437). Each of the
+  review's findings and of the later fixes has a test that fails without its fix.
+- `sharing_check.py` passed 153 checks, none failed, on each of three runs; `check.sh` 193, none
+  failed, on each of three runs.
+- The review found 9 problems (3 of middling weight, 5 small, 1 note), none letting anybody reach
+  a team's meeting they shouldn't. The three: a meeting could be moved while the phone's audio for
+  it was still arriving, when the team's copy never got it and the phone's next send made a second
+  copy in its mover's Library; the microphone's voice lost its recorder's name after a re-run in a
+  team's meeting; an upload into a team was still named by its adder's voice list after its first
+  jobs. All nine were fixed before the cluster runs below.
+- The first remote runs (one round, then two: 99 and 198 checks, none failed) found a deleted
+  team's library left on the server, empty, in the admins' list, and the Library's "Move to…" menu
+  running off a window 1280 pixels wide. With both fixed (`15f51d7`), two rounds passed 198
+  checks, none failed, each finding the deleted team's library gone with it.
+
+**What was not measured.** An instance with people's real meetings (none is recorded here). The
+phone sending a meeting that has been moved, beyond the tests. Many meetings at once (the checks
+share and move two). A move while the server restarts, beyond the tests. More than one server
+process.
+
+**Marks.** Agent-run, 21 and 22 December 2026: the tests and `sharing_check.py` by the agents that
+wrote the change, the cluster runs by the agent that merged it, the remote rounds by an agent that
+wrote their new steps and by the agent that merged it. Agent-checked: the review, by an agent that
+wrote none of it. Not person-checked.
+
 ## Automated tests
 
 These show that the code does what it is meant to, with stand-ins for the models. They say
