@@ -720,8 +720,9 @@ def test_a_shared_meetings_answer_has_nothing_that_is_its_owners_alone(server, e
     assert low["name"] == "Grace Hopper" and (low["person"], low["remembered"], low["keep"]) == (None, False, None)
     assert all(v["suggestions"] == [] and all(c["source"] != "voiceprint" for c in v["evidence"]) for v in d["who"]["voices"].values())
     assert d["summary"]["people"]["toConfirm"] == 0
-    assert d["summary"]["streams"] == [] and d["session"] == mine["session"]
-    assert d["statistics"] == mine["statistics"] and d["recap"] == mine["recap"]
+    assert d["summary"]["streams"] == [] and d["session"] == mine["session"] and d["recap"] == mine["recap"]
+    # (Who spoke how much is the server's admins' alone, its owner's no more than Bob's: test_figures_for_admins.py.)
+    assert "statistics" not in d and "statistics" not in mine
 
 
 def test_a_shared_meetings_pictures_are_on_the_shared_routes(server, env, tmp_path_factory):

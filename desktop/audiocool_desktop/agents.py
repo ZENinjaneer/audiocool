@@ -21,7 +21,9 @@ that to its provider: letting one in is the choice of whoever makes the token.
 On a server people sign in to, an agent works for the person whose token it has. Beside their
 own meetings it reads those that others share with them (sharing.py), whose ids are the owner's
 space and the meeting's (``<space>/<id>``) and which say whose they are (``shared``); it changes
-none of those, whatever the share lets the person do on the meeting's page.
+none of those, whatever the share lets the person do on the meeting's page. How much each speaker
+spoke (``get_meeting``'s ``shareOfSpeaking``, ``spoke`` and ``words``) it is told only where its
+person is one of the server's admins (server.sees_figures), as the session page shows it.
 """
 
 from __future__ import annotations
@@ -211,7 +213,8 @@ class Agents:
                  self.list_meetings),
             Tool("get_meeting", "Get a meeting",
                  "One meeting: its title, date and length, its speakers (the name each voice goes by, where the name came from, "
-                 "and how much each spoke), and its summary with topics, decisions, open questions and action items (each with "
+                 "and how much each spoke, which a server people sign in to tells its admins' agents alone), and its summary with "
+                 "topics, decisions, open questions and action items (each with "
                  "its owners, when it is due, the moment it was said and the words it rests on), its notes, and the web page's "
                  "address. The words themselves: get_transcript.",
                  meeting, self.get_meeting, required=["meeting"]),
@@ -410,12 +413,13 @@ class Agents:
         for v, name in d["voiceNames"].items():
             w = d["who"]["voices"].get(v, {})
             p = people.get(int(v))
+            # How much each spoke, where the meeting's answer has it: signed in, an admin's agent's alone (server.sees_figures).
+            spoke = {"shareOfSpeaking": f"{round(p['share'] * 100)}%" if p else None, "spoke": length(p["speechMs"]) if p else None,
+                     "words": p.get("words") if p else None} if "statistics" in d else {}
             speakers.append({"voice": int(v), "name": name, "named": bool(w.get("name")),
                              "nameFrom": {"you": "a person", "phone": "the phone", "voiceprint": "the voice library", "screen": "the meeting's screen",
                                           "voiceprint+screen": "the voice library and the screen"}.get(w.get("source"), w.get("source")) if w.get("name") else None,
-                             "suggested": [c["name"] for c in w.get("suggestions", [])] or None,
-                             "shareOfSpeaking": f"{round(p['share'] * 100)}%" if p else None, "spoke": length(p["speechMs"]) if p else None,
-                             "words": p.get("words") if p else None})
+                             "suggested": [c["name"] for c in w.get("suggestions", [])] or None, **spoke})
         rc = d["recap"]
         summary = None
         if rc.get("text"):

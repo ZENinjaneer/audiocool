@@ -566,6 +566,39 @@
       move: !!signedIn && (owner || (team && manage)) };
   }
 
+  /** Whether the page shows how much each person spoke: the Stats tab, each speaker's share of
+   * the speaking and the bar of the shares on the Speakers tab, the marks in the transcript where
+   * somebody came in while somebody else was speaking, and how long each tile of a meeting's
+   * screen was marked as speaking. On the single-user app (``about.signedIn`` null) always; where
+   * people sign in, to the server's admins alone, whoever's the meeting is, so that nobody else
+   * makes a contest of them. The server sends nobody else the figures either (server.py,
+   * sees_figures): this keeps the page from showing any that come all the same. */
+  function showsFigures(about) {
+    return !(about && about.signedIn) || about.signedIn.admin === true;
+  }
+
+  /** Whether the page has how long ``x`` was marked as speaking, to show: a tile read off a
+   * meeting's screen, or somebody the screen shows speaking whom the recording didn't hear
+   * (who.screens[].read.tiles, .missed). The server gives it only to those it shows the figures,
+   * and the page shows it only to them (showsFigures); the others have the names alone. */
+  const markedFor = (x) => showsFigures(INFO) && !!x && typeof x.markedMs === 'number';
+
+  /** The tiles read off a meeting's screen, for its Details: each one's name, with how long it was
+   * marked as speaking where the page has that (markedFor), and what the screen can't tell. */
+  function screenTiles(read) {
+    const never = read.tiles.filter((t) => markedFor(t) && !t.markedMs).length;
+    return html`<p>${plural(read.tiles.length, 'tile')} read from the picture.</p>
+      <ul>${read.tiles.map((t) => html`<li><strong>${t.name || "A tile whose name couldn't be read"}</strong>
+        ${!markedFor(t) ? '' : t.markedMs ? `marked as speaking for ${fmtDuration(t.markedMs)}` : 'never marked as speaking'}${markedFor(t) && t.silentMs >= 10000 && t.silentMs >= t.markedMs / 2
+          ? html`<span class="limit">; for ${fmtDuration(t.silentMs)} of that the recording has no speech, so their sound may not be in it (the microphone of whoever recorded?)</span>` : ''}</li>`)}</ul>
+      <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
+  }
+
+  /** What is said of somebody the screen shows speaking whom the recording didn't hear (``m``,
+   * who.screens[].missed): for how long, where the page has that (markedFor). */
+  const missedWords = (m) => (markedFor(m) ? `Marked as speaking for ${fmtDuration(m.markedMs)}; for ${fmtDuration(m.silentMs)} of that the recording has no speech.`
+    : 'Marked as speaking on the screen, with no speech of theirs in the recording.');
+
   /** Whether a person (``rights``, sessionRights) may take back the name a voice has from the
    * page (``w``, the voice in the session's answer: ``source`` "you" for a name a person gave it,
    * ``via`` "share" for one given by somebody the meeting is shared with). Its owner may take
@@ -3523,9 +3556,9 @@
     }
 
     /** Who spoke how much (the server's figures): the rows, the people among them (a room's people
-     * too), what is nobody's, and the totals. */
+     * too), what is nobody's, and the totals; none for somebody not shown them (showsFigures). */
     function statRows() {
-      const st = data.statistics;
+      const st = showsFigures(INFO) ? data.statistics : null;
       const rows = (st && Array.isArray(st.rows)) ? st.rows : [];
       const people = rows.flatMap((row) => (row.kind === 'room' ? row.people : row.kind === 'person' ? [row] : []));
       return { rows, people, nobody: rows.find((row) => row.kind === 'unattributed') || null, totals: st ? st.totals : null, onScreen: !!(st && st.onScreen) };
@@ -3721,7 +3754,7 @@
         return html`<div class="voice unheard ${open ? 'open' : ''}">
           <div class="voice-head">${mark(null)}<span class="who">${name}</span><span class="badge warn">not in the recording</span><span class="grow"></span>
             <button class="icon-btn sm" type="button" data-expand="m${k}" aria-expanded="${open ? 'true' : 'false'}" aria-label="More about ${name}">${icon('down')}</button></div>
-          ${open ? html`<div class="voice-body"><div>Marked as speaking for ${fmtDuration(m.markedMs)}; for ${fmtDuration(m.silentMs)} of that the recording has no speech. If this is your own tile, your microphone was probably not captured by the recorder.</div>
+          ${open ? html`<div class="voice-body"><div>${missedWords(m)} If this is your own tile, your microphone was probably not captured by the recorder.</div>
             ${momentsHtml({ recording: rec().id, moments: m.moments })}</div>` : ''}
         </div>`;
       });
@@ -3821,7 +3854,7 @@
       if (info) {
         const scr = data.who.screens[info.id];
         ((scr && scr.missed) || []).forEach((m, k) => parts.push(html`<div class="detail" id="d-missed-${k}"><h3>Not in the recording</h3>
-          <p><strong>${m.name || "A participant whose name couldn't be read"}</strong> appears to have spoken for about ${fmtDuration(m.silentMs)} (the tile was marked as speaking), but the recording has no sound from them.
+          <p><strong>${m.name || "A participant whose name couldn't be read"}</strong> appears to have spoken${markedFor(m) ? ` for about ${fmtDuration(m.silentMs)}` : ''} (the tile was marked as speaking), but the recording has no sound from them.
             If this is your own tile, your microphone was probably not captured by the recorder.</p>
           ${momentsHtml({ recording: info.id, moments: m.moments })}</div>`));
         const lost = info.delivery;
@@ -3867,14 +3900,7 @@
           let body;
           if (!read) body = html`<p>A reduced copy of this recording's picture is kept (${size}). Its screen ${busy ? 'is being read' : "hasn't been read yet"}.</p>`;
           else if (!read.detector) body = html`<p>No meeting was found on the screen: nothing in the picture looks like a layout this can read (Google Meet's grid and Microsoft Teams' strip and gallery, in their dark themes, are the ones it knows).</p>`;
-          else {
-            const never = read.tiles.filter((t) => !t.markedMs).length;
-            body = html`<p>${plural(read.tiles.length, 'tile')} read from the picture.</p>
-              <ul>${read.tiles.map((t) => html`<li><strong>${t.name || "A tile whose name couldn't be read"}</strong>
-                ${t.markedMs ? `marked as speaking for ${fmtDuration(t.markedMs)}` : 'never marked as speaking'}${t.silentMs >= 10000 && t.silentMs >= t.markedMs / 2
-                  ? html`<span class="limit">; for ${fmtDuration(t.silentMs)} of that the recording has no speech, so their sound may not be in it (the microphone of whoever recorded?)</span>` : ''}</li>`)}</ul>
-              <p class="limit">What the screen can't tell: the meeting app marks the loudest source, which isn't always the person speaking; one tile can be a room with several people under one name${never ? '; and somebody who never speaks is never marked' : ''}.</p>`;
-          }
+          else body = screenTiles(read);
           parts.push(html`<div class="detail" id="d-screen"><h3>The screen</h3>${body}
             <div class="row wrap">${scr.kept ? html`${can.rerun ? html`<button class="btn sm" type="button" id="read-screen" ${busy ? 'disabled' : ''}>${icon('refresh')}Read the screen again</button>` : ''}
               ${can.dropScreen ? html`<button class="btn sm danger" type="button" id="drop-screen">${icon('trash')}Delete the picture (${size})</button>` : ''}` : html`<span class="muted small">The picture itself has been deleted.</span>`}</div></div>`);
@@ -4140,7 +4166,7 @@
       if (info) {
         const scr = data.who.screens[info.id];
         ((scr && scr.missed) || []).forEach((m, k) => found.push({ kind: 'warn', key: `missed:${sid}:${info.id}:${m.name || k}`, head: `${m.name || 'A participant'} is not in this recording.`,
-          more: `Marked as speaking for ${fmtDuration(m.silentMs)}, without sound.`, link: 'Details', detail: `d-missed-${k}` }));
+          more: markedFor(m) ? `Marked as speaking for ${fmtDuration(m.silentMs)}, without sound.` : 'Marked as speaking on the screen, without sound.', link: 'Details', detail: `d-missed-${k}` }));
         const lost = info.delivery;
         if (lost && lost.missing) {
           // (One notice for the recording, put away once: not again each time the figure moves.)
@@ -4272,8 +4298,9 @@
 
     // -- where someone came in while someone else was speaking (talkover.py on the server) ----
     let overOpen = null; // the place whose words are shown: {rec, k}
-    /** The places of the recording shown, each with both people's words (the server's ``talkover``). */
-    const overMarks = () => { const info = recInfo(); return (info && (data.talkover || {})[info.id]) || []; };
+    /** The places of the recording shown, each with both people's words (the server's ``talkover``);
+     * none for somebody not shown how much each person spoke (showsFigures). */
+    const overMarks = () => { const info = recInfo(); return (showsFigures(INFO) && info && (data.talkover || {})[info.id]) || []; };
     const secs = (ms) => (ms < 9950 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
     /** The mark before the line someone came in with: whom they came in on. */
     function overMark(k) {

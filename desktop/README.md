@@ -40,7 +40,8 @@ library, so the desktop can be used without the phone, on this computer or
 - **Talking at once** ([Talking at once](#talking-at-once)): where somebody started while
   somebody else was in the middle of speaking, counted for each person (and what came of it,
   and whether they were louder than their usual), and marked in the transcript with what both
-  said, for the reader to judge.
+  said, for the reader to judge. Where people sign in, this and who spoke how much are for the
+  server's admins alone ([Each person's space](#each-persons-space)).
 - **Summaries for the phone** (optional; Settings › Summaries): Google's Gemma 4
   26B, run by llama.cpp on the GPU, writes the phone's chapter and session summaries and answers
   its questions whenever the phone can reach this computer. The 14.6 GB download (llama.cpp's
@@ -512,7 +513,7 @@ Settings, in the server's environment (the names and addresses are examples):
 | `AUDIOCOOL_OIDC_ISSUER` | needed | `https://sso.example.com/realms/example` | the tokens' `iss`, exactly (Keycloak: the realm's address, no trailing slash) |
 | `AUDIOCOOL_OIDC_AUDIENCE` | needed | `audiocool` | what a token's `aud` must name: the proxy's client id |
 | `AUDIOCOOL_OIDC_USERS_GROUP` | needed | `/audiocool-users` | who may use it: a group's full path |
-| `AUDIOCOOL_OIDC_ADMINS_GROUP` | | `/audiocool-admins` | who manages it, through the browser (they may use it too): a group's full path |
+| `AUDIOCOOL_OIDC_ADMINS_GROUP` | | `/audiocool-admins` | who manages it, through the browser (they may use it too), and is told who spoke how much in a meeting ([Each person's space](#each-persons-space)): a group's full path |
 | `AUDIOCOOL_OIDC_GROUPS_CLAIM` | | `groups` (the default) | the claim the groups are in |
 | `AUDIOCOOL_OIDC_CLIENTS` | | `audiocool,audiocool-cli` | the clients whose tokens are taken (`azp`); unless given, the proxy's alone (the audience) |
 | `AUDIOCOOL_OIDC_JWKS_URL` | | `https://keycloak.sso.svc:8443/realms/example/protocol/openid-connect/certs` | where the provider's keys are, instead of its discovery document |
@@ -869,8 +870,26 @@ did ([Sharing a meeting](#sharing-a-meeting)). The same is in the web UI's API:
 `GET /ui/api/admin/accounts`, `POST /ui/api/admin/accounts/{key}/pairing`,
 `DELETE /ui/api/admin/accounts/{key}/agents` and `GET /ui/api/admin/accounts/{key}/sessions`.
 An admin is one only when signed in through the browser. An admin's phone, their agents and
-their scripts do what any person's may: a pairing code or an agent token never carries an
-admin's rights.
+their scripts do what any person's may (who spoke how much aside, below): a pairing code or an
+agent token never carries an admin's rights.
+
+**Who spoke how much is for the admins.** On a server people sign in to, the figures of how much
+each person spoke in a meeting go to its admins alone, whoever's the meeting is, so that nobody
+makes a contest of them: the session page's Stats tab, each speaker's share of the speaking and
+the bar of the shares on its Speakers tab, the transcript's marks where somebody came in while
+somebody else was speaking ([Talking at once](#talking-at-once)), and how long each tile of a
+meeting's screen was marked as speaking. A meeting's owner, its team and those it is shared with
+read its transcript, its speakers' names and what its screen says of somebody the recording
+didn't hear, without the figures. For them a meeting's answer in the web UI's API has no
+`statistics` or `talkover`, no `speechMs` or `aloneMs` for its voices and no `markedMs` or
+`silentMs` for its screen's tiles or for those the recording didn't hear (in `who`); its
+Markdown and plain-text exports have no table of the speaking, and the agents' `get_meeting` no
+share of it. Somebody is an admin for this as the server knows them at the time: signed in
+through the browser, with a script's token that names the admins group, or by an agent token
+whose owner is in that group at Keycloak now (with teams on, as for the agents below; with teams
+off no agent token has the figures). A server without an admins group shows them to nobody. The
+phone's API has none of them, whoever's phone it is, and the single-user app shows them all to
+whoever has the page.
 
 **Teams and sharing.** A meeting stays its owner's, in their space. Its owner, or an admin,
 can share it with a person who has a login here, or with one of their own groups at the sign-in
@@ -1067,6 +1086,8 @@ In the web UI's API:
   matching against the voice library found, only the name it gave: no voiceprint `evidence`, no
   `why`) and no recording streaming into it (only an admin opens one that is being recorded);
   its addresses (photos, slides, pictures of the screen) are under `/ui/api/shared/{space}/{id}`.
+  Who spoke how much is in nobody's answer but an admin's, the owner's included
+  ([Each person's space](#each-persons-space)).
 - `GET /ui/api/search` finds in the meetings shared with you too, and in your teams' meetings,
   each hit of one marked `"shared": {"space", "role", "via", "owner"}` (and `"team"` for a team's)
   beside its own `sessionId`.
@@ -2763,7 +2784,10 @@ saying for a few seconds either side of the moment (a bar where the other came i
 words of the one who came in, who stopped and how soon, and their level; "Play from just
 before" plays from 2 s before. The Stats tab counts the places the transcript marks: one where
 either of the two has no words in the transcript within about 3 s of the moment is neither
-counted nor marked (3 of the 1,822 places found in AMI's sixteen meetings).
+counted nor marked (3 of the 1,822 places found in AMI's sixteen meetings). On a server people
+sign in to, the Stats tab and the marks are its admins' alone, and nobody else's answer has the
+places (`talkover`) ([Each person's space](#each-persons-space)); the single-user app shows them
+to whoever has the page.
 
 **When it is worked out.** After a transcription, telling voices apart or reading a screen, and
 after a line is given to somebody else, its words are corrected or the phone sends the session
@@ -3024,9 +3048,10 @@ takes it from `NODE_EXTRA_CA_CERTS`.
 - `list_meetings`: newest first, each with its id, title, date, length, people, the start of its
   summary and how many action items; by words, by a person, by dates.
 - `get_meeting`: the speakers (the name each voice goes by, where it came from, its share of the
-  speaking), the summary with its topics, decisions, open questions and action items (id, owners,
-  due date, moment, quote, whether the transcript bears it out, whether it is marked as done),
-  the notes, the page's address.
+  speaking, which on a server people sign in to only an admin's agent is told: [Each person's
+  space](#each-persons-space)), the summary with its topics, decisions, open questions and
+  action items (id, owners, due date, moment, quote, whether the transcript bears it out,
+  whether it is marked as done), the notes, the page's address.
 - `get_transcript`: a line for each speaker's turn, `[12:34] Name: words`, in pages (the answer
   says where the next starts); a stretch of time, one speaker, one recording.
 - `search`: the library's search, each hit with its meeting, its kind, moment and speaker; the
@@ -3473,13 +3498,16 @@ login ([Hosting it on a server](#hosting-it-on-a-server)). Plain HTML/CSS/JS in
   name, where the name came from, its share of the speaking, the names waiting to be confirmed and
   the screen's evidence ([Who is who](#who-is-who)); **Stats**, who spoke how much (time, words,
   turns, words a minute) and who started while somebody else was speaking ([Talking at
-  once](#talking-at-once)); **Notes**, where the session has notes, with their moments, photos of
-  slides and the text read from them; and **Details**, about the transcript, the screen and the
-  recording. What to know about a transcript (the model's limitations, stretches with sound but no
-  words, somebody not in the recording) is a line each above it, and each can be put away. The
-  title is editable in place; "Transcribe" with a model picker (which shows a model's limitations
-  when it is picked) and live progress, copying the folder's path and deleting are in the "⋯"
-  menu; export as Markdown, plain text or SRT, with the summary, the speakers and the limitations.
+  once](#talking-at-once)), which with the shares and the transcript's marks of it are for the
+  admins alone where people sign in ([Each person's space](#each-persons-space)); **Notes**,
+  where the session has notes, with their moments, photos of slides and the text read from them;
+  and **Details**, about the transcript, the screen and the recording. What to know about a
+  transcript (the model's limitations, stretches with sound but no words, somebody not in the
+  recording) is a line each above it, and each can be put away. The title is editable in place;
+  "Transcribe" with a model picker (which shows a model's limitations when it is picked) and live
+  progress, copying the folder's path and deleting are in the "⋯" menu; export as Markdown, plain
+  text or SRT, with the summary, the speakers (how much each spoke, for those the Stats tab is
+  shown to) and the limitations.
   On a wide window the page fits the window: the title, the notices, the panel and the player stay
   where they are and the conversation scrolls in its own card (Page Up and Down, Home, End and the
   up and down arrows scroll it). At phone width the page scrolls, and the transcript and the

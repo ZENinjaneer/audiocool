@@ -26,7 +26,9 @@ below, made for its own App (App.for_person), and the guard hands the request to
 (``request.state.space``). A phone and an agent are let in by their owner's own pairing code or
 agent token too, which takes them to that person's space. What is the server's (its name, the
 model for live text, the summary model) only an admin changes, and the admin's routes
-(``/ui/api/admin/...``) say whose each space is and take a code or a token back. Where people
+(``/ui/api/admin/...``) say whose each space is and take a code or a token back. How much each
+person spoke in a meeting (stats.py, talkover.py) is told to the admins alone (``sees_figures``),
+whoever's the meeting is: on the single-user app, to whoever has the page. Where people
 sign up themselves at the provider (signups.py), each waits for an admin, who lets them in or
 turns them away there too; until then their browser is shown a page that says so
 (``waiting_page``), and nothing else.
@@ -929,6 +931,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         request.state.identity = found.identity("agent" if agent else "phone")
         request.state.space = found
         request.state.by_code = "agent" if agent else "phone"  # (and not a provider's token: sharer)
+        # As for a provider's token: the deployment's users and admins groups (sees_figures).
+        request.state.signin_groups = (verifier.settings.users_group, verifier.settings.admins_group)
         return await call_next(request)
 
     def refuse(path: str, status: int, message: str, headers: dict | None = None) -> Response:
@@ -1623,7 +1627,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         path = app.people.picture_file(person["id"])
         return f"/ui/api/people/{quote(person['id'])}/picture?v={quote(path.stem)}" if path is not None else None
 
-    def who_is_who(entry: Entry, view: sharing.Access | None = None) -> dict:
+    def who_is_who(entry: Entry, view: sharing.Access | None = None, figures: bool = True) -> dict:
         """For the session page: each voice's name with its source, evidence and suggestions
         (naming.resolve), how much it speaks, and what is known of each recording's screen.
         For somebody the meeting is shared with (``view``), nothing of its owner's voice library:
@@ -1631,7 +1635,9 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         no suggestions (names the owner's voice library has, among others, which only the owner
         takes or turns down), nothing of what matching against it found but the name it gave
         (its reasons name the people it was set against), and as the names to offer, this
-        meeting's own."""
+        meeting's own. Without ``figures`` (sees_figures), nothing of how long anybody spoke: no
+        voice's ``speechMs`` or ``aloneMs``, and of the screen's tiles and of those it shows
+        speaking whom the recording didn't hear, the names and not how long each was marked."""
         recs = entry.session.get("recordings", [])
         voices = {}
         library = app.people.all() if view is None else []
@@ -1678,11 +1684,12 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             # "band", "why", ...}: People.started_in) and is still named as that person, or null
             # (always, for somebody it is shared with).
             via = sharing.SHARED_NAME if found["source"] == naming.YOU and given.get(str(voice), {}).get("via") == sharing.SHARED_NAME else None
-            voices[str(voice)] = {**found, "speechMs": speech, "aloneMs": alone, "remembered": found["person"] in remembered,
+            voices[str(voice)] = {**found, **({"speechMs": speech, "aloneMs": alone} if figures else {}), "remembered": found["person"] in remembered,
                                   "picture": pictures.get(voice), "keep": keep, "via": via,
                                   "profile": next(({k: v for k, v in s.items() if k not in ("voices", "recording")}
                                                    for s in started if voice in s["voices"] and s["person"] == found.get("person")), None)}
         screens = {}
+        timed = ("markedMs", "silentMs") if figures else ()
         for r in recs:
             kept, read = entry.screen_info(r["id"]), entry.screen_read(r["id"])
             if kept is None and read is None:
@@ -1695,9 +1702,10 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             screens[r["id"]] = {
                 "kept": {k: kept.get(k) for k in ("fps", "width", "height", "frames", "bytes")} if kept else None,
                 "read": {"at": read.get("at"), "detector": read.get("detector"), "readFrames": read.get("readFrames"), "frames": read.get("frames"),
-                         "tiles": [{k: t.get(k) for k in ("name", "markedMs", "silentMs")} for t in tiles if isinstance(t, dict)]} if read else None,
+                         "tiles": [{k: t.get(k) for k in ("name", *timed)} for t in tiles if isinstance(t, dict)]} if read else None,
                 # Whom the screen shows speaking and the recording didn't hear.
-                "missed": naming.missed(evidence.get(r["id"], {}).get(naming.SCREEN, {})),
+                "missed": [{k: v for k, v in m.items() if k in ("name", "moments", *timed)}
+                           for m in naming.missed(evidence.get(r["id"], {}).get(naming.SCREEN, {}))],
             }
         # The speaker turns a model that tells voices apart found, by recording, apart from the transcript.
         heard = {r["id"]: {k: entry.audio_turns(r["id"]).get(k) for k in ("model", "modelName", "voices", "at")} for r in recs if entry.audio_turns(r["id"])}
@@ -1719,15 +1727,19 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                 # seconds of their speech it has and whether they are recognized (People.standing).
                 "library": [{"id": p["id"], "name": p["name"], **standing.get(p["id"], {"seconds": 0, "recognized": False})} for p in library]}
 
-    def ui_detail(entry: Entry, view: sharing.Access | None = None) -> dict:
+    def ui_detail(entry: Entry, view: sharing.Access | None = None, figures: bool | None = None) -> dict:
         """A session as its page has it. ``view``: what somebody it is shared with, or an admin,
         may do with it (shared_of); their answer has nothing that is its owner's alone (its
         folder, the voice library: who_is_who, recordings streaming into it now) and gives the
         addresses of its routes for them. Signed in, ``access`` says what the asker may do, and
-        its owner is shown the admins' openings of it (``adminOpens``: sharing.py)."""
+        its owner is shown the admins' openings of it (``adminOpens``: sharing.py). ``figures``:
+        whether the asker is shown how much each person spoke (sees_figures; unsaid, on the
+        single-user app only): without them the answer has no ``statistics`` and no
+        ``talkover``, and who_is_who leaves out how long anybody spoke."""
+        figures = space is None if figures is None else figures
         jobs = app.jobs.for_session(entry.id)
         recs = entry.session.get("recordings", [])
-        over, pending = talkover_info(entry)
+        over, pending = talkover_info(entry) if figures else ({}, False)
         if pending:
             app.queue_talkover(entry.id)  # found here without the level of the sound: the worker finds it with it
         base = session_path(entry, view)
@@ -1751,9 +1763,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             "corrected": {r["id"]: {str(i): was for i, was in entry.corrected_lines(r["id"]).items()} for r in recs if entry.corrected_lines(r["id"])},
             "voiceNames": {str(voice): name for voice, name in fmt.voice_names(entry.session).items()},
             # Where each voice's name comes from, the suggestions not applied, and the screen.
-            "who": who_is_who(entry, view),
-            # Who spoke how much: each person's time, words and turns, and the session's totals (stats.py).
-            "statistics": entry.statistics(),
+            "who": who_is_who(entry, view, figures),
             # What the meeting was about and what is to happen after it (recap.py): its summary, topics,
             # decisions, action items and open questions, and whether one can be written or is being.
             "recap": app.recap_info(entry, jobs),
@@ -1764,10 +1774,13 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
                        for name in entry.photo_names() if (entry.folder / name).is_file()},
             # The slides found in each recording's picture, by recording, once they have been looked for.
             "slides": slides_info(entry, base),
+        }
+        if figures:
+            # Who spoke how much: each person's time, words and turns, and the session's totals (stats.py).
+            found["statistics"] = entry.statistics()
             # Where somebody started while somebody else was speaking, by recording, with both
             # people's words then (talkover.py); the counts for each person are in the statistics.
-            "talkover": over,
-        }
+            found["talkover"] = over
         if space is not None:
             # What the asker may do with it: {"role", "owner", "via", "space", "mayEdit", "mayManage"},
             # and in a team's library its team. The admins' openings are shown to its owner, and
@@ -1783,7 +1796,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
 
     @api.get("/ui/api/sessions/{sid}")
     def ui_session(sid: str, request: Request):
-        return ui_detail(entry_or_404(sid), shared_of(request))
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
 
     @api.get("/ui/api/sessions/{sid}/search")
     def ui_session_search(sid: str, q: str = "", limit: int = 300):
@@ -1834,13 +1847,46 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         groups = sharing.current_groups(teams, who.subject)
         return dataclasses.replace(who, groups=groups) if groups else who
 
+    def sees_figures(request: Request | None) -> bool:
+        """Whether whoever a request is from is shown how much each person spoke: the figures of
+        stats.py, the places where somebody started while somebody else was speaking
+        (talkover.py), and how long anybody spoke or was marked as speaking on a meeting's
+        screen; in a meeting's answer, its exports and the agents' get_meeting. On the
+        single-user app, whoever has the page. Signed in, the server's admins and nobody else:
+        not a meeting's owner as such, nor a team's people, nor those it is shared with, so that
+        the figures are no contest among them. An admin is a person in the deployment's admins
+        group as the server knows them now: by the groups their own token names (the browser's
+        sign-in, or a script's token of theirs), or for an agent let in by its owner's agent
+        token, by those the provider says its owner is in now (sharer: none with teams off, and
+        so no figures). A phone's pairing code names nobody's groups, and the phone's API has no
+        figures. Worked out once a request."""
+        if space is None:
+            return True
+        if request is None:
+            return False
+        known = getattr(request.state, "sees_figures", None)
+        if isinstance(known, bool):
+            return known
+        _, admins = getattr(request.state, "signin_groups", None) or (None, None)
+        if identity_of(request).admin:
+            found = True
+        elif not admins:
+            found = False
+        else:
+            from .auth import in_group  # (auth.py needs PyJWT, which the single-user app does without)
+
+            found = in_group(sharer(request).groups, admins)
+        request.state.sees_figures = found
+        return found
+
     def shared_entries(request: Request) -> list[sharing.SharedEntry]:
         """The meetings of others that are shared with the person a request is from (sharer;
         Spaces.shared_with), and those of the teams they are on, as their search and their agents
         have them beside their own (sharing.SharedEntry). None on the single-user app."""
         if space is None or spaces is None:
             return []
-        return [sharing.SharedEntry(entry, view, functools.partial(detail_in, there, entry.id, view))
+        figures = sees_figures(request)
+        return [sharing.SharedEntry(entry, view, functools.partial(detail_in, there, entry.id, view, figures))
                 for there, entry, view in spaces.shared_with(sharer(request), space.key, teams=True)]
 
     def shared_entry(request: Request, meeting: str) -> sharing.SharedEntry | None:
@@ -1852,22 +1898,25 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if found is None or found[2].role not in sharing.REACHED:  # (theirs, or an admin's to open: not shared)
             return None
         there, entry, view = found
-        return sharing.SharedEntry(entry, view, functools.partial(detail_in, there, sid, view))
+        return sharing.SharedEntry(entry, view, functools.partial(detail_in, there, sid, view, sees_figures(request)))
 
-    def detail_in(there: Space, sid: str, view: sharing.Access) -> dict:
-        """A meeting of another space's as its own routes answer somebody it is shared with."""
+    def detail_in(there: Space, sid: str, view: sharing.Access, figures: bool = False) -> dict:
+        """A meeting of another space's as its own routes answer somebody it is shared with
+        (``figures``: whether they are shown how much each person spoke, sees_figures)."""
         if peers is None:
             raise NotFound(f"unknown session {sid}")
-        return peers(there).state.detail(there.app.library.require(sid), view)
+        return peers(there).state.detail(there.app.library.require(sid), view, figures)
 
     # -- agents (MCP, agents.py) ---------------------------------------------------------------
 
     def agent_hooks(request: Request | None = None) -> agents.Hooks:
         """What the agents' tools take from the server; signed in, for the person a request is
-        from, whose agents read the meetings shared with them too (and change none of those)."""
+        from, whose agents read the meetings shared with them too (and change none of those), and
+        are told how much each person spoke where that person may be (sees_figures)."""
         shared = functools.cache(lambda: shared_entries(request)) if request is not None else (lambda: [])
+        figures = functools.cache(lambda: sees_figures(request))
         return agents.Hooks(
-            detail=lambda entry: ui_detail(entry),
+            detail=lambda entry: ui_detail(entry, figures=figures()),
             search=lambda query, limit: search_entries([*lib.entries(), *shared()], query, limit=limit),
             name_voice=lambda sid, number, name, remember: name_voice(sid, number, name, remember, by_agent=True),
             transcribe=lambda entry, model: submit_jobs(entry, {"model": model} if model else {}),
@@ -1932,7 +1981,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(body, dict) or not isinstance(body.get("title"), str):
             raise BadInput("expected {\"title\": \"...\"}")
         await run_in_threadpool(lib.rename, sid, body["title"])
-        return ui_detail(entry_or_404(sid), shared_of(request))
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
 
     @api.delete("/ui/api/sessions/{sid}")
     def ui_delete(sid: str, request: Request):
@@ -1993,7 +2042,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(body.get("e"), list):
             raise BadInput('expected the lines\' end times, "e"')
         await run_in_threadpool(app.correct_speakers, sid, rid, body.get("lines"), body.get("s"), to, body["e"])
-        return ui_detail(entry_or_404(sid))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
 
     def voice_of(entry: Entry, voice: str) -> int:
         if not (voice.isascii() and voice.isdigit() and len(voice) <= 10) or int(voice) not in entry.voice_ids():
@@ -2020,7 +2069,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if remember and view is not None:
             return error(403, "a voice goes into the voice library of the meeting's owner, who alone remembers it")
         await run_in_threadpool(name_voice, sid, number, name, remember, False, view is not None)
-        return ui_detail(entry_or_404(sid), view)
+        return ui_detail(entry_or_404(sid), view, sees_figures(request))
 
     def name_voice(sid: str, number: int, name: str, remember: bool, by_agent: bool = False, alone: bool = False,
                    source: str | None = None, person_id: str | None = None, confirmed: bool = False) -> str:
@@ -2071,7 +2120,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         await run_in_threadpool(lib.clear_voice_name, sid, number)
         if view is None:
             app.queue_pictures(sid)
-        return ui_detail(entry_or_404(sid), view)
+        return ui_detail(entry_or_404(sid), view, sees_figures(request))
 
     @api.post("/ui/api/sessions/{sid}/voices/{voice}/suggestion")
     async def ui_suggestion(sid: str, voice: str, request: Request):
@@ -2108,7 +2157,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         else:
             await run_in_threadpool(lib.reject_voice_name, sid, number, name)
         app.queue_pictures(sid)
-        return ui_detail(entry_or_404(sid))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
 
     @api.post("/ui/api/sessions/{sid}/who")
     async def ui_who(sid: str):
@@ -2168,11 +2217,11 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return Response(image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @api.delete("/ui/api/sessions/{sid}/screen/{rid}")
-    async def ui_screen_delete(sid: str, rid: str):
+    async def ui_screen_delete(sid: str, rid: str, request: Request):
         """Deletes the picture kept of a recording (what was read from it stays)."""
         entry_or_404(sid)
         await run_in_threadpool(lib.drop_screen, sid, rid)
-        return ui_detail(entry_or_404(sid))
+        return ui_detail(entry_or_404(sid), figures=sees_figures(request))
 
     @api.post("/ui/api/sessions/{sid}/slides")
     def ui_slides(sid: str, recording: str | None = None):
@@ -2226,7 +2275,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         if not isinstance(done, bool):
             raise BadInput('expected {"done": true} or {"done": false}')
         await run_in_threadpool(lib.mark_action, sid, action, done)
-        return ui_detail(entry_or_404(sid), shared_of(request))
+        return ui_detail(entry_or_404(sid), shared_of(request), sees_figures(request))
 
     @api.post("/ui/api/sessions/{sid}/transcribe")
     async def ui_transcribe(sid: str, request: Request):
@@ -2270,15 +2319,17 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
 
     @api.get("/ui/api/sessions/{sid}/export.{ext}")
-    def ui_export(sid: str, ext: str, recording: str | None = None, download: int = 1):
+    def ui_export(sid: str, ext: str, request: Request, recording: str | None = None, download: int = 1):
         entry = entry_or_404(sid)
         s = entry.session
         base = fmt.safe_filename(s.get("title", ""), entry.id)
         names, limitations = entry.model_names(), entry.limitations()
+        # Who spoke how much heads the Markdown and the text, for those shown it (sees_figures).
+        figures = entry.statistics(talk_over=False) if ext in ("md", "txt") and sees_figures(request) else None
         if ext == "md":
-            body, media, filename = fmt.session_markdown(s, True, names, limitations, entry.statistics(talk_over=False)), "text/markdown", f"{base}.md"
+            body, media, filename = fmt.session_markdown(s, True, names, limitations, figures), "text/markdown", f"{base}.md"
         elif ext == "txt":
-            body, media, filename = fmt.session_text(s, names, limitations, entry.statistics(talk_over=False)), "text/plain", f"{base}.txt"
+            body, media, filename = fmt.session_text(s, names, limitations, figures), "text/plain", f"{base}.txt"
         elif ext == "srt":
             recs = s.get("recordings", [])
             rec = entry.recording(recording) if recording else next((r for r in recs if r.get("transcript")), recs[0] if recs else None)

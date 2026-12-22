@@ -884,7 +884,9 @@ def shared(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | 
     with a token that names it, and her agent token sees it by her groups at Keycloak (within the
     minute the server keeps them). Taken back, it is not there for grace (404). Mallory gets
     nothing of it anywhere. Ada, an admin, opens a meeting of grace's: grace's answer shows it
-    (adminOpens), and ada's doesn't. Everything the check makes is deleted at the end."""
+    (adminOpens), and ada's doesn't. How much each person spoke is in ada's answers alone, the
+    admin's: not in grace's, neither for ada's meeting nor for her own. Everything the check makes
+    is deleted at the end."""
     run = secrets.token_hex(3)
     ui = {"X-AudioCool": "1"}
 
@@ -976,6 +978,8 @@ def shared(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | 
         check(status == 200 and seen.get("role") == "viewer" and seen.get("mayEdit") is False and seen.get("mayManage") is False
               and "country" in words(hers).lower() and "adminOpens" not in hers and hers.get("folder") is None,
               f"grace reads it and its words, as a viewer, without what is its owner's alone ({status}: {seen.get('role')})")
+        check(status == 200 and "statistics" not in hers and "talkover" not in hers,
+              f"... nor how much each person spoke, which is for admins ({status}: {sorted(k for k in ('statistics', 'talkover') if k in hers)})")
         recording = (((hers.get("session") or {}).get("recordings") or [{}])[0]).get("id", "r1")
         status, _, sound = browsers["grace"].one(app + f"{there}/audio/{recording}", headers=ui)
         check(status in (200, 206) and len(sound) > 1000, f"... and its sound ({status}, {len(sound)} characters)")
@@ -1088,12 +1092,15 @@ def shared(app: str, browsers: dict[str, "Browser"], cli: Callable[[str], str | 
         seen = hers.get("access") or {}
         check(status == 200 and seen.get("role") == "admin" and seen.get("mayEdit") is False and "adminOpens" not in hers,
               f"ada opens it as an admin, and her answer has no adminOpens ({status}: {seen.get('role')})")
+        check(status == 200 and "statistics" in hers and "talkover" in hers, f"... and has how much each person spoke ({status})")
         status, said = page("ada", f"/ui/api/shared/{key}/{own}", "PATCH", {"title": f"Ada's {run}"})
         check(status == 403, f"... and can't change what is in it ({status})")
         status, mine = page("grace", f"/ui/api/sessions/{own}")
         opens = mine.get("adminOpens") or []
         check(status == 200 and any(o.get("subject") == ada and o.get("username") == "ada" for o in opens),
               f"grace's answer for it says ada opened it ({status}: {[o.get('username') for o in opens]})")
+        check(status == 200 and "statistics" not in mine and "talkover" not in mine,
+              f"... and not how much each person spoke in her own meeting: she is no admin ({status})")
     finally:
         for who, what in (("ada", made.get("ada")), ("grace", made.get("grace"))):
             if what:

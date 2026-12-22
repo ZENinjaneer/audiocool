@@ -249,7 +249,11 @@ person started to speak while somebody else was in the middle of speaking, how o
 stopped or they did, how often they were louder than their own usual level, and how often somebody
 else started while they spoke. The transcript has a mark at each of those places that shows what
 both of them said then. It gives the facts only: whether it was called for is for whoever reads
-the words to judge ([Talking at once](../desktop/README.md#talking-at-once)).
+the words to judge ([Talking at once](../desktop/README.md#talking-at-once)). On a server people
+sign in to, the Stats tab, each speaker's share of the speaking and these marks are for its admins
+alone, whoever's the meeting is, so that nobody makes a contest of them; the others read the
+transcript and the names without the figures, and the desktop app on your own computer shows them
+all to you ([Each person's space](../desktop/README.md#each-persons-space)).
 
 The desktop can also be a server a team signs in to through its provider, Keycloak for one
 ([Signing in with a provider](../desktop/README.md#signing-in-with-a-provider)). Each person then
