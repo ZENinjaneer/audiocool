@@ -513,6 +513,9 @@ class Teams:
         #: puts nothing into its library meanwhile (the server's Spaces.team_closing, given by
         #: routes). None, and nothing waits on it.
         self.closing: Callable[[str], Any] | None = None
+        #: Removes the library of a team that has been deleted, which has no meetings (the
+        #: server's Spaces.drop_team_library, given by routes). None, and nothing is removed.
+        self.drop_library: Callable[[str], Any] | None = None
         self._looked: dict[str, tuple[float, Team | None]] = {}  # lookup's answers, by id
         self._mine: dict[tuple, tuple[float, tuple[Team, ...]]] = {}  # teams_of's, by subject and token groups
         self._forgot = 0  # how many times they have been forgotten (forget_teams)
@@ -682,7 +685,8 @@ class Teams:
 
     def delete(self, identity: Identity, team_id: Any) -> None:
         """Deletes a team, with its owners group: admins only, and only once the team's library
-        has no meetings (meetings_of), which would be nobody's to reach."""
+        has no meetings (meetings_of), which would be nobody's to reach; its library, empty, goes
+        with it (drop_library)."""
         team = self._team(team_id)
         with self._lock(team.id):
             caller = self._caller(identity)
@@ -705,6 +709,11 @@ class Teams:
                                        "move them out or delete them first")
                 self._kc("DELETE", f"/groups/{team.id}", ok=(204,), missing="no such team")
             log.info("Teams: %s deleted the team %s", caller.username, team.path)
+            if self.drop_library is not None:
+                try:
+                    self.drop_library(team.id)
+                except Exception:  # noqa: BLE001 - the team is deleted all the same; its empty library goes at the next look
+                    log.exception("Teams: the library of the deleted team %s couldn't be removed", team.path)
             try:
                 self._drop_shares(team.path)
             except TeamsError as e:
@@ -1283,6 +1292,7 @@ def routes(api: Any, teams: Teams, spaces: Any = None) -> None:
         teams.drop_shares = getattr(spaces, "drop_group_shares", None)
         teams.meetings_of = getattr(spaces, "team_meetings", None)
         teams.closing = getattr(spaces, "team_closing", None)
+        teams.drop_library = getattr(spaces, "drop_team_library", None)
     limiter = anyio.CapacityLimiter(WORKERS)
 
     async def answer(request: Request, work: Callable[..., Any], *args: Any, status: int = 200) -> Response:

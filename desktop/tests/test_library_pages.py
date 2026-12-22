@@ -367,3 +367,16 @@ def test_the_functions_taken_out_here_are_each_the_only_one_of_their_name():
             assert len(re.findall(rf"\bfunction\s+{name}\s*\(", source)) == 1, f"{script}: {name}"
         for name in {name_of(s) for s in starts if s.startswith("const ")}:
             assert len(re.findall(rf"\bconst\s+{name}\s*=", source)) == 1, f"{script}: {name}"
+
+
+def test_a_menu_opened_near_the_windows_edge_is_kept_inside_it():
+    app = (STATIC / "app.js").read_text()
+    # (A menu 360 px wide opened at 1000 px in a window 1280 px wide, as the Library's Move to…
+    # is; one inside already; one past the left edge; one wider than the window.)
+    program = (f"'use strict';\n{declaration(app, 'function intoView(')}\n"
+               "process.stdout.write(JSON.stringify([intoView(1000, 1360, 1280), intoView(400, 760, 1280), intoView(-20, 300, 1280), intoView(100, 1500, 1280)]));")
+    out = subprocess.run([NODE, "-e", program], capture_output=True, text=True, timeout=60, check=True)
+    assert json.loads(out.stdout) == [-88, 0, 28, -92]
+    # Each menu is moved so as it opens.
+    assert "pop.hidden = !pop.hidden;\n      if (!pop.hidden) keepInside(pop);" in app
+

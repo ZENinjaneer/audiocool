@@ -268,11 +268,18 @@ def main(argv: list[str] | None = None) -> int:
     # (and stops the summary model's server, which would otherwise keep its GPU memory).
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
+        served = create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
+                            certificate=cert if args.https_self_signed else None, verifier=verifier,
+                            **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
+                                "tokens_lapse_days": lapse, "teams": teams, "signups": signups} if verifier is not None else {}))
+        if teams is not None:
+            from .spaces import Spaces
+
+            # The empty libraries of teams that went while the server was down, or at the provider
+            # itself, go as it starts (and each time an admin lists the libraries).
+            Spaces.of_app(app).drop_gone_teams_soon()
         uvicorn.run(
-            create_app(app, port=args.port, remote_ui=args.remote_ui, hosts=args.allow_host, https=cert is not None,
-                       certificate=cert if args.https_self_signed else None, verifier=verifier,
-                       **({"trusted_proxies": trusted_proxies, "public_address": public_address, "signout": signout,
-                           "tokens_lapse_days": lapse, "teams": teams, "signups": signups} if verifier is not None else {})),
+            served,
             host=args.host, port=args.port, log_level="warning", access_log=False,
             # Signed in, what a proxy says of where a request came from is believed only as
             # AUDIOCOOL_TRUSTED_PROXIES says (server.py), not as uvicorn would on its own.

@@ -1168,7 +1168,11 @@ Keycloak can't be asked, as its library last knew it); a team that is gone reach
 team made again under its name is another team, which reaches nothing of the old one's library.
 A team is deleted only once its library has no meetings, and not while a meeting is being put
 into it (409, "try again shortly"); meanwhile nothing is put into a team that is being deleted
-(409 "that team is being deleted just now"). A refused request makes no library.
+(409 "that team is being deleted just now"). A refused request makes no library. A team deleted
+in the app takes its library, empty, with it. The empty library of a team that has gone at
+Keycloak itself (deleted in its console, say) goes when the server starts and whenever an admin
+lists the libraries; one that still has meetings stays, listed for the admins with its team's
+`path` null, for them to open its meetings and move them out.
 
 A meeting moved keeps what is in it, its shares (but one with the person whose Library it goes
 into), the admins' openings of it and its finished jobs; one being recorded, with a job queued or
@@ -1224,7 +1228,7 @@ In the web UI's API, while teams are on (otherwise 404):
   after it was moved from your Library into a team's is a 404 there, and isn't made again (see
   `PUT /api/v1/sessions/{id}`).
 - `GET /ui/api/admin/accounts` lists the teams' libraries apart, `"teams": [{"key", "team":
-  {"id", "name", "path"}, "createdAt", "sessions"}]`, and `/ui/api/admin/accounts/{key}/sessions`
+  {"id", "name", "path"}, "createdAt", "sessions"}]` (`path` null for a team that has gone), and `/ui/api/admin/accounts/{key}/sessions`
   takes a team library's key too.
 
 ### Sign-up

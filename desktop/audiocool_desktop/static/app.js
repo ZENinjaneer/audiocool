@@ -180,12 +180,27 @@
   function closeMenus(except) {
     $$('.menu-pop').forEach((m) => { if (m !== except) m.hidden = true; });
   }
+  /** How far a menu that spans ``left`` to ``right`` (px) is moved sideways to be inside a window
+   * ``width`` wide, 8 px from its edges: one opened from a button near the right edge (the
+   * Library's Move to…, at 1280 px) is moved left, and none further than its own left edge
+   * allows. 0 for one that is inside already. */
+  function intoView(left, right, width) {
+    if (right > width - 8) return Math.round(Math.max(width - 8 - right, 8 - left));
+    return left < 8 ? Math.round(8 - left) : 0;
+  }
+  /** Moves a menu just opened inside the window (intoView). */
+  function keepInside(pop) {
+    pop.style.transform = '';
+    const r = pop.getBoundingClientRect(), by = intoView(r.left, r.right, document.documentElement.clientWidth);
+    if (by) pop.style.transform = `translateX(${by}px)`;
+  }
   document.addEventListener('click', (e) => {
     const toggle = e.target.closest('[data-menu]');
     if (toggle) {
       const pop = toggle.parentElement.querySelector('.menu-pop');
       closeMenus(pop);
       pop.hidden = !pop.hidden;
+      if (!pop.hidden) keepInside(pop);
       e.stopPropagation();
       return;
     }

@@ -3021,8 +3021,13 @@ def signed_in_routes(api: FastAPI, spaces: Spaces, build, teams=None, signups=No
     def admin_accounts(request: Request):
         """Everybody's space: whose it is (the names they signed in with lately), when they
         were first and last here, and whether an agent may use it; and the teams' libraries
-        (``teams``: each one's team and how many meetings it has, nothing of what they are)."""
-        return refused(request) or {"accounts": spaces.accounts(), "teams": spaces.team_accounts()}
+        (``teams``: each one's team and how many meetings it has, nothing of what they are).
+        The libraries with no meetings of teams that are gone are removed first
+        (Spaces.drop_gone_teams); one with meetings is listed, for them to be moved out."""
+        if (no := refused(request)) is not None:
+            return no
+        spaces.drop_gone_teams()
+        return {"accounts": spaces.accounts(), "teams": spaces.team_accounts()}
 
     @api.post("/ui/api/admin/accounts/{key}/pairing")
     def admin_reset_pairing(key: str, request: Request):

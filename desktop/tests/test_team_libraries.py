@@ -1026,3 +1026,30 @@ def test_the_voice_on_the_microphone_keeps_its_recorders_name_wherever_its_meeti
     assert on_the_microphone(key(CAROL)) == "Ada L."
     assert server.ui(CO_OWNER, "PUT", "/settings", json={"yourName": "Carol Example"}).status_code == 200
     assert on_the_microphone(key(CAROL)) == "Ada L."
+
+
+def test_a_deleted_teams_library_goes_with_it(server, env, kc, t):
+    team = team_of(t, kc)["id"]
+    teams_module.routes(FastAPI(), t, server.spaces)
+    library = server.spaces.team_space(ISSUER, teams_module.Team(team, "research", PARENT + "/Research"))
+    assert library.home.exists() and library.library.exists()
+    assert t.delete(who(kc, "ada"), team) is None
+    assert server.spaces.get(library.key) is None and not library.home.exists() and not library.library.exists()
+    assert server.ui(BOSS, "GET", "/admin/accounts").json()["teams"] == []
+
+
+def test_the_empty_libraries_of_teams_gone_at_the_provider_go_and_one_with_meetings_stays_for_the_admins(server, env, here):
+    server.sync(ADA)
+    env.wait_jobs()
+    moved(server, OWNER, SID, to=into())
+    design = server.spaces.team_space(ISSUER, here.teams[DESIGN_ID])
+    # Both teams deleted at the provider itself: the one with a meeting is listed, its team gone,
+    # and the other is neither listed nor on disk.
+    del here.teams[RESEARCH_ID], here.teams[DESIGN_ID]
+    listed = server.ui(BOSS, "GET", "/admin/accounts").json()["teams"]
+    assert [(x["key"], x["team"]["path"], x["sessions"]) for x in listed] == [(TKEY, None, 1)]
+    assert server.spaces.get(DKEY) is None and not design.home.exists() and not design.library.exists()
+    # Its meeting is the admins' to move out, and then it goes too.
+    assert moved(server, BOSS, (TKEY, SID), to={"library": True})["results"][0]["ok"] is True
+    assert server.ui(BOSS, "GET", "/admin/accounts").json()["teams"] == []
+    assert server.spaces.get(TKEY) is None and not (env.home / SPACES / TKEY).exists()

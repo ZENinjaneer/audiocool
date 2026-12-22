@@ -542,9 +542,11 @@ class Spaces:
         return sorted((s.account(self.lapse_days) for s in self.people()), key=lambda a: ((a["username"] or "").casefold(), a["key"]))
 
     def team_accounts(self) -> list[dict]:
-        """For an admin: the teams' libraries, each with its key, its team as last known, when it
-        was made and how many meetings it has; nothing of what they are."""
-        found = [{"key": s.key, "team": {k: s.team.get(k) for k in ("id", "name", "path")}, "createdAt": s.profile.get("createdAt"),
+        """For an admin: the teams' libraries, each with its key, its team as it is now
+        (``team_now``: ``path`` None for a team that is gone, whose library is left for its
+        meetings to be moved out), when it was made and how many meetings it has; nothing of
+        what they are."""
+        found = [{"key": s.key, "team": self.team_now(s), "createdAt": s.profile.get("createdAt"),
                   "sessions": len(s.app.library.entries())} for s in self.teams()]
         return sorted(found, key=lambda a: ((a["team"]["name"] or "").casefold(), a["key"]))
 
@@ -630,6 +632,70 @@ class Spaces:
             if isinstance(team["path"], str) and team["path"].startswith("/") and sharing.on_team(groups, team["path"]):
                 found.append((space, team))
         return found
+
+    def drop_team_library(self, team_id: str) -> bool:
+        """Removes the library of the team of the id ``team_id``, a team that has gone (deleted
+        through the app, teams.Teams.delete, or found gone at the provider, ``drop_gone_teams``),
+        where it has no meetings: its space is forgotten and its folders go, so that it is
+        neither in the admins' list nor on disk. One with meetings stays, and its meetings are
+        an admin's to open and move out, as any team's. Whether one went. (Nothing is put into
+        it meanwhile: the caller has seen to that, ``team_closing``.)"""
+        dropped = False
+        for space in self.teams():
+            if (space.team or {}).get("id") != team_id or space.app.library.entries():
+                continue
+            with self._lock:
+                self._spaces.pop(space.key, None)
+                self.app._spaces.pop(space.key, None)
+            shutil.rmtree(space.library, ignore_errors=True)
+            shutil.rmtree(space.home, ignore_errors=True)
+            log.info("Removed the library of the team %s (%s), which has gone", (space.team or {}).get("path") or team_id, space.key)
+            dropped = True
+        return dropped
+
+    def drop_gone_teams(self) -> tuple[int, int]:
+        """Removes the libraries with no meetings of the teams the provider says are gone
+        (``team_lookup``: deleted at the provider itself, or before a team's library went with
+        it, ``drop_team_library``). One whose team can't be asked about stays, till the next
+        look. How many went, and how many teams couldn't be asked about."""
+        lookup, dropped, unsure = self.team_lookup, 0, 0
+        if lookup is None:
+            return 0, 0
+        for space in self.teams():
+            team_id = (space.team or {}).get("id")
+            if not isinstance(team_id, str) or space.app.library.entries():
+                continue
+            try:
+                if lookup(team_id) is not None:
+                    continue
+            except Exception as e:  # noqa: BLE001 - it can't be said: the library stays, till the next look
+                log.debug("The team %s can't be looked up now (%s): its empty library stays", team_id, e)
+                unsure += 1
+                continue
+            with self.team_closing(team_id) as free:
+                if free and self.drop_team_library(team_id):
+                    dropped += 1
+        return dropped, unsure
+
+    def drop_gone_teams_soon(self, tries: int = 10, wait: float = 30.0) -> threading.Thread:
+        """``drop_gone_teams`` in a thread of its own, at the server's start: again after ``wait``
+        seconds while some team can't be asked about, ``tries`` times at most. (An admin's list of
+        the libraries looks again each time, GET /ui/api/admin/accounts.)"""
+
+        def run() -> None:
+            for attempt in range(tries):
+                try:
+                    if not self.drop_gone_teams()[1]:
+                        return
+                except Exception:  # noqa: BLE001 - a look that failed stops nothing
+                    log.exception("The libraries of teams that have gone couldn't be looked at")
+                    return
+                if attempt + 1 < tries:
+                    time.sleep(wait)
+
+        thread = threading.Thread(target=run, name="gone-teams", daemon=True)
+        thread.start()
+        return thread
 
     def team_meetings(self, team_id: str) -> int:
         """How many meetings the library of the team of the id ``team_id`` has (0 where it has
