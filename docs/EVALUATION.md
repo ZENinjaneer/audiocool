@@ -78,7 +78,7 @@ fixed code.
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way, voices that sound different |
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only. | CC BY 4.0 | Talking at once |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
-| [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them. | CC BY 4.0 | Word timing |
+| [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once. | CC BY 4.0 | Word timing, word times against boundaries known from the signal |
 | [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
 | [OpenSLR 28](https://www.openslr.org/28/), room impulse responses and noises (`RIRS_NOISES`) | Impulse responses measured in about twenty real rooms (211 of them, from the AIR, RWCP and REVERB 2014 databases) and noises (MUSAN's point-source noises, from Freesound, and the rooms' isotropic noises), laid over AMI's meetings. | Apache 2.0; the point-source noises come from MUSAN (CC BY 4.0), and the `LICENSE` beside them says each was marked public domain on Freesound | A voice heard another way, voices that sound different |
 | `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, the one test that runs a real model, and voices that sound different (the band of speech cut into short stretches) |
@@ -630,8 +630,156 @@ Pandemonium and Nemotron 3.5. Using Cohere's own times in the app would add `tor
 Cohere environment, which Transformers' alignment needs.
 
 **Marks.** Agent-run, 22-23 December 2026, on one RTX A5000. People's reference (AMI's transcripts;
-its word times were made by machine). Not agent-checked, not person-checked. The scripts and every
-run's output are kept outside this repository.
+its word times were made by machine).
+
+Agent-checked, 23 December 2026, by a second agent that was kept from this entry, from the first
+one's figures, tables and logs and from its scoring scripts, and was told what each row is but not
+how it scored. It scored the kept transcripts of every row three ways. Its own scorer, calling
+MeetEval directly, gave every pooled figure within 0.03 points of the table's; most of the
+difference is one word of EN2002b to which AMI gives 13 s, which the two scorers place differently,
+and no other recording differs by more than 6 errors. The harness's scorer, run again by it, gave
+every figure and every recording's count of errors exactly. A score that uses no word times kept the
+order (19.10 % for the hybrid as it is, 18.44 % with Cohere's own times, 17.54 % with Cohere
+aligning SE-DiCoW's words too). With its own paired bootstrap and an exact sign test, Cohere's own
+times against Qwen3's aligner came to 0.56 points lower (0.41 to 0.68) and 1.40 lower with wrong
+speakers (1.01 to 1.76), lower on 12 of 12 recordings (p = 0.0005); the sign and the verdict held
+with collars of 2 s and 10 s, with every filler left in, with the mean of the recordings' rates in
+place of the pooled one, and with each recording left out in turn. Its own matching of word times to
+AMI's gave the held-out timing shares within 1.6 points of this entry's, in the same order.
+
+It also compared the files. The hybrid's run here wrote the diarizer's turns, the chunks, Cohere's
+texts and SE-DiCoW's segments of the 13 December run exactly, and the same transcripts, word for
+word. Both timing passes timed that text, on all 22 recordings. Every variant keeps the same 5,181
+segments and 31,888 words of SE-DiCoW held out, so only Cohere's words differ: with its own times
+514 are in the hybrid as it is and not in the variant, and 285 the other way, short common words.
+From the files' times, the setting for Cohere's alignment was chosen on the development meetings
+before any held-out transcript with the new times existed; FuseAlign's was chosen while the held-out
+transcripts with Cohere's times were being written, before its own.
+
+What the check found against the entry: the 12 held-out recordings are of four groups of people,
+three meetings each, so intervals drawn over recordings are probably too narrow, and nothing better
+can be made from four groups; the comparisons are not corrected for their number; and Nemotron 3.5's
+transcript of EN2002c, a held-out meeting, is from a trial run made before its development runs,
+which the rows with Nemotron 3.5's words or speakers carry.
+
+Not person-checked. The scripts and every run's output, the check's included, are kept outside this
+repository.
+
+### Word times against boundaries known from the signal
+
+**Question.** [Word times and other speech models for the
+hybrid](#word-times-and-other-speech-models-for-the-hybrid) compared three ways of timing the
+hybrid's words with AMI's word times, which a machine aligner made. This entry asks how close the
+same three come to boundaries known from the signal itself:
+the start of the first word and the end of the last word of an utterance placed at a known sample
+with digital silence around it. It asks it for one voice at a time and for two voices at once.
+
+**Data.** LibriSpeech `test-clean` (CC BY 4.0, <https://www.openslr.org/12>; not in this
+repository): read English, one reader at a time, close microphone. Of its utterances 4 to 20 s
+long, sorted by id, 240 at even spacing (all 40 readers) for the first part; for the second, 240
+more from 16 readers, as 120 pairs of two different readers. The choice was fixed by position in
+the list before anything ran. LibriSpeech may be in the training data of some of these models;
+that was not checked.
+
+**Method.** The truth is a rule on each clean file: in 10 ms frames, speech is a frame within
+35 dB of the file's loudest frame and at least 12 dB over its floor (the quietest 5 % of frames),
+three frames in a row. A second rule (45 dB, 6 dB) says how sure that is: a boundary is "sure"
+where the two rules agree within 20 ms and neither is within 50 ms of the file's edge. That left
+115 of 240 starts and 81 of 240 ends sure in the first part, 138 and 86 in the second. Every
+figure is given over all boundaries and over the sure ones. Twenty boundaries were read frame by
+frame before any system ran: the sure ones are a jump of 10 to 30 dB within one or two frames; the
+unsure ones a sound dying away, a breath or noise before the speech, or a noisy file.
+
+- One voice: the 240 utterances in list order in four recordings of about ten minutes, with digital
+  silence of 0.3, 0.6, 1.0 and 2.0 s in turn between them.
+- Two voices: four recordings of six to eight minutes, four readers and 30 pairs each. In a pair
+  the second utterance's speech starts 1, 2 or 3 s before the first one's ends, and the two clean
+  signals are added sample by sample. This is a synthetic mix with no room in it.
+
+The hybrid at `8051993` ran on each recording on one RTX A5000 (H0: Qwen3-ForcedAligner for
+Cohere Transcribe's words, SE-DiCoW's words sharing each segment's span by length). As in the
+earlier entry, the app's own code then rebuilt the transcript from that run's files with Cohere
+Transcribe's own word times (H1) or FuseAlign multilingual v2's (H3) for Cohere's words, and with
+SE-DiCoW's words aligned over each segment's own span by the same model (H2 with Cohere, H4 with
+FuseAlign). Settings were those of the earlier entry; nothing was tuned. Fed the run's own aligner
+output, the rebuild gave the run's transcripts word for word.
+
+A boundary counts when the transcript has the utterance's first (last) word right, as a single
+token, by an edit-distance alignment of the harness's normalized tokens; with two voices each
+utterance is matched within the transcript voice that has most of its words. The error is the
+word's start (end) minus the truth. Paired intervals are 95 % bootstrap intervals over utterances
+(over pairs in the second part), 10,000 resamples. The plan with these rules was written before
+any system ran.
+
+**Result.** One voice at a time, 231 starts and 234 ends counted for each system (all boundaries /
+sure ones):
+
+| | starts: median error | within 20 ms | within 50 ms | within 100 ms | ends: median error | within 20 ms | within 50 ms | within 100 ms |
+|---|---|---|---|---|---|---|---|---|
+| H0, Qwen3's aligner | 35 / 33 ms | 34.6 / 31.9 % | 63.2 / 65.5 % | 84.4 / 92.9 % | 47 / 28 ms | 28.6 / 38.5 % | 53.4 / 74.4 % | 80.3 / 96.2 % |
+| H1, Cohere's own times | 26 / 26 ms | 30.3 / 28.3 % | 78.8 / 87.6 % | 86.1 / 95.6 % | 24 / 20 ms | 41.9 / 52.6 % | 74.4 / 94.9 % | 84.2 / 98.7 % |
+| H3, FuseAlign | 31 / 25 ms | 32.5 / 38.9 % | 75.3 / 85.8 % | 86.1 / 95.6 % | 29 / 18 ms | 37.2 / 56.4 % | 69.7 / 91.0 % | 82.5 / 97.4 % |
+
+On the same boundaries, the share within 50 ms is higher than H0's by 15.6 points for H1 (95 %
+interval 10.4 to 20.8) and 12.1 for H3 (6.5 to 17.7) at starts, and by 20.9 (15.4 to 26.9) and
+16.2 (10.3 to 22.2) at ends; over the sure boundaries by 22.1 and 20.4 at starts and 20.5 and 16.7
+at ends, every interval clear of zero. H1 is ahead of H3 by 3.5 points at starts (interval 0.0 to
+6.9) and 4.7 at ends (1.3 to 8.5); over the sure boundaries by 1.8 and 3.8, both intervals
+including zero. Within 20 ms the three are close and H0 is not behind at starts; within 100 ms
+they are level. Qwen3's aligner gives times in 80 ms steps, Cohere's in 10 ms, FuseAlign's in
+1 ms. The length of the silence made no steady difference. One boundary in 465 was an aligner's
+gross miss (H0, a first word 3.7 s early); three more were over 0.5 s off for every system alike,
+at unsure boundaries where the rule is wrong. Word error against LibriSpeech's transcripts: 1.29 %
+(H0), 1.26 % (H1, H3). The diarizer heard two voices at once for about 0.2 s in these one-voice
+recordings, and 64 of 5,613 words came from SE-DiCoW.
+
+Two voices at once (a synthetic mix with no room in it): 96 % of the transcript's words came from
+SE-DiCoW, because the join keeps whole every SE-DiCoW segment that touches an overlap and its
+segments here are whole utterances. So H1 and H3 differ from H0 at fewer than one boundary in
+twenty and their figures are H0's; this part measures SE-DiCoW's words shared by length (H0) against
+aligned (H2, H4). Median error, and share within 50 ms over all / sure boundaries:
+
+| | first utterance's start (outside the overlap) | second's start (inside) | first's end (inside) | second's end (outside) |
+|---|---|---|---|---|
+| H0 (H1 and H3 within 3.3 points) | 60.0 ms; 31.2 / 40.3 % | 70.0 ms; 18.2 / 19.7 % | 54.9 ms; 49.1 / 70.0 % | 65.0 ms; 40.4 / 57.5 % |
+| H2, Cohere aligns SE-DiCoW's words | 15.0 ms; 90.1 / 95.2 % | 47.6 ms; 54.5 / 66.7 % | 85.0 ms; 33.3 / 42.5 % | 25.0 ms; 70.2 / 90.0 % |
+| H4, FuseAlign aligns them | 27.0 ms; 79.3 / 87.1 % | 50.5 ms; 50.0 / 56.1 % | 39.0 ms; 60.2 / 72.5 % | 31.5 ms; 68.4 / 92.5 % |
+
+Sharing by length put starts a median 60 ms early and ends 50 to 62 ms late, and 8 % of the first
+starts and 5 % of the second ends more than 0.5 s off, most of them where SE-DiCoW wrote one
+segment across two utterances of a reader and the silence between. Aligning removed those (none
+over 0.5 s off outside the overlap). Against H0 on the same boundaries, within 50 ms: H2 +58.6
+points (interval 49.5 to 67.6) and H4 +47.7 (38.7 to 56.8) at first starts; +36.4 (27.3 to 45.5)
+and +31.8 (21.8 to 41.8) at second starts; +29.8 (19.3 to 40.4) and +28.1 (18.4 to 37.7) at second
+ends. At the first utterance's end, under the second voice, H2 was worse than H0 by 15.7 points
+(1.9 to 28.7), ending the word early (mean 106 ms), and H4 was 11.1 points better with an interval
+that includes zero (−0.9 to 23.1). H2 was ahead of H4 at first starts by 10.8 points (4.5 to
+17.1), H4 ahead of H2 at first ends by 26.9 (15.7 to 38.0); the other two kinds' intervals include
+zero. Word error against the four readers' transcripts: 4.15 % for H0, H1 and H2, 5.28 % for H3
+and H4; with wrong speakers counted 4.14 and 5.26 %. With FuseAlign's times 64 more of Cohere's
+words fell outside SE-DiCoW's kept segments and were written a second time.
+
+No run failed and no aligner fell back. FuseAlign found 12 of Cohere's words absent in the
+two-voice recordings and none with one voice.
+
+**What was not measured.** Boundaries inside an utterance: only first-word starts and last-word
+ends, which sit beside silence or beside one other voice. Anything but read speech from a close
+microphone; the overlaps are a sum of two clean signals, with no room, so the two-voice figures
+say nothing certain about a real meeting. The truth is an energy rule, not a person's mark: half
+the starts and two thirds of the ends are unsure by its own test, and on the sure ones every
+system's starts are about 12 ms before it and ends 21 to 31 ms after it, so the rule may sit a
+little inside the word and the shares within 20 ms depend on it most. The two-voice part does not
+test the aligner of Cohere's words. Boundaries marked by hand were not measured: every English set
+found with hand-marked word boundaries is non-commercial, paid or behind a registration (TIMIT and
+its NLTK sample, Buckeye, KED TIMIT, L2-ARCTIC) or could not be read (DoReCo's English set), and
+none was downloaded. Not measured either: Qwen3's aligner on SE-DiCoW's words, the new times
+inside the app, speed and memory.
+
+**Marks.** Agent-run, 23 December 2026, on one RTX A5000. The reference boundaries are a rule on
+the signal, not a person's marks; the transcripts are LibriSpeech's. The agent that ran it read
+twenty of the boundaries frame by frame, and the 22 boundaries some system had more than 0.5 s off
+(the 18 two-voice ones as a list, seven of them word by word). Not otherwise agent-checked, not
+person-checked. The scripts and every run's output are kept outside this repository.
 
 ### One speaker, on the desktop
 
