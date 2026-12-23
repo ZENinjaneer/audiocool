@@ -797,8 +797,38 @@ with one table microphone at one end. Whether the differences hold with the stre
 transcript does not cover cut out. Nothing was run twice.
 
 **Marks.** Agent-run, 23 December 2026, on one RTX A5000. People's reference (ICSI's transcripts;
-its word times were made by machine). Not agent-checked, not person-checked. The scripts and every
-run's output are kept outside this repository.
+its word times were made by machine).
+
+Agent-checked, 23 December 2026, by a second agent that was kept from this entry and from the first
+one's figures, logs and scoring scripts. With a scorer of its own, calling MeetEval directly, and
+the digit regions cut by the plan's rule as it read it, every row's figure with wrong speakers came
+within 0.02 points (254 of 264 meetings' counts the same, none more than 15 errors apart), the exact
+word error within 2 errors a meeting, and the by-order score within 0.07 points, where the two order
+words of the same start differently. Its paired comparisons gave the same differences and counts:
+Cohere's own times against Qwen3's aligner 0.33 points lower with wrong speakers on the headset mix
+(0.21 to 0.51) and 0.52 from the distant microphone, on 12 of 12, and 0.16 and 0.29 lower in exact
+word error, on 9 of 9, each with every meeting left out in turn. For FuseAlign against the aligner
+on the headset mix its interval includes zero too, though 10 of 12 meetings are lower (sign test p =
+0.039). With the digit regions kept the order is the same (13.35 % against 13.02 % on the headset
+mix, 19.94 % against 19.38 % from the distant microphone). Its own matching of word times to ICSI's
+gave the headset mix's shares within 1.5 points.
+
+It built the reference of the first and the last meeting again from the annotations: every word with
+a time of its own is the same in text and time but one, a word cut off that the reference keeps
+whole; words without a time of their own are placed differently (up to 6.2 s for one speaker of
+Bed006, a median of 10 to 19 ms in Bro027), and one pair of them is joined into one word. The hybrid
+rebuilt from its own files is the run's on all 24 recordings. The variants keep SE-DiCoW's words
+nearly, not exactly: of about 161,300 words, 29 or 30 are only in the hybrid as it is and up to 35
+only in a variant, and with SE-DiCoW's words aligned one word differs and some recordings' voices
+are numbered in another order, which the scores don't see. The timing passes timed the kept text;
+the plan was last changed 345 s before the first transcript existed, and no transcript file was
+changed after it was made. The distant channel is the one the rule names by the corpus's seating
+chart, its decoded audio the corpus's file sample for sample in the two meetings looked at, a
+different signal from the headset mix, not silent and not clipped.
+
+Not checked: the exact word error on the three largest meetings, the timing from the distant
+microphone, and the reference and audio of the other ten meetings. Not person-checked. The scripts
+and every run's output, the check's included, are kept outside this repository.
 
 ### Word times against boundaries known from the signal
 
@@ -910,11 +940,29 @@ its NLTK sample, Buckeye, KED TIMIT, L2-ARCTIC) or could not be read (DoReCo's E
 none was downloaded. Not measured either: Qwen3's aligner on SE-DiCoW's words, the new times
 inside the app, speed and memory.
 
-**Marks.** Agent-run, 23 December 2026, on one RTX A5000. The reference boundaries are a rule on
-the signal, not a person's marks; the transcripts are LibriSpeech's. The agent that ran it read
-twenty of the boundaries frame by frame, and the 22 boundaries some system had more than 0.5 s off
-(the 18 two-voice ones as a list, seven of them word by word). Not otherwise agent-checked, not
-person-checked. The scripts and every run's output are kept outside this repository.
+**Marks.** Agent-run, 23 December 2026, on one RTX A5000. The reference boundaries are a rule on the
+signal, not a person's marks; the transcripts are LibriSpeech's. The agent that ran it read twenty
+of the boundaries frame by frame, and the 22 boundaries some system had more than 0.5 s off (the 18
+two-voice ones as a list, seven of them word by word).
+
+Agent-checked, 23 December 2026, by a second agent that was kept from this entry and from the first
+one's figures and scoring scripts. It made the truth again from the clean files by the plan's two
+rules: every edge of the 480 utterances and every mark of sure or unsure is the list's, reading the
+floor's "quietest 5 %" as rounded to the nearest frame (rounded down, 12 utterances differ, by up to
+80 ms, and no figure moves by more than 5.5 points). The plan's rule gives the same utterances and
+pairs from the corpus. For every twelfth utterance and pair, 40 utterances, the clean file sits at
+the listed sample exactly: the one-voice recording equals it sample for sample, and the two-voice
+recording less its two clean files is zero. With its own matching it counted four more starts and
+three more ends with one voice (235 and 237), and every share within 50 ms came within 0.3 points of
+the table's with one voice and 1.4 with two. Its paired differences are the entry's: Cohere's own
+times against Qwen3's aligner 15.7 points higher at starts (10.6 to 21.3) and 20.7 at ends (15.2 to
+26.2); Cohere aligning SE-DiCoW's words 15.6 points worse at the first utterance's end (2.8 to 28.4)
+and better at the other three kinds; one interval differs in whether it reaches zero (Cohere's own
+times ahead of FuseAlign's at starts with one voice, 0.4 to 6.8 where the entry has 0.0 to 6.9).
+Word errors came out the same.
+
+Not person-checked. The scripts and every run's output, the check's included, are kept outside this
+repository.
 
 ### One speaker, on the desktop
 
