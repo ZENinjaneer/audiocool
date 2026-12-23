@@ -522,6 +522,117 @@ below the hybrid with wrong speakers as they were, and moved Pandemonium alone a
 in its favour against the two hybrids. Not person-checked. The scripts and every run's output
 are kept outside this repository.
 
+### Word times and other speech models for the hybrid
+
+**Question.** The hybrid times Cohere Transcribe's words with Qwen3-ForcedAligner. This entry asks
+whether it gives fewer wrong words, or fewer words to the wrong speaker, with Cohere Transcribe's
+own word times or with FuseAlign's. FuseAlign is the most accurate forced aligner after Cohere
+Transcribe on the two published timing benchmarks whose licence allows commercial use. The entry
+also asks how close each system's word times come to AMI's. And it asks whether NVIDIA's Nemotron
+3.5 Transcribe, alone or combined with the hybrid, or a word-by-word vote among three recognizers,
+does better. For each, it gives the time and GPU memory.
+
+**Data.** The recordings of [Meetings, on the desktop](#meetings-on-the-desktop) (AMI, CC BY 4.0,
+not in this repository): the four development meetings and the twelve held-out ones from the distant
+microphone, and the headset mix of six of the twelve. Each system got the 16 kHz samples the
+evaluation decoded. The references are AMI's own transcripts and AMI's word times. The word times
+were made by machine, in 10 ms steps, so the timing figures compare the systems with each other, not
+with boundaries marked by hand.
+
+**Method.** The hybrid at `8051993` was run again on one RTX A5000, each recording by itself as a
+job runs it ([The hybrid, as the app runs it](#the-hybrid-as-the-app-runs-it)). Each part wrote what
+the run of 13 December wrote: the diarizer's turns and probabilities, the chunks, Cohere
+Transcribe's 1,901 texts and SE-DiCoW's 19,762 segments, on all 22 recordings. Two more passes then
+timed the same text on the same GPU:
+
+- Cohere Transcribe 2.0 at the app's revision, with Transformers' own word alignment (10 ms steps).
+  The chunks were decoded again in the app's batches, with the alignment heads' output asked for;
+  every chunk's text came out the same as the run's. SE-DiCoW's segments were force-aligned with the
+  same model.
+- FuseAlign multilingual v2 (Zyphra, Apache 2.0, revision `4aec425`, its code at `3f11097`), which
+  predicts each word's start and end directly.
+
+The app's own code then built each variant from the run's files. The new times went where the
+aligner's output goes, so the app's checks, filler removal, lines and joining rules applied as
+before. Fed the run's own aligner output, the same code gave the run's transcripts word for word.
+One setting for each aligner was chosen on the development meetings, by the error that counts a word
+given to the wrong speaker: SE-DiCoW's segments aligned over their own span (widening them by 0.5 s
+scored 0.19 and 0.05 points higher). Nemotron 3.5 Transcribe ran in its 4-bit file (`IQ4_NL`,
+revision `cbd72f20`, OpenMDW 1.1) through NeMo-Speech.cpp 0.3.1, given the model card's instruction
+for who said what, with punctuation, and asked for word times and speakers.
+
+On the 24 GB card, NeMo-Speech.cpp's documented setting holds 29 minutes, and only 3 of the 22
+recordings are that short. Its batched path ran out of memory on the longest meeting (49.5 minutes)
+in three settings. So every recording ran with the experts of 2 of the decoder's 52 blocks in the
+computer's memory, which takes llama.cpp's own path. Each setting gave the same transcript twice.
+The documented one, on the three short meetings, gave 9 to 16 % other words at about the same word
+error.
+
+The vote is the harness's own: Cohere Transcribe alone, Nemotron 3.5 and Qwen3-ASR, a tie to Cohere
+(chosen on the development meetings). Scoring and intervals are those of [Meetings, on the
+desktop](#meetings-on-the-desktop), unchanged. For timing, each word that normalizes to one token is
+matched to AMI's by an edit distance over all the speakers' words in order of start, and counted
+when the start (or end) is within 20 or 50 ms of AMI's. Time is wall time on the GPU for each hour
+of audio, everything for a recording counted except decoding its file. GPU memory is nvidia-smi's
+peak.
+
+**Result.** Word error, and in brackets with a word given to the wrong speaker counted as an error
+too:
+
+| | Development (4) | Held out, distant (12) | Headset mix (6) |
+|---|---|---|---|
+| The hybrid as it is (Qwen3's aligner) | 19.61 % (24.98 %) | 14.18 % (17.69 %) | 8.59 % (9.75 %) |
+| with Pandemonium's speakers for Cohere's words (rule 5) | 19.62 % (24.56 %) | 14.18 % (17.48 %) | 8.59 % (9.68 %) |
+| Cohere Transcribe's own times for its words | 18.94 % (22.67 %) | 13.61 % (16.29 %) | 8.36 % (9.22 %) |
+| the same, and Cohere aligns SE-DiCoW's words | 18.88 % (22.67 %) | 13.60 % (16.30 %) | 8.37 % (9.22 %) |
+| FuseAlign's times for Cohere's words | 19.03 % (22.82 %) | 13.71 % (16.45 %) | 8.52 % (9.43 %) |
+| the same, and FuseAlign aligns SE-DiCoW's words | 18.99 % (22.84 %) | 13.71 % (16.46 %) | 8.53 % (9.43 %) |
+| Nemotron 3.5 Transcribe alone, its own speakers | 22.89 % (30.64 %) | 17.07 % (21.76 %) | 9.48 % (13.50 %) |
+| the hybrid with Nemotron 3.5's words in Cohere's place | 21.51 % (26.24 %) | 16.40 % (19.87 %) | 9.92 % (11.20 %) |
+| the hybrid's words with Nemotron 3.5's speakers | 19.64 % (25.95 %) | 14.20 % (18.64 %) | 8.59 % (12.24 %) |
+| the vote of Cohere alone, Nemotron 3.5 and Qwen3-ASR (no speakers) | 21.27 % | 15.99 % | 9.87 % |
+| the hybrid with the vote's words in Cohere's place | 19.54 % (24.87 %) | 14.06 % (17.64 %) | 8.37 % (9.60 %) |
+
+- Cohere Transcribe's own times, against Qwen3's aligner, held out: word error 0.56 points lower
+  (0.41 to 0.69), and with wrong speakers 1.40 lower (1.01 to 1.76), lower on all 12 meetings; on
+  the headset mix 0.23 and 0.52 lower, on all 6. Against the app's default with Pandemonium's
+  speakers, 1.19 points lower with wrong speakers (0.87 to 1.48). With these times, Pandemonium's
+  speakers changed nothing held out (16.30 % against 16.29 %). The words differ too: the joining
+  rules drop 221 more of Cohere's words where SE-DiCoW's are kept (23,551 against 23,330), so there
+  are fewer insertions.
+- FuseAlign's times, both aligning SE-DiCoW's words too, score 0.11 points worse than Cohere's on
+  word error (0.04 to 0.19) and 0.16 worse with wrong speakers (0.08 to 0.27), but their times are
+  closer to AMI's.
+- Word times, held out (headset mix in brackets). The share of words starting within 50 ms of AMI's
+  was 51.3 % (61.3 %) with Qwen3's aligner, and 67.8 % with Cohere's own times. With Cohere aligning
+  SE-DiCoW's words too it was 86.6 % (90.1 %), and with FuseAlign for both 89.7 % (92.1 %). Both
+  ends within 50 ms: 29.9 %, then 67.3 % and 70.8 %. Of Cohere's words, Qwen3's aligner put 64.1 %
+  within 50 ms, Cohere 90.8 % and FuseAlign 91.5 %. Of SE-DiCoW's, the app's sharing of each
+  segment's span by length puts 30.7 % there, Cohere 80.1 % and FuseAlign 87.0 %. Nemotron 3.5
+  alone: 62.2 % and 33.6 %.
+- Capitals and punctuation, held out: 6.4 % of the hybrid's words have a capital and 10.9 % end in
+  punctuation, since SE-DiCoW's words (45 % of them) have neither. Cohere alone has 12.3 % and 20.4
+  %, Nemotron 3.5 9.2 % and 27.6 %; the vote has none.
+- Time for each hour of audio over the 22 recordings: the hybrid 302 s, with a peak of 11.5 GB, in
+  the aligner. Without the aligner, with Cohere's own times, about 280 s and 8 GB, Cohere's pass
+  being the largest. With Cohere aligning SE-DiCoW's words too, about 324 s. With FuseAlign about
+  305 s, or 318 s with SE-DiCoW's words too, and it takes at most 4.2 GB itself. These four are sums
+  of the measured parts, not runs of a changed app. Nemotron 3.5 alone took 175 s, at 22.5 GB.
+
+**What was not measured.** None of the new times inside the app, whose code doesn't have them: the
+figures are the app's code run on the hybrid run's own files. Pandemonium wasn't run again; its
+words of 6 December gave rule 5, as in [Pandemonium's speakers for the
+hybrid](#pandemoniums-speakers-for-the-hybrid). Qwen3's aligner was not tried on SE-DiCoW's words,
+which the app times by length today. Nemotron 3.5 was not tried with other speaker counts in its
+instruction; it names four, and these meetings have four. Timing was not checked against boundaries
+marked by hand. There is one corpus, which is among the training data of SE-DiCoW, the diarizer,
+Pandemonium and Nemotron 3.5. Using Cohere's own times in the app would add `torchaudio` to its
+Cohere environment, which Transformers' alignment needs.
+
+**Marks.** Agent-run, 22-23 December 2026, on one RTX A5000. People's reference (AMI's transcripts;
+its word times were made by machine). Not agent-checked, not person-checked. The scripts and every
+run's output are kept outside this repository.
+
 ### One speaker, on the desktop
 
 Three TED talks of TED-LIUM's long-form test set, re-encoded the way the phone records. Over
