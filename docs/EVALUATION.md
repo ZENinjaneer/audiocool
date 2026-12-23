@@ -76,7 +76,7 @@ fixed code.
 |---|---|---|---|
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2 (the words, and for talking at once the dialogue acts too); for talking at once also each person's headset microphone (`Headset-0` to `-3`; in EN2002c `Headset-1` to `-3`). | CC BY 4.0 | Speech recognition in meetings, who said what, talking at once, known voices |
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way, voices that sound different |
-| [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only. | CC BY 4.0 | Talking at once |
+| [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only; for speech recognition, the audio of the 12 test meetings as well, as the mix of the headset microphones and one distant table microphone (D1). | CC BY 4.0 | Talking at once, speech recognition in meetings |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once. | CC BY 4.0 | Word timing, word times against boundaries known from the signal |
 | [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
@@ -664,6 +664,141 @@ which the rows with Nemotron 3.5's words or speakers carry.
 
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
+
+### Word times for the hybrid, repeated on the ICSI meetings
+
+**Question.** [Word times and other speech models for the
+hybrid](#word-times-and-other-speech-models-for-the-hybrid) found, on AMI, that Cohere Transcribe's
+own word times in place of Qwen3-ForcedAligner gave fewer wrong words and fewer words to the wrong
+speaker, that FuseAlign's did nearly as well, and that with either the word times came much closer
+to the corpus's. This entry asks whether that holds on meetings from another site, with another
+room, other microphones and more people, with every setting as it was on AMI and nothing tuned.
+
+**Data.** The [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/) (CC BY 4.0 for its
+signals, transcripts and the annotations used, by the site's own statement; no sign-up; not in this
+repository). The 12 test meetings of MRDA's split, a list fixed by other people: Bed006, Bed012,
+Bed016, Bmr001, Bmr010, Bmr018, Bmr022, Bmr028, Bro008, Bro014, Bro021 and Bro027, 34 to 73 minutes
+each, 10.5 hours, with 3 to 10 people. Each was taken twice: the mix of the headset microphones that
+the site offers, and one distant table microphone, the first of the four on the table (D1, `chanE`),
+by a rule fixed from the corpus's own documentation before anything was transcribed. Each system got
+the 16 kHz samples of the desktop's own decode. The references are ICSI's transcripts and ICSI's
+word times. Those times were made by a machine, by forced alignment on the close-talking channels,
+so the timing figures are agreement with another aligner, not accuracy.
+
+Three things about this data bear on the figures. Nemotron 3 Diarization's card lists ICSI among its
+training data, so the diarizer has very probably heard these meetings. No other part's card names
+ICSI as training data; Cohere Transcribe's and Qwen3-ForcedAligner's name no corpus, and FuseAlign's
+names only one, in Dutch, so for those three it is not stated. In 10 of the 12 meetings people read
+strings of digits aloud, 4,591 words that ICSI did not align; those regions are left out of the
+transcripts and the references alike, and every score was also made with them kept. And the distant
+channel does not lie on the timeline of ICSI's word times: measured on the audio alone, before any
+transcription, its sound is 46 to 60 ms earlier than a headset channel's in ten meetings, 83 ms
+earlier in one, and about 21 ms later in one.
+
+**Method.** The plan was written, with its time, before any recording was transcribed. The hybrid at
+`8051993` was run on one RTX A5000, each recording by itself as a job runs it, and the two timing
+passes and the app's own code then built each variant from the run's files, exactly as in [Word
+times and other speech models for the hybrid](#word-times-and-other-speech-models-for-the-hybrid):
+Cohere Transcribe's own word times or FuseAlign's where the aligner's output goes, and SE-DiCoW's
+segments aligned over their own span, the setting chosen on AMI's development meetings. Fed the
+run's own aligner output, the same code gave the run's transcripts word for word on all 24
+recordings. Pandemonium was run on every recording by the app's own worker, and rule 5 applied by
+the app's code. Nothing failed on any recording, and no setting was changed.
+
+One score could not be made as on AMI. The word error there is MeetEval's exact time-constrained
+score, whose cost grows with the number of speakers; given 16 GB it ran out of memory on three of
+the twelve meetings (those with 10, 8 and 7 people), in both sets. So word error is given exactly
+for the other nine, and for all twelve by the evaluation's second score, which lines the
+transcript's words up in order of start against every speaker's words merged in order of start. That
+second score counts a word as wrong for being out of order where people talk at once, so it moves
+with the word times; it is not the figure of the AMI entry. The plan fixed this before any
+transcript existed. tcpWER (a word given to the wrong speaker counted too), cpWER, the timing
+agreement and the intervals (paired bootstrap over the meetings, 95 %) are as on AMI. Paired
+comparisons on the exact score, and FuseAlign against Cohere's times, were added after the headset
+figures had been seen.
+
+**Result.** Word error exactly on nine meetings, then by order of start on all twelve, then with a
+word given to the wrong speaker counted (tcpWER) on all twelve:
+
+| | Headset mix: exact (9) | by order (12) | wrong speakers (12) | Distant: exact (9) | by order (12) | wrong speakers (12) |
+|---|---|---|---|---|---|---|
+| The hybrid as it is (Qwen3's aligner) | 11.03 % | 20.56 % | 13.05 % | 14.50 % | 23.48 % | 19.72 % |
+| with Pandemonium's speakers for Cohere's words (rule 5) | 11.03 % | 20.56 % | 13.03 % | 14.50 % | 23.49 % | 19.67 % |
+| Cohere Transcribe's own times for its words | 10.87 % | 20.39 % | 12.72 % | 14.20 % | 23.18 % | 19.20 % |
+| the same with rule 5 | 10.87 % | 20.39 % | 12.72 % | 14.20 % | 23.18 % | 19.17 % |
+| the same, and Cohere aligns SE-DiCoW's words | 10.77 % | 16.79 % | 12.68 % | 14.12 % | 20.16 % | 19.16 % |
+| the same with rule 5 | 10.77 % | 16.79 % | 12.68 % | 14.12 % | 20.16 % | 19.13 % |
+| FuseAlign's times for Cohere's words | 10.93 % | 20.45 % | 12.91 % | 14.15 % | 23.15 % | 19.17 % |
+| the same with rule 5 | 10.93 % | 20.45 % | 12.90 % | 14.15 % | 23.15 % | 19.15 % |
+| the same, and FuseAlign aligns SE-DiCoW's words | 10.90 % | 16.53 % | 12.91 % | 14.09 % | 19.81 % | 19.16 % |
+| the same with rule 5 | 10.90 % | 16.53 % | 12.90 % | 14.09 % | 19.81 % | 19.13 % |
+
+- Cohere Transcribe's own times, against Qwen3's aligner, were lower on every meeting of both sets,
+  by less than on AMI. With wrong speakers: 0.33 points lower on the headset mix (0.20 to 0.51) and
+  0.52 from the distant microphone (0.36 to 0.79), on all 12; AMI's were 0.52 and 1.40. Exact word
+  error: 0.16 lower (0.11 to 0.24) and 0.29 lower (0.20 to 0.46), on all 9.
+- FuseAlign's times, against Qwen3's aligner: from the distant microphone 0.55 points lower with
+  wrong speakers (0.34 to 0.90) and 0.34 lower in exact word error (0.20 to 0.63). On the headset
+  mix the differences are 0.14 and 0.10 lower, with intervals that include zero, so not shown; cpWER
+  is 0.21 lower (0.13 to 0.33). Against Cohere's own times FuseAlign's were 0.19 points worse with
+  wrong speakers on the headset mix (0.01 to 0.52), most of it in two meetings, and not shown to
+  differ from the distant microphone (0.03 lower, -0.12 to +0.03).
+- Having SE-DiCoW's words aligned as well writes the same words with the same voices. With Cohere it
+  scored 0.05 and 0.04 points lower with wrong speakers (0.02 to 0.08; 0.02 to 0.06) and 0.10 and
+  0.09 lower in exact word error (0.06 to 0.13; 0.05 to 0.11); with FuseAlign 0.00 on the headset
+  mix (-0.04 to +0.04) and 0.01 lower from the distant microphone (0.002 to 0.030). The 3.0 to 3.9
+  points it takes off the by-order score are the order of the words, not the words.
+- Rule 5 did next to nothing: with wrong speakers 0.02 points lower on the headset mix (-0.06 to
+  +0.01, not shown) and 0.04 lower from the distant microphone (0.02 to 0.07), against 0.21 on AMI.
+  With Cohere's own times it changed 0.00 and 0.02. It asked Pandemonium about 33,205 and 35,925 of
+  Cohere's words and changed the speaker of 160 and 172.
+- Word times, headset mix. The share of words starting within 50 ms of ICSI's was 33.0 % with
+  Qwen3's aligner, 36.5 % with Cohere's own times, 87.4 % with Cohere aligning SE-DiCoW's words too,
+  and with FuseAlign 36.5 % and 89.2 %. Both ends within 50 ms: 23.2 %, 28.7 %, 78.8 %, 28.7 % and
+  80.8 %. Of Cohere's words, Qwen3's aligner put 80.3 % within 50 ms, Cohere 91.0 % and FuseAlign
+  91.1 %, as on AMI. Of SE-DiCoW's, the app's sharing of each segment's span by length put 10.8 %
+  there (about 30 % on AMI), Cohere 85.8 % and FuseAlign 88.4 %. The whole transcript gains little
+  from timing Cohere's words alone because 71 % of the hybrid's words here are SE-DiCoW's, against
+  45 % on AMI.
+- Word times, distant microphone. As measured, 27.9 % of starts were within 50 ms with Qwen3's
+  aligner, 30.2 % with Cohere's own times and 66.4 % with SE-DiCoW's words aligned too; with
+  FuseAlign 31.4 % and 66.4 %. With each recording's measured offset taken off the transcript's
+  times: 29.3 %, 37.8 %, 77.7 %, 37.8 % and 80.5 %. Neither is exact: with the offset taken off, the
+  median start of the two systems that align every word is 12 to 40 ms late in the eleven meetings
+  where the channel is early, where on the headset mix it is within 4 ms. Aligning SE-DiCoW's words
+  adds 35 to 43 points either way. Within 20 ms, Cohere's own times against Qwen3's aligner are 1.5
+  points lower as measured (-3.6 to +1.1) and 7.4 higher with the offset taken off (5.3 to 10.0), so
+  that comparison is not settled from this microphone.
+- These meetings have more talk at once than AMI's. The diarizer heard two voices at once in 12.5 to
+  13.2 % of the time (6.2 to 6.5 % on AMI), the hybrid kept SE-DiCoW's words for 54 to 56 % of the
+  time (24 to 25 %), and SE-DiCoW's segments were twice as long (median 2.2 s against 1.1 to 1.4 s).
+  3.2 to 3.4 % of the hybrid's words have a capital and 5.5 to 5.6 % end in punctuation (6.4 % and
+  10.9 % on AMI).
+- What went wrong inside the runs. From the distant microphone Cohere Transcribe repeated one word
+  156 times in one 19-second chunk of Bmr001; the app's pipeline kept 35 of them with Qwen3's times,
+  9 with Cohere's and 1 with FuseAlign's. Qwen3's aligner fell back to estimated times in one chunk.
+  The diarizer gives at most eight voices and Bed016 has ten people; in Bmr018 from the distant
+  microphone it gave one person two voices, and 31.4 % of that meeting's words count as wrong with
+  speakers, against 10.6 % on the headset mix. The corpus's transcript stops 198 s before Bed016's
+  recording does and starts 82 s into Bed012's; what the systems wrote there counts as insertions
+  for every system alike.
+- Time for each hour of audio: the hybrid 288 s on both sets (302 s on AMI), with a peak of 11.5 GB
+  in the aligner. SE-DiCoW's part reached 10.5 GB on these longer meetings (6.8 GB on AMI). With
+  Cohere's own times about 277 s, or 312 to 313 s with SE-DiCoW's words too; with FuseAlign 289 to
+  290 s, or 299 to 300 s. These four are sums of the measured parts. Pandemonium took 54 to 55 s
+  more and up to 15.7 GB.
+
+**What was not measured.** The exact word error on Bed016, Bmr028 and Bro021, which the scorer could
+not compute in 16 GB. None of the new times inside the app: the figures are the app's code run on
+the hybrid run's own files. Timing against boundaries marked by hand; from the distant microphone
+its level is not established at all, for the offset above. Meetings the diarizer has not been
+trained on. Any other distant microphone, room or meeting: these are twelve meetings in one room,
+with one table microphone at one end. Whether the differences hold with the stretches that ICSI's
+transcript does not cover cut out. Nothing was run twice.
+
+**Marks.** Agent-run, 23 December 2026, on one RTX A5000. People's reference (ICSI's transcripts;
+its word times were made by machine). Not agent-checked, not person-checked. The scripts and every
+run's output are kept outside this repository.
 
 ### Word times against boundaries known from the signal
 
