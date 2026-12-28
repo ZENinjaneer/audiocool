@@ -78,7 +78,7 @@ fixed code.
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way, voices that sound different |
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only; for speech recognition, the audio of the 12 test meetings as well, as the mix of the headset microphones and one distant table microphone (D1). | CC BY 4.0 | Talking at once, speech recognition in meetings |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
-| [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once. | CC BY 4.0 | Word timing, word times against boundaries known from the signal |
+| [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once; then, by the same rules, the 1,278 other utterances of `test-clean` 4 to 20 s long and the 1,872 of `test-other`. | CC BY 4.0 | Word timing, word times against boundaries known from the signal and their repeat |
 | [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
 | [OpenSLR 28](https://www.openslr.org/28/), room impulse responses and noises (`RIRS_NOISES`) | Impulse responses measured in about twenty real rooms (211 of them, from the AIR, RWCP and REVERB 2014 databases) and noises (MUSAN's point-source noises, from Freesound, and the rooms' isotropic noises), laid over AMI's meetings. | Apache 2.0; the point-source noises come from MUSAN (CC BY 4.0), and the `LICENSE` beside them says each was marked public domain on Freesound | A voice heard another way, voices that sound different |
 | `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain | Live text, the one test that runs a real model, and voices that sound different (the band of speech cut into short stretches) |
@@ -963,6 +963,125 @@ Word errors came out the same.
 
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
+
+### Word times against known boundaries, repeated on the rest of test-clean and on test-other
+
+**Question.** [Word times against boundaries known from the
+signal](#word-times-against-boundaries-known-from-the-signal) found one result against timing
+SE-DiCoW's words with Cohere Transcribe (C): at the end of the first voice, while a second voice is
+still talking, C put 33.3 % of 108 ends within 50 ms of the signal's boundary and the engine as it
+is (A) 49.1 %. The other kinds of boundary favoured C, and with one voice at a time Cohere's own
+times for its own words (B) were ahead of A. The samples were small. This entry repeats the test,
+every rule unchanged, on several times as many utterances and on a second set of harder readers,
+to see whether that result holds, grows, gets smaller or goes away.
+
+**Data.** LibriSpeech (CC BY 4.0, <https://www.openslr.org/12>; not in this repository): read
+English from LibriVox's public-domain audiobooks, one reader at a time, close microphone. Set 1 is
+every utterance of `test-clean` 4 to 20 s long that the earlier test did not use (1,278 utterances,
+40 readers). Set 2 is every utterance of `test-other` 4 to 20 s long (1,872, 33 readers; the corpus
+says this speech was "automatically selected to be more "challenging" to recognize"), downloaded
+with its published checksum. Each reader's utterances were split by a rule fixed before anything
+ran: blocks of fifteen (the earlier test's unit) went to the two-voice part, four readers to a
+recording, and the rest to the one-voice part. That gave 480 pairs (2.0 h) and 318 single
+utterances (0.8 h) in set 1, and 780 pairs (3.1 h) and 312 utterances (0.8 h) in set 2. No model
+card lists either test part as training data: the diarizer's card lists LibriSpeech's training
+part, SE-DiCoW's lists LibriSpeech mixtures without saying which part, and Cohere's and Qwen3's name
+no corpus. That is the same for all three systems, which differ only in who times the words.
+
+**Method.** The same as the earlier entry. The truth is an energy rule on each clean file, and a
+boundary is "sure" where a second, looser rule agrees within 20 ms. In the one-voice part the
+utterances are placed with digital silence between them. In the two-voice part the second
+utterance's speech starts 1, 2 or 3 s before the first one's ends, and the two signals are added
+sample by sample, with no room in the mix. A is the hybrid at `8051993`, run on one RTX A5000. B
+and C were rebuilt from A's kept files by the app's own code: B retimes Cohere's words with
+Cohere's own times, and C also has Cohere time SE-DiCoW's words over each segment's span. Nothing
+was tuned. Before anything new was scored, the scoring was run on the earlier test's kept output
+and gave every one of its figures exactly. Paired differences in the share within 50 ms have two
+95 % bootstrap intervals, one over pairs (or utterances) and one over readers, since a reader's
+utterances share a voice. The plan fixed beforehand that the answer would come from set 1's new
+boundaries alone, judged on the interval over readers. It would read "holds" if that interval lay
+below zero and contained the earlier −15.7 points, "grows" or "smaller" if it lay wholly beyond or
+short of −15.7, and "gone" if it contained zero.
+
+**Result.** Within 50 ms, all counted boundaries, as A / B / C, then C − A with its interval over
+readers (B − A in the one-voice rows):
+
+| | set 1, test-clean | set 2, test-other |
+|---|---|---|
+| two voices, first start (outside the overlap) | 25.7 / 29.5 / 79.6; +53.8 (+45.4 to +62.1) | 33.7 / 35.2 / 81.2; +47.3 (+40.8 to +53.9) |
+| second start (inside) | 18.9 / 18.9 / 56.5; +37.6 (+30.8 to +45.0) | 24.4 / 24.4 / 59.5; +35.2 (+28.5 to +41.8) |
+| first end (inside) | 52.3 / 52.3 / 34.5; −17.8 (−27.1 to −7.5) | 46.2 / 46.2 / 39.6; −6.6 (−14.2 to +0.9) |
+| second end (outside) | 44.5 / 47.6 / 72.8; +28.1 (+20.4 to +35.9) | 41.9 / 43.6 / 63.8; +21.9 (+16.2 to +27.7) |
+| one voice, starts | 69.5 / 76.5 / 77.2; B − A +7.0 (+3.0 to +11.0) | 62.0 / 70.2 / 70.2; +8.2 (+3.2 to +13.8) |
+| one voice, ends | 53.2 / 70.2 / 70.9; B − A +17.1 (+12.0 to +22.4) | 44.3 / 63.2 / 63.2; +18.9 (+12.6 to +26.5) |
+
+The first-end result **holds** on set 1. There are 444 new boundaries from 36 readers, and the
+interval over pairs is −24.1 to −11.7. The earlier 108 boundaries on their own, resampled by their
+16 readers, gave −33.9 to +1.8, which is not clear of zero. On set 2, by the same rule, the result
+is **gone**: the interval over readers reaches +0.9, though the one over pairs (−11.7 to −1.5) does
+not reach zero. On the sure first ends alone the gap is about the same in both sets: −23.6 and
+−22.6 points, both intervals clear of zero. The other three two-voice boundaries favour C in both
+sets by 22 to 54 points. B's one-voice gain at ends holds, and its gain at starts is smaller than
+before, though still clear of zero.
+
+Every first end here is a word SE-DiCoW wrote, so B equals A there, and A's end is SE-DiCoW's own
+segment end. At every kind of boundary C moves SE-DiCoW's segment edges inward. Where a segment's
+edge sits in silence and is too wide, that helps. At the first voice's end under the second voice,
+SE-DiCoW's segment already ends close to the truth: A is a mean 31 ms late in set 1 and 23 ms late
+in set 2. There C ends a median 130 ms and 90 ms earlier than A, against 50 ms at an end in
+silence, and at no first end is it more than 50 ms later than A. One reading, not measured, is
+that Cohere's alignment does not give the first voice the tail of its last word while another voice
+is over it. The gap does not change steadily with the overlap's length. Word error with two voices
+was 2.99 / 2.90 / 2.74 % (set 1) and 6.25 / 6.07 / 6.02 % (set 2). With one voice it was the same
+for all three: 2.24 % and 2.17 %.
+
+**What was not measured.** Boundaries inside utterances; anything but read speech from a close
+microphone; real overlaps (these are sums of two clean signals); a person's marks, since the truth
+is an energy rule and more than half the boundaries are unsure by its own test; why C's first ends
+are early, which is a reading of the pattern; any widening of SE-DiCoW's spans before timing (not
+tried, since nothing was tuned); B in the two-voice part, where nearly every boundary word is
+SE-DiCoW's; FuseAlign; speed and memory; whether these readers are in any model's training data.
+
+**Marks.** Agent-run, 28 December 2026, on one RTX A5000, with the rules and the verdict rule fixed
+in a plan written before any new recording was made. Run as a control first, the scoring gave the
+earlier test's figures exactly. The agent that ran it read 18 of the 193 boundaries that some system
+had more than 0.5 s off word by word, the first five of each part. Its closer look at first ends was
+written after set 1's transcripts existed, and is a description, not a planned test.
+
+Agent-checked, 28 December 2026, by a second agent that was kept from this entry, from the first
+one's figures and from its scoring scripts. It made the selection again from the corpus by the
+plan's rules, and all 1,890 list rows and all 52 recordings are the run's. It made the truth again
+from the clean files, and all 12,600 edges and every mark of sure or unsure are the list's. Every
+recording, rebuilt from the clean files, equals the made audio sample for sample. With its own
+matching of words to boundaries it counted up to 13 more boundaries of a kind (450 and 663 first
+ends where the entry has 444 and 651). Every share within 50 ms came within 1.0 point of the run's
+(1.2 on sure boundaries) and every paired difference within 0.7 points (1.3 on sure). At first ends
+it has C 17.6 points worse than A in set 1 (−26.7 to −7.5 over readers) and 6.5 worse in set 2
+(−14.1 to +1.0), and 23.2 and 22.9 worse on the sure ones, both clear of zero: the same verdicts by
+the plan's rule. The table's other ten intervals over readers lie on the same side of zero in both.
+Its word-error counts are the run's in 11 of the 12 and one error apart in the twelfth (C, set 2,
+two voices: 2,081 against 2,082 of 34,602 words).
+
+It found the plan last changed 26 s before the audio was made and three minutes before the first
+transcript was written; every recording present for every system; A rebuilt from its own files equal
+to the app's run in all 71,752 words, times and voices; C's words exactly B's; and B's words
+different from A's in 128 of Cohere's words (63 added, 65 missing), because Cohere's times decide
+which of its words fall inside SE-DiCoW's spans. The truth lies on a 10 ms grid, so many errors are
+exactly 50 ms: both counts take such an error as within, with a tolerance for rounding, and a count
+without one moves a share by up to 4.5 points. Three things the plan does not account for: a few
+words (10 in A) carry neither model's mark as their source; the diarizer gave five to eight voices
+in every one-voice recording and in one two-voice recording of four readers; and SE-DiCoW ran in
+only one of the one-voice recordings.
+
+The session that directed both agents compared their figures by script, which is where the
+differences above come from, and counted the table again from the run's kept boundary records: all
+twelve rows, the intervals over pairs at first ends and the earlier 108 boundaries resampled by
+reader are as the entry gives them. The earlier 108 first ends and set 1's 444 together give C 17.4
+points worse than A (−26.1 to −8.3 over 40 readers).
+
+Not checked by the second agent: whether a pass was run again for lack of GPU memory (the first
+agent reports none), and the boundaries more than 0.5 s off. Not person-checked. The scripts and
+every run's output, the check's included, are kept outside this repository.
 
 ### One speaker, on the desktop
 
