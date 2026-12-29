@@ -76,6 +76,7 @@ fixed code.
 |---|---|---|---|
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings of three or four people in one room, with a word-level transcript of each speaker. The 16 meetings of its test partition were used (ES2004a-d, IS1009a-d, TS3003a-d, EN2002a-d): one distant microphone (`Array1-01`), the mix of the headset microphones, and the manual annotations, version 1.6.2 (the words, and for talking at once the dialogue acts too); for talking at once also each person's headset microphone (`Headset-0` to `-3`; in EN2002c `Headset-1` to `-3`). | CC BY 4.0 | Speech recognition in meetings, who said what, talking at once, known voices |
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way, voices that sound different |
+| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), its development part and more of its test part | The 18 meetings of the development part of AMI's partition for speech recognition (ES2011a to d, IS1008a to d, TS3004a to d, IB4001 to IB4004, IB4010 and IB4011) from `Array1-01` and from the headset mix, and the headset mix of the ten test meetings not used from it before, with the manual word annotations, version 1.6.2. | CC BY 4.0 | Word times for the hybrid, on more of AMI |
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only; for speech recognition, the audio of the 12 test meetings as well, as the mix of the headset microphones and one distant table microphone (D1). | CC BY 4.0 | Talking at once, speech recognition in meetings |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once; then, by the same rules, the 1,278 other utterances of `test-clean` 4 to 20 s long and the 1,872 of `test-other`. | CC BY 4.0 | Word timing, word times against boundaries known from the signal and their repeat |
@@ -661,6 +662,107 @@ three meetings each, so intervals drawn over recordings are probably too narrow,
 can be made from four groups; the comparisons are not corrected for their number; and Nemotron 3.5's
 transcript of EN2002c, a held-out meeting, is from a trial run made before its development runs,
 which the rows with Nemotron 3.5's words or speakers carry.
+
+Not person-checked. The scripts and every run's output, the check's included, are kept outside this
+repository.
+
+### Word times for the hybrid, on more of AMI
+
+**Question.** [Word times and other speech models for the
+hybrid](#word-times-and-other-speech-models-for-the-hybrid) compared the hybrid as the app runs it
+(A) with Cohere Transcribe's own times for its own words (B) and with Cohere timing SE-DiCoW's words
+too (C), on twelve of AMI's test meetings from the distant microphone and six from the headset mix.
+Its check found the twelve to be only four groups of people. This entry repeats the comparison,
+every setting unchanged, on the AMI meetings not yet used. It is not complete: the training part has
+not been run.
+
+**Data.** The AMI Meeting Corpus (CC BY 4.0, <https://groups.inf.ed.ac.uk/ami/corpus/>; not in this
+repository), by its own partition for speech recognition
+(<https://groups.inf.ed.ac.uk/ami/corpus/datasets.shtml>, "Full-corpus-ASR partition of meetings"):
+136 training, 18 development and 16 test meetings, the test part being the 16 of the earlier
+entries. Three sets are in so far, 46 recordings: the headset mix of the ten test meetings not run
+from it before (5.5 h; four of them, the "a" meetings, are the ones settings were chosen on from the
+distant microphone, so the other six are also given alone), and the 18 development meetings from the
+distant microphone `Array1-01` and from the headset mix (9.7 h each). The 136 training meetings are
+to follow; the mirror has no `Array1-01` file for two of them (IS1003b, IS1007d), which are left out
+of that set. References are AMI's manual annotations, version 1.6.2, built by the script that built
+the earlier ones, which rebuilt those sixteen byte for byte.
+
+Model cards on training data: Nemotron 3 Diarization's lists AMI's training and development parts
+and reports on these 16 test recordings; SE-DiCoW's lists "AMI" without naming a part; Cohere's and
+Qwen3's name no corpus. So the diarizer has seen the development meetings, and the error levels
+there are not those of unseen meetings. A, B and C use the same models, so the comparison between
+them is like for like. The sets are kept apart, and no figure adds them.
+
+**Method.** The earlier entry's: A is the hybrid at `8051993` on one RTX A5000, one recording at a
+time; B and C are rebuilt from A's kept files by the app's own code with Cohere's times; the score
+is the share of words wrong, missing, added or given to the wrong speaker (tcpWER, 5 s collar,
+fillers dropped), with the exact time-constrained word error, which counts no speakers, beside it.
+Before anything new was scored the scoring gave the earlier figures exactly (17.69 / 16.29 / 16.30 %
+and 9.75 / 9.22 / 9.22 %). Paired differences have two 95 % bootstrap intervals (10,000 resamples),
+one over recordings and one over groups of people, a group being the meetings linked by shared
+participants. The plan was written before any new recording was transcribed, and a difference counts
+as shown only where both intervals leave out zero. Recordings ran in the order of the SHA-1 of their
+names inside each part.
+
+**Result.** With wrong speakers counted, A / B / C, then B against A with its interval over
+recordings and over groups:
+
+| | A / B / C, % | B against A, points | lower on |
+|---|---|---|---|
+| test, headset mix, ten meetings (4 groups) | 16.00 / 15.07 / 15.07 | −0.93 (−1.11 to −0.69; −1.08 to −0.65) | 10 of 10 |
+| the six of them that chose nothing (2 groups) | 15.31 / 14.46 / 14.47 | −0.85 (−1.03 to −0.54; −1.00 to −0.59) | 6 of 6 |
+| development, distant microphone (3 groups) | 16.23 / 15.06 / 15.07 | −1.17 (−1.59 to −0.84; −1.81 to −0.80) | 18 of 18 |
+| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 | −0.71 (−0.93 to −0.52; −0.88 to −0.64) | 18 of 18 |
+
+C against A is the same to 0.01 points in every row, and C is lower than A on every recording too.
+The exact word error fell by 0.33 to 0.51 points with B (13.48 to 13.11 %, 13.23 to 12.72 % and
+10.65 to 10.33 % in the three full sets), on every recording, mostly in words added: 2.77 to 2.62,
+3.38 to 3.05 and 3.61 to 3.36 for every 100 said. Word starts within 50 ms of AMI's own times, which
+a machine aligner made, A / B / C: 59.8 / 67.5 / 87.9 % (test headset), 51.4 / 64.5 / 86.0 %
+(development, distant) and 58.6 / 65.1 / 88.6 % (development, headset); ends within 50 ms 48.1 /
+53.3 / 72.3, 44.0 / 54.2 / 75.2 and 49.0 / 53.7 / 75.8 %.
+
+Read as one stream in order of start, with no speakers and no collar, C scored about one point lower
+than B: 18.47 against 19.48 %, 18.06 against 19.04 % and 15.85 against 16.91 %, on 7 of 10, 16 of 18
+and 17 of 18 recordings. The interval over groups reaches zero in the test set and leaves it out in
+both development sets. B and C have the same words; what differs is the order they come out in where
+people talk at once.
+
+**What was not measured.** The training part (136 meetings, 28 groups), which is most of the corpus;
+anything on a meeting none of the models' cards lists, beyond the ten test recordings; why B and C
+add fewer words; speed and memory. With two to four groups in a set, the interval over groups says
+little.
+
+**Marks.** Agent-run, 28 and 29 December 2026. The figures are the output of a script with no
+judgment in it, written before the recordings ran. The session that directed the run made two
+repairs before any figure of these recordings existed: the script that makes the figures had not
+been made executable, so the queue could not start it; and one test recording (TS3003d) stood on a
+list of failed downloads from an outage of AMI's mirror, though it had been fetched 23 minutes later
+and passed its audio check, so the queue had left it out. Its two passes were run after the others,
+by the queue's own script. That session also counted the table again from the run's per-recording
+records.
+
+Agent-checked, 29 December 2026, by a second agent kept from the figures and from the scoring
+scripts. It fetched AMI's partition page itself: the lists, the groups and the order are the plan's,
+and no meeting or person is in two parts. It built the references of all 28 meetings again from the
+annotations: every speaker, word count and time is the same; 482 of 145,735 words differ only in how
+a spelled letter is written, and 12 sentence ends differ. With its own scorer, every tcpWER, exact
+word error and by-order score of the 184 recording-and-system pairs is the run's to two decimals, as
+is every pooled figure, and every paired change and interval is within 0.03 points with the same
+counts of recordings lower and higher. Its own matching of word times gave shares within 2 points
+for a recording and 1.2 for a set. The plan was last changed before any of these transcripts
+existed; all 46 recordings are present for every system; A rebuilt from its own files is A; the
+development part ran exactly in order and the test part in order but for TS3003d, last, which is not
+different in kind from the other nine.
+
+It found one thing the plan words wrongly. The plan says the three differ only in how words are
+timed. C's words are B's exactly. But B keeps 530 fewer of Cohere's words than A (116,314 against
+116,844; 1,624 words differ in all), because Cohere's times decide which of its words fall inside
+SE-DiCoW's spans and are dropped. So part of B's and C's gain is words the join no longer keeps
+twice, which is what the times are for. Of the adjacent words that change order between B and C,
+11,706 of 11,710 are SE-DiCoW's words of two different speakers; in the two recordings where C's
+by-order score is worse, a short word spoken over someone lands one word early.
 
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
