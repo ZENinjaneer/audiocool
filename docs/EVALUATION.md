@@ -78,6 +78,7 @@ fixed code.
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings | The b, c and d meetings of ES2002, ES2008, ES2016, IS1004, TS3005, TS3007 and TS3009, IS1007a to c, and the b meeting of ES2003, ES2005, ES2006, ES2009, ES2012, ES2013, ES2015, TS3006, TS3008, TS3010, TS3012 and IS1000: the headset mix and `Array1-01`, with the manual word annotations, version 1.6.2. | CC BY 4.0 | A voice heard another way, voices that sound different |
 | [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), its development part and more of its test part | The 18 meetings of the development part of AMI's partition for speech recognition (ES2011a to d, IS1008a to d, TS3004a to d, IB4001 to IB4004, IB4010 and IB4011) from `Array1-01` and from the headset mix, and the headset mix of the ten test meetings not used from it before, with the manual word annotations, version 1.6.2. | CC BY 4.0 | Word times for the hybrid, on more of AMI |
 | [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts | Meetings of research groups at ICSI, with each speaker's words timed by forced alignment and every dialogue act labelled (`ICSI_core_NXT.zip`). The 12 validation and 12 test meetings of MRDA's split were used, the annotations only; for speech recognition, the audio of the 12 test meetings as well, as the mix of the headset microphones and one distant table microphone (D1). | CC BY 4.0 | Talking at once, speech recognition in meetings |
+| [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), its other 63 meetings | The 63 meetings that are not among MRDA's 12 test meetings (12 of the series Bed, 24 of Bmr, 19 of Bro, and Bdb001, Bns001 to Bns003, Bsr001, Btr001, Btr002 and Buw001): the mix of the headset microphones and one distant table microphone, with the corpus's transcripts and word times (`ICSI_core_NXT.zip`). | CC BY 4.0 | Word times for the hybrid, on the rest of the ICSI meetings |
 | [TED-LIUM 3](https://www.openslr.org/51/), as [`distil-whisper/tedlium-long-form`](https://huggingface.co/datasets/distil-whisper/tedlium-long-form) | Whole TED talks with their transcripts. Three talks of the test split were used (59.8 minutes). | CC BY-NC-ND 3.0 | Speech recognition of one speaker, speed |
 | [LibriSpeech](https://www.openslr.org/12/) | Read speech, one utterance a file. 21 utterances were joined with pauses between them; and 480 utterances of `test-clean` were placed at known positions, 240 one after another and 240 as pairs of two readers talking at once; then, by the same rules, the 1,278 other utterances of `test-clean` 4 to 20 s long and the 1,872 of `test-other`. | CC BY 4.0 | Word timing, word times against boundaries known from the signal and their repeat |
 | [MUSAN](https://www.openslr.org/17/), its music | Music of popular genres from the Free Music Archive (`music/fma`, 128 tracks, 16 kHz mono; its `ANNOTATIONS` says which have vocals), laid under AMI's meetings. | CC BY 4.0; each track under its own Creative Commons licence, listed in the folder's `LICENSE` | Sound that isn't speech |
@@ -931,6 +932,183 @@ different signal from the headset mix, not silent and not clipped.
 Not checked: the exact word error on the three largest meetings, the timing from the distant
 microphone, and the reference and audio of the other ten meetings. Not person-checked. The scripts
 and every run's output, the check's included, are kept outside this repository.
+
+### Word times for the hybrid, on the rest of the ICSI meetings
+
+**Question.** [Word times for the hybrid, repeated on the ICSI
+meetings](#word-times-for-the-hybrid-repeated-on-the-icsi-meetings) compared the hybrid as the app
+runs it (A) with Cohere Transcribe's own times for its own words (B) and with Cohere timing
+SE-DiCoW's words too (C) on 12 of the ICSI Meeting Corpus's 75 meetings. This entry repeats the
+comparison of those three, every setting unchanged, on the other 63.
+
+**Data.** The [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/) (CC BY 4.0; no sign-up;
+not in this repository). Every meeting with words in its annotations that the earlier entry did not
+use: 12 of the series Bed, 24 of Bmr, 19 of Bro, and Bdb001, Bns001 to Bns003, Bsr001, Btr001,
+Btr002 and Buw001. None was chosen and none is left out. They last 17 to 103 minutes, 61.2 hours,
+with 4 to 9 speakers in the reference. Each was taken twice, as before: the headset mix the site
+offers, and one distant table microphone, 122.3 hours of audio in all. The earlier rule gives the
+distant channel as `chanE`, and 60 of the 63 meetings' own channel lists agree. Three were decided
+from the corpus's documentation before anything was downloaded: Bsr001 lists no `chanE`, though its
+notes say that channel was recorded and is probably a table microphone, and `chanE` was taken; in
+Btr001 and Btr002 `chanE` is a mock handheld's microphone, so the first of the table microphones by
+name, `chanA`, was taken, whose place on the table is not documented. The distant figures are given
+with and without those three.
+
+What the earlier entry says of this data holds here. Nemotron 3 Diarization's card lists the whole
+of ICSI among its training data, so no meeting here is unseen by the diarizer; that is the same for
+A, B and C. People read strings of digits aloud in 53 of the 63 meetings; those regions are left out
+of transcripts and references alike, and the scores were also made with them kept. Measured on the
+audio alone before any transcription, the distant channel is 29 to 118 ms early against a headset
+channel in 61 meetings and 9 and 15 ms late in two, and the headset mix is 9 to 48 ms early against
+it in 17 meetings.
+
+**Method.** The earlier entry's: A is the hybrid at `8051993` on one RTX A5000, each recording by
+itself; B and C are rebuilt from A's kept files by the app's own code with Cohere's times. The plan
+was written, with its time, before any of these recordings was transcribed; it fixed the order (the
+headset mixes, then the distant channels, each in the order of the SHA-1 of the recording's name)
+and that the whole list runs whatever the figures look like. Before anything new was scored, the
+scoring was run on the earlier 24 recordings' kept files and gave every one of the earlier entry's
+2,829 figures.
+
+The score is the share of words wrong, missing, added or given to the wrong speaker (tcpWER, 5 s
+collar, fillers dropped). The exact time-constrained word error, which counts no speakers, was
+tried on every recording within the earlier limits (16 GB and five minutes for a transcript) and
+finished for all three systems on 34 of the headset mixes and 33 of the distant recordings. The
+by-order score (every speaker's words merged in order of start) is given for all. Paired differences
+have two 95 % bootstrap intervals (10,000 resamples): one over meetings, and one over the corpus's
+eight meeting series, a series' meetings drawn together. The same people meet again and again within
+a series and a few cross between series, so groups that share nobody cannot be made, and with eight
+series of very unequal size the second interval is coarse. A difference counts as shown only where
+both intervals leave out zero.
+
+**Result.** With wrong speakers counted, A / B / C, then B against A with its interval over meetings
+and over series:
+
+| | A / B / C, % | B against A, points | lower on |
+|---|---|---|---|
+| headset mix, 63 meetings | 14.13 / 13.87 / 13.82 | −0.26 (−0.30 to −0.22; −0.34 to −0.18) | 63 of 63 |
+| distant microphone, 63 meetings | 19.61 / 19.18 / 19.14 | −0.43 (−0.50 to −0.37; −0.53 to −0.31) | 62 of 63 |
+| distant, without Bsr001, Btr001 and Btr002 | 19.17 / 18.72 / 18.69 | −0.45 (−0.52 to −0.39; −0.57 to −0.35) | 59 of 60 |
+
+- C against A: 0.31 points lower on the headset mix (0.27 to 0.35; 0.24 to 0.40), on 63 of 63, and
+  0.47 lower from the distant microphone (0.41 to 0.54; 0.38 to 0.57), on 62 of 63. C against B:
+  0.05 and 0.04 lower (0.03 to 0.07 and 0.02 to 0.07 over meetings; 0.02 to 0.11 and 0.01 to 0.11
+  over series), lower on 39 and 32 meetings and higher on 7 and 14.
+- One recording scored worse with B and C than with A: Bro025 from the distant microphone, 18.10 %
+  against 19.19 % and 19.17 %, and 16.01 % against 17.38 % and 17.26 % in exact word error. The same
+  meeting's headset mix scored better (13.49 % against 12.95 % and 12.87 %). The check below says
+  why.
+- By series, B against A on the headset mix: Bed 0.31 lower (16.29 to 15.98 %), Bmr 0.19 (13.08 to
+  12.89 %), Bro 0.37 (12.55 to 12.18 %), the other eight meetings 0.19 (16.48 to 16.30 %). From the
+  distant microphone: 0.47 (23.15 to 22.67 %), 0.38 (17.50 to 17.12 %), 0.60 (19.60 to 19.00 %) and
+  0.28 (20.82 to 20.54 %).
+- Exact word error, where it finished: 11.61 / 11.45 / 11.37 % on 34 headset mixes (B 0.17 lower,
+  0.14 to 0.19; 0.13 to 0.21; on 33 of 34) and 15.32 / 15.06 / 14.98 % on 33 distant recordings
+  (0.26 lower, 0.18 to 0.31; 0.21 to 0.29; on 32 of 33).
+- With the digit regions kept: 14.39 / 14.13 / 14.09 % and 19.89 / 19.44 / 19.40 %, the same
+  differences (B 0.26 and 0.45 lower, on 63 and 62 meetings).
+- Read as one stream in order of start, C scored about three points lower than A and B: 20.25 /
+  20.09 / 16.91 % on the headset mix and 23.21 / 22.96 / 20.20 % from the distant microphone, C
+  lower than B on all 63 of each (3.18 lower, 2.75 to 3.61; 2.29 to 4.04; and 2.76 lower, 2.41 to
+  3.10; 1.97 to 3.50). As in the earlier entry, that is the order of the words where people talk at
+  once, not the words.
+- Word times, headset mix. Starts within 50 ms of ICSI's own times, which a machine aligner made,
+  A / B / C: 37.8 / 41.6 / 87.6 %; ends 36.6 / 40.4 / 86.8 %; starts within 20 ms 18.6 / 29.2 /
+  67.9 %. Of the words matched, 62 % are SE-DiCoW's: the app's sharing of each segment's span by
+  length put 11.4 % of them within 50 ms and Cohere 85.6 %. Of Cohere's own words, Qwen3's aligner
+  put 81.0 % there and Cohere 90.8 %.
+- Word times, distant microphone, as measured. Starts within 50 ms 31.5 / 34.4 / 69.8 %, ends 23.6 /
+  30.6 / 62.1 %, starts within 20 ms 14.0 / 12.3 / 29.3 %. B's 1.8 points under A within 20 ms is
+  not shown (−2.7 to −0.8 over meetings, −3.4 to +0.3 over series). Of SE-DiCoW's words 11.6 % were
+  within 50 ms with the app's sharing and 70.9 % with Cohere; of Cohere's own, 60.9 % with Qwen3's
+  aligner and 68.1 % with Cohere.
+- The plan also gave the agreement with each recording's measured lag taken off the transcript's
+  times: starts within 50 ms 36.7 / 41.1 / 85.9 % on the headset mix and 30.1 / 40.2 / 75.2 % from
+  the distant microphone. The check below found that correction unsound, so the figures as measured
+  are the ones to read.
+- The worst recordings. Bro019 from the distant microphone scored 54.96 % with wrong speakers and
+  14.74 % in exact word error, where its headset mix scored 12.51 %. Bed003 scored 36.82 % on the
+  headset mix and 51.56 % from the distant microphone, and Bed008 39.62 % and 42.69 % (33.68 % and
+  40.93 % in exact word error). The diarizer's voices were more than the reference's speakers in 13
+  headset mixes and 23 distant recordings and fewer in 9 of each; it gives at most eight, and six
+  meetings have nine speakers. The check below says what lies behind these.
+- With the earlier 12, all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix and 19.63 /
+  19.18 / 19.14 % from the distant microphone.
+- No pass failed and none ran out of memory. The hybrid took 5.0 minutes for an hour of audio and
+  Cohere's timing pass 1.3 minutes, with a peak of 12.1 GB.
+
+**What was not measured.** The exact word error on the 29 headset mixes and 30 distant recordings
+where the scorer did not finish, which are the meetings with most speakers. Timing against
+boundaries marked by hand. Meetings the diarizer has not been trained on: none of ICSI is. The new
+times inside the app: B and C are the app's code run on the hybrid run's own files. Any other room.
+Nothing was run twice.
+
+**Marks.** Agent-run, 28 and 29 December 2026, on one RTX A5000. The figures are the output of a
+script with no judgment in it, written before the recordings ran. The session that directed the run
+counted the recordings lower and higher again from the run's records of each recording. People's
+reference (ICSI's transcripts; its word times were made by machine).
+
+Agent-checked, 29 December 2026, by a second agent kept from the figures, the scoring's logs and the
+scoring scripts. Its own scorer first gave the six figures of the earlier entry that the plan names.
+From the corpus's own files it found the 63 to be the corpus's 75 meetings less the earlier 12, each
+meeting's distant channel to be the run's in 63 of 63, and the plan's account of who speaks in which
+series to hold. It built all 63 references again: the digit regions are the same, and after
+normalizing 18 of 647,934 words differ; words without a time of their own are placed differently, up
+to 11.6 s. Scored against its own references every system's figure moves by 0.03 points and no
+difference between systems moves. The decoded audio of 22 recordings is the corpus's file sample for
+sample, each distant recording a different signal from its mix, and none silent.
+
+With its own scorer, 354 of the 378 counts of errors with wrong speakers (a recording and a system
+each) are the run's and none is more than 15 errors apart; every pooled figure is within 0.01
+points. cpWER is the same throughout, and the by-order score within 0.27 points for a recording and
+0.08 pooled. Its paired changes with wrong speakers are the run's to 0.01 points, intervals
+included, with the same counts of meetings lower and higher but for one tie in C against B. The
+exact word error finished for it on 33 meetings of each microphone, one headset mix fewer than for
+the run; where both finished it is within 0.03 points for a recording, and pooled over its 33 it is
+11.60 / 11.43 / 11.36 % and 15.32 / 15.06 / 14.98 %. Its own matching of word times, which pairs up
+to 15 % more or fewer words in a recording, gave the headset mix's shares within 1.3 points and the
+distant microphone's within 3.3: for C from the distant microphone 72.8 % of starts within 50 ms
+where the run has 69.8 %, and up to 6.4 points apart for one recording.
+
+The plan was last changed six seconds before its trial started, which was the queue's first
+recording and was not run again; no output of a new meeting is older than the plan. All 126
+recordings are present for every system, every pass ran once and ended without error, the order is
+the plan's in 126 of 126, and A rebuilt from its own files is A as the app ran it, word, time and
+speaker, in 126 of 126.
+
+It found four things the figures do not show by themselves.
+
+B and C do not keep exactly A's words. C's words are B's. But of A's 1,335,163 words B lacks 2,806
+(2,491 of them Cohere's, 4 SE-DiCoW's, the rest of no recorded source) and has 1,436 that A lacks:
+Cohere's times change which of its words the join drops, as on AMI.
+
+The one recording that scored worse. At the very start of Bro025 from the distant microphone Cohere
+Transcribe wrote one word 158 times where the reference has it four times. With Qwen3's times the
+repeats are spread over nine seconds and the join keeps 84; with Cohere's own times all 158 have the
+same start and all are kept, in B and in C. All of the recording's added errors are insertions in
+its first ten minutes, and its voices are the same in all three. The session that directed the run
+counted the same 84 and 158 in the kept transcripts. In the earlier entry's Bmr001 a run of repeats
+went the other way: 35 kept with Qwen3's times and 9 with Cohere's.
+
+The worst recordings. In Bed003 the corpus's transcript ends at 58 minutes of a 73-minute recording,
+and in Bed008 one speaker's transcript thins out while the recording goes on; what the systems wrote
+there counts as added words for all three alike. Over the 126 recordings 9,059 of A's words lie more
+than 5 s after the reference's last word. In Bro019 from the distant microphone the words are mostly
+right (19.1 % by order) and given to the wrong voices: three people are split over two voices each
+and two share one. Bsr001 has nine people and eight voices. B and C change these recordings about as
+they change the others.
+
+The lag correction. Taking each recording's measured lag off makes the agreement worse on the
+headset mix: in the meetings measured as early, C's starts already lie on ICSI's times, and
+Bmr025's share within 50 ms falls from 90.0 to 56.2 %. From the distant microphone it overcorrects
+in some meetings. So the lag measured against one headset channel is not the offset of ICSI's word
+times, and the figures with it taken off are not a better estimate; the earlier entry's are made the
+same way.
+
+Not checked: the scores with the digit regions kept, intervals for the exact word error, and the
+audio of the other 104 recordings. Its reference builder is the earlier check's code, so its reading
+of the reference rules is not a third one. Not person-checked. The scripts and every run's output,
+the check's included, are kept outside this repository.
 
 ### Word times against boundaries known from the signal
 
