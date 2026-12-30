@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="559" viewBox="0 0 880 559" role="img" aria-labelledby="recording-capture-light-title recording-capture-light-desc">
+<title id="recording-capture-light-title">Recording in the browser: the old way lost a large part of the sound, and the page now gets nearly all of it</title>
+<desc id="recording-capture-light-desc">With late timers, the old audio graph captured 51.8 s of 74.9 s recorded, and the track read straight, as the page now does, 74.8 s. Recorded for 50.1 s, the microphone alone came out 40.3 s long with 648 splices before the change, and 50.2 s with no splice after it.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="558" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<text x="28" y="47.2" class="t">Recording in the browser: the old way lost a large part of the sound,</text>
+<text x="28" y="79.2" class="t">and the page now gets nearly all of it</text>
+<text x="28" y="107.3" class="s">Seconds of sound captured, of the seconds recorded, in headless Chrome on Linux with its fake microphone</text>
+<text x="28" y="128.3" class="s">playing tones. Longer is better.</text>
+<text x="28" y="171.4" class="h">Sound captured in 74.9 s, with late timers standing in for Windows'</text>
+<text x="28" y="192.5" class="n">Agent-run; the old fault agent-checked</text>
+<text x="28" y="224.4" class="h">The old audio graph</text>
+<path d="M314 210H685.7A4 4 0 0 1 689.7 214V224A4 4 0 0 1 685.7 228H314Z" fill="#e7e7e7"/>
+<path d="M314 210H569.9A4 4 0 0 1 573.9 214V224A4 4 0 0 1 569.9 228H314Z" fill="#8a8a8a"/>
+<text x="699.7" y="226.2" class="v">51.8 s of 74.9 s</text>
+<text x="28" y="268.4" class="h">The track read straight, as the</text>
+<text x="28" y="292.4" class="h">page now does</text>
+<path d="M314 254H685.7A4 4 0 0 1 689.7 258V268A4 4 0 0 1 685.7 272H314Z" fill="#cce3fd"/>
+<path d="M314 254H685.2A4 4 0 0 1 689.2 258V268A4 4 0 0 1 685.2 272H314Z" fill="#257de0"/>
+<text x="699.7" y="270.2" class="v">74.8 s of 74.9 s</text>
+<text x="28" y="347.4" class="h">The microphone alone, recorded through the page for 50.1 s</text>
+<text x="28" y="368.5" class="n">Agent-checked</text>
+<text x="28" y="400.4" class="h">Before the change</text>
+<text x="28" y="421.5" class="r">648 splices on its first channel</text>
+<path d="M314 386H685.7A4 4 0 0 1 689.7 390V400A4 4 0 0 1 685.7 404H314Z" fill="#e7e7e7"/>
+<path d="M314 386H612.2A4 4 0 0 1 616.2 390V400A4 4 0 0 1 612.2 404H314Z" fill="#8a8a8a"/>
+<text x="699.7" y="402.2" class="v">40.3 s of 50.1 s</text>
+<text x="28" y="464.4" class="h">After it</text>
+<text x="28" y="485.5" class="r">no splice</text>
+<path d="M314 450H685.7A4 4 0 0 1 689.7 454V464A4 4 0 0 1 685.7 468H314Z" fill="#cce3fd"/>
+<path d="M314 450H686.5A4 4 0 0 1 690.5 454V464A4 4 0 0 1 686.5 468H314Z" fill="#257de0"/>
+<text x="699.7" y="466.2" class="v">50.2 s of 50.1 s</text>
+<text x="28" y="531.7" class="f">Chrome's fake microphone, tones, headless on Linux; nothing was measured on a Windows computer</text>
+</svg>

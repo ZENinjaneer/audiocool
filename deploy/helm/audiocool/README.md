@@ -1344,7 +1344,7 @@ account that is to have the cluster, and stops, saying why, if something is miss
 
 Steps 3 to 6 and step 8 have run on a kind cluster on CPU, with candidates of this chart, the
 last time with the chart and scripts as they are here (`docs/EVALUATION.md`, ["The chart, on a kind
-cluster"](../../../docs/EVALUATION.md#the-chart-on-a-kind-cluster)), and passed once the faults
+cluster"](../../../docs/evaluation/deployment.md#the-chart-on-a-kind-cluster)), and passed once the faults
 the runs found were fixed: among them, `check.sh` run the moment `up.sh` ended got 503 from the
 ingress for everything, which `up.sh` now waits out. `copy-in.sh` ran as `check-copy-in.sh` runs
 it, and was refused as it should be, leaving nothing behind, so that the next try went through.
@@ -1352,7 +1352,7 @@ Of step 1 only `--check` has run, and the GPUs' part of the setup by hand, on a 
 rootless docker was there already; both images of step 2 have been built. Step 7 has run on one
 GPU, with a candidate before the last (`up.sh --gpu`, `check-gpu.sh`, `check.sh` and
 `cluster_check.py`; ["The server on a GPU, in a
-cluster"](../../../docs/EVALUATION.md#the-server-on-a-gpu-in-a-cluster)); with the next only
+cluster"](../../../docs/evaluation/gpu.md#the-server-on-a-gpu-in-a-cluster)); with the next only
 the image and the upgrade to it ran, and with the chart as it is here the image and `up.sh
 --gpu`'s refusal of another choice of GPUs, as no GPU of the machine was free. Step 8 has not run
 with the GPUs, nor `--summaries` at all.

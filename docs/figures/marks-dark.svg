@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="564" viewBox="0 0 880 564" role="img" aria-labelledby="marks-dark-title marks-dark-desc">
+<title id="marks-dark-title">Each result carries one or more of five marks, and no figure is person-checked</title>
+<desc id="marks-dark-desc">The five marks a result can carry: Automated, a test in a suite; Agent-run, scripts an AI agent wrote and ran; Agent-checked, reproduced or cross-checked by a second AI session or method; Person-checked, re-derived or looked through by a person; People's reference, scored against answers people wrote. No figure is person-checked.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="563" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<text x="28" y="47.2" class="t">Each result carries one or more of five marks, and no figure is</text>
+<text x="28" y="79.2" class="t">person-checked</text>
+<text x="28" y="107.3" class="s">What each mark says about who ran a result and who checked it, as the record defines it.</text>
+<rect x="28" y="133" width="265.3" height="156" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="172.2" class="fb">Automated</text>
+<text x="44" y="204.3" class="p">A test in a suite: it runs on</text>
+<text x="44" y="225.3" class="p">every change and passes or</text>
+<text x="44" y="246.3" class="p">fails by itself</text>
+<rect x="307.3" y="133" width="265.3" height="156" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="323.3" y="172.2" class="fb">Agent-run</text>
+<text x="323.3" y="204.3" class="p">Scripts an AI agent wrote and</text>
+<text x="323.3" y="225.3" class="p">ran; the figures are their</text>
+<text x="323.3" y="246.3" class="p">output, as the agent reported</text>
+<text x="323.3" y="267.3" class="p">them</text>
+<rect x="586.7" y="133" width="265.3" height="156" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="602.7" y="172.2" class="fb">Agent-checked</text>
+<text x="602.7" y="204.3" class="p">A second AI session, or a</text>
+<text x="602.7" y="225.3" class="p">second method in the same</text>
+<text x="602.7" y="246.3" class="p">run, reproduced or</text>
+<text x="602.7" y="267.3" class="p">cross-checked the figure</text>
+<rect x="28" y="303" width="265.3" height="198" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="342.2" class="fb">Person-checked</text>
+<text x="44" y="374.3" class="p">A person re-derived the figure,</text>
+<text x="44" y="395.3" class="p">looked through its inputs and</text>
+<text x="44" y="416.3" class="p">outputs, or listened</text>
+<text x="44" y="441.7" class="f">No figure is person-checked: no</text>
+<text x="44" y="460.7" class="f">check by hand of any figure is on</text>
+<text x="44" y="479.7" class="f">record</text>
+<rect x="307.3" y="303" width="265.3" height="198" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="323.3" y="342.2" class="fb">People's reference</text>
+<text x="323.3" y="374.3" class="p">The answers are people's: the</text>
+<text x="323.3" y="395.3" class="p">result is scored against the</text>
+<text x="323.3" y="416.3" class="p">corpus's own transcripts and</text>
+<text x="323.3" y="437.3" class="p">annotations</text>
+<text x="28" y="536.7" class="f">The references are people's work; the scoring, the runs and the reading of the results are the agents'</text>
+</svg>

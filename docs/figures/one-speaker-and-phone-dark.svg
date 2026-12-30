@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="464" viewBox="0 0 880 464" role="img" aria-labelledby="one-speaker-and-phone-dark-title one-speaker-and-phone-dark-desc">
+<title id="one-speaker-and-phone-dark-title">One speaker, and the phone's own recognizer</title>
+<desc id="one-speaker-and-phone-dark-desc">On three TED-LIUM talks, from before the current speech detector, Qwen3-ASR 1.7B made 4.50 errors in every 100 words and Parakeet TDT 0.6B v3 5.51. The phone's own recognizer made 10.5 on 63 minutes of AMI from headsets and 28.3 from a table microphone.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="463" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M304 149L304 229" stroke="#474747" stroke-width="1"/>
+<path d="M304 299L304 379" stroke="#474747" stroke-width="1"/>
+<path d="M460.9 149L460.9 229" stroke="#303030" stroke-width="1"/>
+<path d="M460.9 299L460.9 379" stroke="#303030" stroke-width="1"/>
+<path d="M617.8 149L617.8 229" stroke="#303030" stroke-width="1"/>
+<path d="M617.8 299L617.8 379" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 149L774.6 229" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 299L774.6 379" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">One speaker, and the phone's own recognizer</text>
+<text x="28" y="75.3" class="s">Errors in every 100 words. Shorter is better.</text>
+<text x="28" y="118.4" class="h">One speaker: TED-LIUM, three talks</text>
+<text x="28" y="139.5" class="n">From before the current speech detector</text>
+<text x="28" y="172.4" class="h">Qwen3-ASR 1.7B</text>
+<path d="M304 157H370.6A4 4 0 0 1 374.6 161V173A4 4 0 0 1 370.6 177H304Z" fill="#338ced"/>
+<text x="381.6" y="174.2" class="v">4.50 %</text>
+<text x="28" y="216.4" class="h">Parakeet TDT 0.6B v3</text>
+<path d="M304 201H386.4A4 4 0 0 1 390.4 205V217A4 4 0 0 1 386.4 221H304Z" fill="#338ced"/>
+<text x="397.4" y="218.2" class="v">5.51 %</text>
+<text x="28" y="268.4" class="h">The phone's own recognizer: AMI, 63 minutes</text>
+<text x="28" y="289.5" class="n">Parakeet, through sherpa-onnx, scored through the app's whole pipeline</text>
+<text x="28" y="322.4" class="h">Headset</text>
+<path d="M304 307H464.7A4 4 0 0 1 468.7 311V323A4 4 0 0 1 464.7 327H304Z" fill="#338ced"/>
+<text x="475.7" y="324.2" class="v">10.5 %</text>
+<text x="28" y="366.4" class="h">Table microphone</text>
+<path d="M304 351H744A4 4 0 0 1 748 355V367A4 4 0 0 1 744 371H304Z" fill="#338ced"/>
+<text x="755" y="368.2" class="v">28.3 %</text>
+<text x="304" y="397" class="x" text-anchor="middle">0</text>
+<text x="460.9" y="397" class="x" text-anchor="middle">10</text>
+<text x="617.8" y="397" class="x" text-anchor="middle">20</text>
+<text x="774.6" y="397" class="x" text-anchor="middle">30 %</text>
+<text x="28" y="436.7" class="f">TED-LIUM 3 (CC BY-NC-ND 3.0) and AMI (CC BY 4.0) · Agent-run only</text>
+</svg>

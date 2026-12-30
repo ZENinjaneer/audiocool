@@ -610,7 +610,7 @@ def test_every_up_sh_option_named_is_one_it_takes():
     assert taken == {"--check", "--gpu", "--summaries", "--pandemonium", "--hybrid", "--no-pairing"}
     root = KIND.parents[1]
     named = {}
-    for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", root / "docs" / "EVALUATION.md"]:
+    for path in [*KIND.rglob("*"), root / "deploy" / "helm" / "audiocool" / "README.md", *(root / "docs").rglob("*.md")]:
         if path.is_file() and path.suffix in {".sh", ".yaml", ".toml", ".py", ".md", ".json"}:
             for line in path.read_text(errors="replace").splitlines():
                 for options in re.findall(r"(?<![\w-])up\.sh((?:\s+--[a-z-]+)+)", line):

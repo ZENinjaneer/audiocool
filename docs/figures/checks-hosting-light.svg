@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1048" viewBox="0 0 880 1048" role="img" aria-labelledby="checks-hosting-light-title checks-hosting-light-desc">
+<title id="checks-hosting-light-title">Installing and hosting: the checks</title>
+<desc id="checks-hosting-light-desc">Of the checks of installing and hosting, the desktop's packages, the chart on a kind cluster, the secrets kept off command lines, the instance people keep and the cluster made from the package alone passed. Without the models the package leaves out, two things failed: reading a meeting's screen, and naming a voice (500).</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="1047" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<text x="28" y="47.2" class="t">Installing and hosting: the checks</text>
+<text x="28" y="75.3" class="s">Pass-or-fail checks on one machine, with the test realm's invented people. The counts are of checks as the</text>
+<text x="28" y="96.3" class="s">scripts report them.</text>
+<rect x="28" y="122" width="405" height="221" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="150" r="11" fill="#0aac23"/>
+<path d="M50 150.2L53.6 153.9L60.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="155.8" class="hb">Passed</text>
+<text x="44" y="187.3" class="hb">The desktop's packages: PyAV 19.0.2, and</text>
+<text x="44" y="208.3" class="hb">lock files that take each package from one</text>
+<text x="44" y="229.3" class="hb">index</text>
+<text x="44" y="254.3" class="p">fast suite 881 passed; browser checks 324, 96</text>
+<text x="44" y="275.3" class="p">and 75 ok, none failing; every locked version the</text>
+<text x="44" y="296.3" class="p">same</text>
+<text x="44" y="321.7" class="f">Agent-run only</text>
+<rect x="447" y="122" width="405" height="221" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="474" cy="150" r="11" fill="#0aac23"/>
+<path d="M469 150.2L472.6 153.9L479.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="155.8" class="hb">Passed</text>
+<text x="463" y="187.3" class="hb">The chart on a kind cluster, CPU only: the last</text>
+<text x="463" y="208.3" class="hb">candidate of the first multi-user stage, not the</text>
+<text x="463" y="229.3" class="hb">code committed</text>
+<text x="463" y="254.3" class="p">check.sh 71 ok; cluster_check.py 34 ok;</text>
+<text x="463" y="275.3" class="p">check-copy-in.sh 6 ok; two_people_check.py 79</text>
+<text x="463" y="296.3" class="p">ok, 0 failed</text>
+<text x="463" y="321.7" class="f">Agent-run only</text>
+<rect x="28" y="357" width="405" height="200" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="385" r="11" fill="#0aac23"/>
+<path d="M50 385.2L53.6 388.9L60.2 381.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="390.8" class="hb">Passed</text>
+<text x="44" y="422.3" class="hb">The test realm's secrets kept off programs'</text>
+<text x="44" y="443.3" class="hb">command lines</text>
+<text x="44" y="468.3" class="p">none, in 559 programs started</text>
+<text x="44" y="493.7" class="f">Agent-checked in part, with a control</text>
+<rect x="447" y="357" width="405" height="200" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="474" cy="385" r="11" fill="#0aac23"/>
+<path d="M469 385.2L472.6 388.9L479.2 381.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="390.8" class="hb">Passed</text>
+<text x="463" y="422.3" class="hb">An instance people keep, through pods</text>
+<text x="463" y="443.3" class="hb">deleted, up.sh again, the node restarted and</text>
+<text x="463" y="464.3" class="hb">killed, and the cluster made again</text>
+<text x="463" y="489.3" class="p">after each of the six, 2 of 2 sessions and 6 of 6</text>
+<text x="463" y="510.3" class="p">files the same</text>
+<text x="463" y="535.7" class="f">Agent-checked in part</text>
+<rect x="28" y="571" width="405" height="200" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="599" r="11" fill="#0aac23"/>
+<path d="M50 599.2L53.6 602.9L60.2 595.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="604.8" class="hb">Passed</text>
+<text x="44" y="636.3" class="hb">A cluster made from the package alone, its</text>
+<text x="44" y="657.3" class="hb">node cut off from the internet</text>
+<text x="44" y="682.3" class="p">CPU: check.sh 57 checks, 0 failed; GPU: 57 and</text>
+<text x="44" y="703.3" class="p">its GPU checks' 4, check-gpu.sh 4 and 4, 0 failed</text>
+<text x="44" y="728.7" class="f">Agent-checked in part</text>
+<rect x="447" y="571" width="405" height="200" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="474" cy="599" r="11" fill="#dc3c3d"/>
+<path d="M469.8 594.8L478.2 603.2M478.2 594.8L469.8 603.2" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+<text x="493" y="604.8" class="hb">Failed</text>
+<text x="463" y="636.3" class="hb">Without the models the package leaves out:</text>
+<text x="463" y="657.3" class="hb">reading a meeting's screen</text>
+<text x="463" y="682.3" class="p">the screen-reading job ended in an error; the</text>
+<text x="463" y="703.3" class="p">package's README says so, and the server was</text>
+<text x="463" y="724.3" class="p">not changed</text>
+<text x="463" y="749.7" class="f">Agent-checked in part</text>
+<rect x="28" y="785" width="405" height="200" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="813" r="11" fill="#dc3c3d"/>
+<path d="M50.8 808.8L59.2 817.2M59.2 808.8L50.8 817.2" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+<text x="74" y="818.8" class="hb">Failed</text>
+<text x="44" y="850.3" class="hb">Without the models the package leaves out:</text>
+<text x="44" y="871.3" class="hb">naming a voice</text>
+<text x="44" y="896.3" class="p">naming a voice answered 500; the package's</text>
+<text x="44" y="917.3" class="p">README says so, and the server was not</text>
+<text x="44" y="938.3" class="p">changed</text>
+<text x="44" y="963.7" class="f">Agent-checked in part</text>
+<text x="28" y="1020.7" class="f">The JFK clip (public domain) and an excerpt of AMI's ES2004a · each check's mark on its tile</text>
+</svg>

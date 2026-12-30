@@ -65,12 +65,17 @@ export JAVA_HOME=~/.jdks/temurin-21 ANDROID_HOME=~/Android/Sdk       # wherever 
   under the differences from the original contract.
 - **No new dependencies without asking.** The desktop takes uploads as raw request bodies because
   FastAPI's form-upload package is deliberately not installed.
-- **Figures in the docs come from open data only.** `docs/EVALUATION.md` is the record of what
-  was tested, on what, how, and who or what checked it. When you measure something, add it
-  there: the data's source and licence, the method, the result, and its marks (an agent's run,
-  an agent's check, a person's check). Nothing measured on a private recording goes into this
-  repository, totals and timings included; where a choice rests on one, say that it has not
-  been measured on open data.
+- **Figures in the docs come from open data only.** The pages under `docs/evaluation/` are the
+  record of what was tested, on what, how, and who or what checked it; `docs/EVALUATION.md` sums
+  it up in charts. When you measure something, add an entry to the record: the data's source
+  and licence, the method, the result, and its marks (an agent's run, an agent's check, a
+  person's check). Nothing measured on a private recording goes into this repository, totals
+  and timings included; where a choice rests on one, say that it has not been measured on open
+  data.
+- **A chart's numbers are the record's.** The charts are drawn by `docs/figures/draw.py` from
+  `docs/figures/figures.json`, where each value names the page of the record it is copied from.
+  Change a figure there, run the script, look at both pictures (light and dark), and run it
+  with `--check`, which fails when a number is not in the record or a picture is out of step.
 - **Models are pinned.** The phone downloads each model from a fixed revision and checks its
   SHA-256 (`speakers/VoiceModel.kt` is the pattern); keep that when adding one.
 - Comments and docs are plain prose saying what the code does and why. Match the style around

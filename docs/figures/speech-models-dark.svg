@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="567" viewBox="0 0 880 567" role="img" aria-labelledby="speech-models-dark-title speech-models-dark-desc">
+<title id="speech-models-dark-title">Meetings: the hybrid engine makes the fewest word errors</title>
+<desc id="speech-models-dark-desc">Errors in every 100 words on AMI's 12 held-out meetings, from one distant microphone and from the headset mix of six of them: the hybrid engine 14.18 and 8.59, Pandemonium 14.80 and 9.66, Qwen3-ASR 1.7B (the default) 19.35 and 11.05, Parakeet TDT 0.6B v3 20.54 and 13.45.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="566" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M284 174L284 482" stroke="#474747" stroke-width="1"/>
+<path d="M320 174L320 482" stroke="#303030" stroke-width="1"/>
+<path d="M356 174L356 482" stroke="#303030" stroke-width="1"/>
+<path d="M392 174L392 482" stroke="#303030" stroke-width="1"/>
+<path d="M428 174L428 482" stroke="#303030" stroke-width="1"/>
+<path d="M464 174L464 482" stroke="#303030" stroke-width="1"/>
+<path d="M583 174L583 482" stroke="#474747" stroke-width="1"/>
+<path d="M619 174L619 482" stroke="#303030" stroke-width="1"/>
+<path d="M655 174L655 482" stroke="#303030" stroke-width="1"/>
+<path d="M691 174L691 482" stroke="#303030" stroke-width="1"/>
+<path d="M727 174L727 482" stroke="#303030" stroke-width="1"/>
+<path d="M763 174L763 482" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Meetings: the hybrid engine makes the fewest word errors</text>
+<text x="28" y="75.3" class="s">Errors in every 100 words of whole meetings, words said over another voice included, on AMI's 12 meetings</text>
+<text x="28" y="96.3" class="s">that no setting was tuned on. Shorter is better.</text>
+<text x="284" y="139.4" class="h">One distant microphone</text>
+<text x="583" y="139.4" class="h">Headset mix, six of the</text>
+<text x="583" y="163.4" class="h">meetings</text>
+<text x="28" y="197.4" class="h">The hybrid engine</text>
+<text x="28" y="218.5" class="r">SE-DiCoW where people talk at</text>
+<text x="28" y="238.5" class="r">once, Cohere Transcribe</text>
+<text x="28" y="258.5" class="r">elsewhere</text>
+<path d="M284 182H382.1A4 4 0 0 1 386.1 186V198A4 4 0 0 1 382.1 202H284Z" fill="#338ced"/>
+<text x="393.1" y="199.2" class="v">14.18 %</text>
+<path d="M583 182H640.8A4 4 0 0 1 644.8 186V198A4 4 0 0 1 640.8 202H583Z" fill="#338ced"/>
+<text x="651.8" y="199.2" class="v">8.59 %</text>
+<text x="28" y="301.4" class="h">Pandemonium</text>
+<text x="28" y="322.5" class="r">speaker by speaker, with</text>
+<text x="28" y="342.5" class="r">Nemotron 3 Diarization</text>
+<path d="M284 286H386.5A4 4 0 0 1 390.5 290V302A4 4 0 0 1 386.5 306H284Z" fill="#338ced"/>
+<text x="397.5" y="303.2" class="v">14.80 %</text>
+<path d="M583 286H648.5A4 4 0 0 1 652.5 290V302A4 4 0 0 1 648.5 306H583Z" fill="#338ced"/>
+<text x="659.5" y="303.2" class="v">9.66 %</text>
+<text x="28" y="385.4" class="h">Qwen3-ASR 1.7B</text>
+<text x="28" y="406.5" class="r">the default</text>
+<path d="M284 370H419.3A4 4 0 0 1 423.3 374V386A4 4 0 0 1 419.3 390H284Z" fill="#338ced"/>
+<text x="430.3" y="387.2" class="v">19.35 %</text>
+<path d="M583 370H658.5A4 4 0 0 1 662.5 374V386A4 4 0 0 1 658.5 390H583Z" fill="#338ced"/>
+<text x="669.5" y="387.2" class="v">11.05 %</text>
+<text x="28" y="449.4" class="h">Parakeet TDT 0.6B v3</text>
+<text x="28" y="470.5" class="r">offered as the faster model</text>
+<path d="M284 434H427.8A4 4 0 0 1 431.8 438V450A4 4 0 0 1 427.8 454H284Z" fill="#338ced"/>
+<text x="438.8" y="451.2" class="v">20.54 %</text>
+<path d="M583 434H675.8A4 4 0 0 1 679.8 438V450A4 4 0 0 1 675.8 454H583Z" fill="#338ced"/>
+<text x="686.8" y="451.2" class="v">13.45 %</text>
+<text x="284" y="500" class="x" text-anchor="middle">0</text>
+<text x="320" y="500" class="x" text-anchor="middle">5</text>
+<text x="356" y="500" class="x" text-anchor="middle">10</text>
+<text x="392" y="500" class="x" text-anchor="middle">15</text>
+<text x="428" y="500" class="x" text-anchor="middle">20</text>
+<text x="464" y="500" class="x" text-anchor="middle">25 %</text>
+<text x="583" y="500" class="x" text-anchor="middle">0</text>
+<text x="619" y="500" class="x" text-anchor="middle">5</text>
+<text x="655" y="500" class="x" text-anchor="middle">10</text>
+<text x="691" y="500" class="x" text-anchor="middle">15</text>
+<text x="727" y="500" class="x" text-anchor="middle">20</text>
+<text x="763" y="500" class="x" text-anchor="middle">25 %</text>
+<text x="28" y="539.7" class="f">AMI, 12 meetings no setting was tuned on, scored against AMI's own transcripts · Agent-checked</text>
+</svg>

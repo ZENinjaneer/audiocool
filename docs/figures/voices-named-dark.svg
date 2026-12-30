@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="590" viewBox="0 0 880 590" role="img" aria-labelledby="voices-named-dark-title voices-named-dark-desc">
+<title id="voices-named-dark-title">Known voices: no wrong name in either test, and fewer right names for a person remembered from a dial-in</title>
+<desc id="voices-named-dark-desc">With the desktop's naming rule as shipped, 71.4 % of known voices were named right and 93.6 % named or suggested when each person was remembered by the table's microphone, and 19.6 % and 85.2 % when remembered from a dial-in. Neither test gave a wrong name; over every scenario the rule before gave 13 wrong names and the rule as shipped 4.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="589" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M304 183L304 305" stroke="#474747" stroke-width="1"/>
+<path d="M421.7 183L421.7 305" stroke="#303030" stroke-width="1"/>
+<path d="M539.3 183L539.3 305" stroke="#303030" stroke-width="1"/>
+<path d="M657 183L657 305" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 183L774.6 305" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Known voices: no wrong name in either test, and fewer right names</text>
+<text x="28" y="79.2" class="t">for a person remembered from a dial-in</text>
+<text x="28" y="107.3" class="s">The share of known voices, 30 s of each, that the desktop's naming rule as shipped names. AMI's voices, with</text>
+<text x="28" y="128.3" class="s">calls and telephone lines simulated. Longer is better.</text>
+<rect x="28" y="155" width="13" height="13" rx="3" fill="#338ced"/>
+<text x="48" y="167.3" class="g">Named right</text>
+<rect x="165.5" y="155" width="13" height="13" rx="3" fill="#8f8f8f"/>
+<text x="185.5" y="167.3" class="g">The right person named or suggested</text>
+<text x="28" y="204.9" class="h">Remembered by the table's</text>
+<text x="28" y="228.9" class="h">microphone</text>
+<path d="M304 191H636A4 4 0 0 1 640 195V204A4 4 0 0 1 636 208H304Z" fill="#338ced"/>
+<text x="647" y="206.7" class="v">71.4 %</text>
+<path d="M304 214H740.5A4 4 0 0 1 744.5 218V227A4 4 0 0 1 740.5 231H304Z" fill="#8f8f8f"/>
+<text x="751.5" y="229.7" class="v">93.6 %</text>
+<text x="28" y="272.9" class="h">Remembered from a dial-in</text>
+<path d="M304 259H392.2A4 4 0 0 1 396.2 263V272A4 4 0 0 1 392.2 276H304Z" fill="#338ced"/>
+<text x="403.2" y="274.7" class="v">19.6 %</text>
+<path d="M304 282H701A4 4 0 0 1 705 286V295A4 4 0 0 1 701 299H304Z" fill="#8f8f8f"/>
+<text x="712" y="297.7" class="v">85.2 %</text>
+<text x="304" y="323" class="x" text-anchor="middle">0</text>
+<text x="421.7" y="323" class="x" text-anchor="middle">25</text>
+<text x="539.3" y="323" class="x" text-anchor="middle">50</text>
+<text x="657" y="323" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="323" class="x" text-anchor="middle">100 %</text>
+<rect x="28" y="347" width="265.3" height="186" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="43" y="384.2" class="fb">0</text>
+<text x="43" y="409.5" class="pn">wrong names in either test: no</text>
+<text x="43" y="429.5" class="pn">known voice named as</text>
+<text x="43" y="449.5" class="pn">somebody else, and no unknown</text>
+<text x="43" y="469.5" class="pn">voice named</text>
+<rect x="307.3" y="347" width="265.3" height="186" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="322.3" y="384.2" class="fb">95.8 %</text>
+<text x="322.3" y="409.5" class="pn">of stretches given to the right</text>
+<text x="322.3" y="429.5" class="pn">person when a voice is known</text>
+<text x="322.3" y="449.5" class="pn">again in another meeting; 88.6 %</text>
+<text x="322.3" y="469.5" class="pn">of turns under 1.5 s</text>
+<text x="322.3" y="494.7" class="f">AMI, 16 meetings, 9,983 trials ·</text>
+<text x="322.3" y="513.7" class="f">Agent-run only</text>
+<rect x="586.7" y="347" width="265.3" height="186" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="601.7" y="384.2" class="fb">13, then 4</text>
+<text x="601.7" y="409.5" class="pn">wrong names over every</text>
+<text x="601.7" y="429.5" class="pn">scenario, voices of 30 s and of up</text>
+<text x="601.7" y="449.5" class="pn">to 120 s: by the rule before, and</text>
+<text x="601.7" y="469.5" class="pn">by the rule as shipped</text>
+<text x="28" y="562.7" class="f">AMI's voices in 13 conditions, calls and telephone lines simulated · Agent-checked</text>
+</svg>

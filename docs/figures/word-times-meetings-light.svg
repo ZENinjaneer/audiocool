@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="443" viewBox="0 0 880 443" role="img" aria-labelledby="word-times-meetings-light-title word-times-meetings-light-desc">
+<title id="word-times-meetings-light-title">Times in meetings: with C far more words start within a twentieth of a second of the collection's times</title>
+<desc id="word-times-meetings-light-desc">The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="442" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<path d="M326 208L326 358" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M438.2 208L438.2 358" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M550.3 208L550.3 358" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M662.5 208L662.5 358" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M774.6 208L774.6 358" stroke="#e7e7e7" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Times in meetings: with C far more words start within a twentieth of</text>
+<text x="28" y="79.2" class="t">a second of the collection's times</text>
+<text x="28" y="107.3" class="s">The share of words starting within 50 ms of the time the corpus gives them. Those times are a machine</text>
+<text x="28" y="128.3" class="s">aligner's, so agreeing with them is not accuracy. Longer is better.</text>
+<rect x="28" y="155" width="13" height="13" rx="3" fill="#8a8a8a"/>
+<text x="48" y="167.3" class="gb">A:</text>
+<text x="70.4" y="167.3" class="g">as the app times words today</text>
+<rect x="314.9" y="155" width="13" height="13" rx="3" fill="#f47230"/>
+<text x="334.9" y="167.3" class="gb">B:</text>
+<text x="357.3" y="167.3" class="g">Cohere Transcribe times its own words</text>
+<rect x="28" y="180" width="13" height="13" rx="3" fill="#257de0"/>
+<text x="48" y="192.3" class="gb">C:</text>
+<text x="70.4" y="192.3" class="g">Cohere Transcribe times every word</text>
+<text x="28" y="228.9" class="h">AMI, 12 held-out meetings</text>
+<text x="28" y="250" class="r">distant microphone</text>
+<text x="319" y="228.5" class="k" text-anchor="end">A</text>
+<path d="M326 216H552.1A4 4 0 0 1 556.1 220V227A4 4 0 0 1 552.1 231H326Z" fill="#8a8a8a"/>
+<text x="563.1" y="230.7" class="v">51.3 %</text>
+<text x="319" y="249.5" class="k" text-anchor="end">B</text>
+<path d="M326 237H626.2A4 4 0 0 1 630.2 241V248A4 4 0 0 1 626.2 252H326Z" fill="#f47230"/>
+<text x="637.2" y="251.7" class="v">67.8 %</text>
+<text x="319" y="270.5" class="k" text-anchor="end">C</text>
+<path d="M326 258H710.5A4 4 0 0 1 714.5 262V269A4 4 0 0 1 710.5 273H326Z" fill="#257de0"/>
+<text x="721.5" y="272.7" class="v">86.6 %</text>
+<text x="28" y="307.9" class="h">ICSI, 63 meetings</text>
+<text x="28" y="329" class="r">headset mix</text>
+<text x="319" y="307.5" class="k" text-anchor="end">A</text>
+<path d="M326 295H491.6A4 4 0 0 1 495.6 299V306A4 4 0 0 1 491.6 310H326Z" fill="#8a8a8a"/>
+<text x="502.6" y="309.7" class="v">37.8 %</text>
+<text x="319" y="328.5" class="k" text-anchor="end">B</text>
+<path d="M326 316H508.6A4 4 0 0 1 512.6 320V327A4 4 0 0 1 508.6 331H326Z" fill="#f47230"/>
+<text x="519.6" y="330.7" class="v">41.6 %</text>
+<text x="319" y="349.5" class="k" text-anchor="end">C</text>
+<path d="M326 337H715A4 4 0 0 1 719 341V348A4 4 0 0 1 715 352H326Z" fill="#257de0"/>
+<text x="726" y="351.7" class="v">87.6 %</text>
+<text x="326" y="376" class="x" text-anchor="middle">0</text>
+<text x="438.2" y="376" class="x" text-anchor="middle">25</text>
+<text x="550.3" y="376" class="x" text-anchor="middle">50</text>
+<text x="662.5" y="376" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="376" class="x" text-anchor="middle">100 %</text>
+<text x="28" y="415.7" class="f">AMI and ICSI, CC BY 4.0; the corpora's word times were made by machine · Agent-checked</text>
+</svg>

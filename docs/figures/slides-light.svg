@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="494" viewBox="0 0 880 494" role="img" aria-labelledby="slides-light-title slides-light-desc">
+<title id="slides-light-title">Slides: nine in ten words read from drawn slides, three in four at a small size</title>
+<desc id="slides-light-desc">Out of the video copy the app keeps, it read 91.9 % of the words on 36 drawn slides (3,003 of 3,269), and 76.2 % at 960 x 540, the smallest size. Every slide shown in the drawn meetings was found and none made up; summaries are not measured on open data.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="493" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<path d="M314 148L314 268" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M429.2 148L429.2 268" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M544.3 148L544.3 268" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M659.5 148L659.5 268" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M774.6 148L774.6 268" stroke="#e7e7e7" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Slides: nine in ten words read from drawn slides, three in four at a</text>
+<text x="28" y="79.2" class="t">small size</text>
+<text x="28" y="107.3" class="s">The share of the words on drawn slides that the app reads back, out of the video copy it keeps of a meeting's</text>
+<text x="28" y="128.3" class="s">screen. Longer is better.</text>
+<text x="28" y="171.4" class="h">36 drawn slides, at every size</text>
+<text x="28" y="192.5" class="r">3,003 of 3,269 words</text>
+<path d="M314 156H733.3A4 4 0 0 1 737.3 160V172A4 4 0 0 1 733.3 176H314Z" fill="#257de0"/>
+<text x="744.3" y="173.2" class="v">91.9 %</text>
+<text x="28" y="235.4" class="h">Those at 960 x 540</text>
+<text x="28" y="256.5" class="r">the smallest size</text>
+<path d="M314 220H661A4 4 0 0 1 665 224V236A4 4 0 0 1 661 240H314Z" fill="#257de0"/>
+<text x="672" y="237.2" class="v">76.2 %</text>
+<text x="314" y="286" class="x" text-anchor="middle">0</text>
+<text x="429.2" y="286" class="x" text-anchor="middle">25</text>
+<text x="544.3" y="286" class="x" text-anchor="middle">50</text>
+<text x="659.5" y="286" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="286" class="x" text-anchor="middle">100 %</text>
+<rect x="28" y="310" width="405" height="127" rx="8" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<text x="43" y="347.2" class="fb">Every slide</text>
+<text x="43" y="372.5" class="pn">shown was found, and none made up, in each of ten</text>
+<text x="43" y="392.5" class="pn">kinds of drawn meeting</text>
+<text x="43" y="417.7" class="f">Agent-run only, tuned on both sets</text>
+<rect x="447" y="310" width="405" height="127" rx="8" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<text x="462" y="347.2" class="fb">Not measured</text>
+<text x="462" y="372.5" class="pn">how often a summary's action items, decisions and</text>
+<text x="462" y="392.5" class="pn">owners are right: there is no data for it that can be</text>
+<text x="462" y="412.5" class="pn">published</text>
+<text x="28" y="466.7" class="f">Slides drawn by the app's own tool, not real ones · Agent-run only</text>
+</svg>

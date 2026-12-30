@@ -354,7 +354,7 @@ waits. So it is for a GPU that is the server's to take. Its limits:
   ran out of memory 75 times inside PyTorch with its 12 GB, no batch was halved, and the times of
   some words in 11 of the 777 lines the hybrid then wrote in the same server were other than
   without the hold, by 0.56 s at most; no word and no speaker was another
-  ([docs/EVALUATION.md](../docs/EVALUATION.md#a-gpu-held-for-the-server)).
+  ([docs/EVALUATION.md](../docs/evaluation/gpu.md#a-gpu-held-for-the-server)).
 - A model in the server that asks for one block of memory larger than any the hold gave it (the
   largest are 4 GB) has PyTorch give what it has cached back to the driver to find room for it; the
   rest of that model's room is then free memory too, until the model is let go of. Qwen3-ASR and
@@ -1486,12 +1486,12 @@ to 39 % with it 5 dB under and at most 9 % with it 10 dB under; without music, f
 time through the headsets' mix and at most 2.6 % through a distant microphone, mostly as a
 recording's first minute ends, but for up to a quarter of the time in two meetings recorded across
 the room, in which the detector takes much of the speech for something else, and once for under a
-minute late in a third ([docs/EVALUATION.md](../docs/EVALUATION.md#sound-that-isnt-speech)). In a
+minute late in a third ([docs/EVALUATION.md](../docs/evaluation/recording.md#sound-that-isnt-speech)). In a
 quiet recording the detector finds less of the speech, so the notice may come on only after a few
 minutes. Nothing takes such sound out of a recording afterwards: on two of those meetings, music as
 loud as the speech took the finished transcript's word error from 7 and 8 % to 42 and 43 %, and
 three models that separate voices from music, run over the recording first, made it no better
-([docs/EVALUATION.md](../docs/EVALUATION.md#what-music-costs-the-finished-transcript-and-taking-it-out-first)).
+([docs/EVALUATION.md](../docs/evaluation/recording.md#what-music-costs-the-finished-transcript-and-taking-it-out-first)).
 
 **When the meeting's sound is silent.** A browser can hand over a track for the sound of what was
 shared that carries nothing at all, every sample zero, and nothing fails. A window or the screen
@@ -1519,7 +1519,7 @@ speaks is silent only where its app plays nothing at all meanwhile, which is why
 the others are talking*. The recording goes on throughout, and nothing is added to the session. How
 often a meeting app's sound is nothing at all for ten seconds while a meeting runs has not been
 measured on open data, and the fault has not been reproduced on a Windows computer
-([docs/EVALUATION.md](../docs/EVALUATION.md#a-meetings-sound-that-is-nothing-at-all)).
+([docs/EVALUATION.md](../docs/evaluation/recording.md#a-meetings-sound-that-is-nothing-at-all)).
 
 **Headphones or loudspeakers.** The meeting's sound is taken from the browser, not through the air,
 so it is clean either way; what differs is what else reaches your microphone. With headphones,
@@ -1769,7 +1769,7 @@ after the phrase began, and a line was settled 1.4 s after its last word (1.6 s 
 words of the live text were the same as the transcript's; the punctuation differed, because each
 phrase is recognized by itself. **Live text from Qwen3-ASR on a GPU has been measured only in a
 cluster**, by `tools/two_people_check.py`, with the clip again and again: a median of 1.0 to 1.3 s
-([docs/EVALUATION.md](../docs/EVALUATION.md#live-text)). `tools/live_lag.py --url … --token …`
+([docs/EVALUATION.md](../docs/evaluation/speech-recognition.md#live-text)). `tools/live_lag.py --url … --token …`
 measures a running server.
 
 ### Measured speed and accuracy
@@ -1880,21 +1880,21 @@ counts, those said while someone else was talking included:
 
 Of the hybrid's words said alone 9.5 % were wrong (Qwen3-ASR's 10.5 %), and of those said under
 another voice 27.9 % (44.6 %). These are the figures of the evaluation that chose the join's
-setting on four other meetings ([docs/EVALUATION.md](../docs/EVALUATION.md#meetings-on-the-desktop)).
+setting on four other meetings ([docs/EVALUATION.md](../docs/evaluation/speech-recognition.md#meetings-on-the-desktop)).
 The desktop's engine, run on the same recordings one at a time as its jobs run them, differs
 from it only in some of SE-DiCoW's words, because the evaluation decoded several recordings'
-speakers together ([docs/EVALUATION.md](../docs/EVALUATION.md#the-hybrid-as-the-app-runs-it)).
+speakers together ([docs/EVALUATION.md](../docs/evaluation/speech-recognition.md#the-hybrid-as-the-app-runs-it)).
 Rule 5 gave fewer words to the wrong speaker than the first four rules on 11 of the 12
 meetings, 0.21 points fewer errors in all; it can't be told from Pandemonium alone here at
 that, and Pandemonium gets more of the words wrong (14.80 %). On the four development meetings,
 where its setting was chosen, Pandemonium alone gave the fewest words to the wrong speaker by
 far (22.51 %, against 24.56 % with rule 5 and 25.02 % without it)
-([docs/EVALUATION.md](../docs/EVALUATION.md#pandemoniums-speakers-for-the-hybrid)).
+([docs/EVALUATION.md](../docs/evaluation/speech-recognition.md#pandemoniums-speakers-for-the-hybrid)).
 On one RTX A5000 it took about 5 minutes for each hour of meeting, every model loaded
 for each recording, and at most 11.3 GB of the GPU's memory, in the aligner. Pandemonium, where
 it runs too, adds its own time: 53 s on the first four minutes of a meeting, most of it loading
 its models, and 42 to 46 s on a meeting of 49.5 minutes
-([docs/EVALUATION.md](../docs/EVALUATION.md#a-gpu-held-for-the-server)).
+([docs/EVALUATION.md](../docs/evaluation/gpu.md#a-gpu-held-for-the-server)).
 
 **Limitations.** As with Pandemonium (below), this list is shown where the model is chosen, above
 every transcript it made and at the top of that transcript's exports, and kept with the transcript:
@@ -2021,12 +2021,12 @@ where every word of every speaker counts, those said while someone else was talk
 The difference is in overlapped speech. Of the words said while someone else was talking,
 Pandemonium got 26.4 % wrong and Qwen3-ASR 44.6 %; of the words said alone, 10.8 % and 10.5 %.
 The method, the other systems tried and who checked the figures are in
-[docs/EVALUATION.md](../docs/EVALUATION.md#meetings-on-the-desktop). The worker is started and
+[docs/EVALUATION.md](../docs/evaluation/speech-recognition.md#meetings-on-the-desktop). The worker is started and
 the models are loaded for every recording, so a job takes longer than the transcribing itself.
 How long, and how much GPU memory, has been measured on open data only for one two-minute excerpt
 of an AMI meeting, in a cluster: its job took 32 to 66 s, with the GPU at most 5.5 GB in use,
 other programs' memory included
-([docs/EVALUATION.md](../docs/EVALUATION.md#speaker-by-speaker-and-summaries-in-a-cluster)).
+([docs/EVALUATION.md](../docs/evaluation/gpu.md#speaker-by-speaker-and-summaries-in-a-cluster)).
 
 **Limitations.** This list is shown where the model is chosen, above every transcript it made and
 at the top of that transcript's Markdown and plain-text exports, and it is kept with the transcript:
@@ -2716,10 +2716,10 @@ down to 5 s, it is kept as a sample, and samples add up.
 On AMI's 16 test meetings, by one distant microphone, a print of 60 s made in one meeting
 named 95.8 % of another meeting's single-speaker stretches; and given 30 s of a voice's speech,
 nobody outside the library was named at 0.60 and nobody in it was refused
-([docs/EVALUATION.md](../docs/EVALUATION.md#known-voices) has the method, the other models
+([docs/EVALUATION.md](../docs/evaluation/voices.md#known-voices) has the method, the other models
 tried and the caveats). The rule above is stricter than that one. By band, it was measured on
 AMI's meetings heard through a meeting's sound and through telephone lines, simulated
-([docs/EVALUATION.md](../docs/EVALUATION.md#voices-that-sound-different)): it named nobody
+([docs/EVALUATION.md](../docs/evaluation/voices.md#voices-that-sound-different)): it named nobody
 wrongly except, four times, voices heard under the chatter of other people, which the rule before
 bands named the same.
 
@@ -2865,7 +2865,7 @@ two voices are given one name, which makes them one person's.
 
 **Measured.** On twelve AMI test meetings by their distant microphone, with Nemotron 3
 Diarization's turns and the words of Cohere Transcribe 2.0 and SE-DiCoW together (the first row
-of [Meetings, on the desktop](../docs/EVALUATION.md#meetings-on-the-desktop)), against the same
+of [Meetings, on the desktop](../docs/evaluation/speech-recognition.md#meetings-on-the-desktop)), against the same
 rules applied to AMI's own word-by-word transcript: 69 % of the places found were places there,
 and 59 % of its places were found. What came of it agreed at 84 % of the places found in both,
 and each person's counts in a meeting followed the transcript's closely (a correlation of 0.97).
@@ -2878,7 +2878,7 @@ places where A stopped and B went on, against 10 and 14 % of the others. The thr
 chosen on other meetings of the two corpora before the test meetings were scored. The method,
 who checked what, and the research the rules rest on (conversation analysis on overlapping
 talk, and interruptions in meeting corpora) are in
-[docs/EVALUATION.md](../docs/EVALUATION.md#talking-at-once).
+[docs/EVALUATION.md](../docs/evaluation/talking-at-once.md#talking-at-once).
 
 **In the files.** `audiocool-desktop.json` keeps what was found in each recording:
 
@@ -2999,7 +2999,7 @@ a summary. The switch for writing summaries by themselves is in Settings › Sum
 
 The model's server holds about 14.8 GB of GPU memory. How often the recap's items and their
 owners are right has not been measured on open data
-([docs/EVALUATION.md](../docs/EVALUATION.md#summaries-and-names-read-from-a-screen)): the checks
+([docs/EVALUATION.md](../docs/evaluation/summaries-and-slides.md#summaries-and-names-read-from-a-screen)): the checks
 above are what stands between the model and the page.
 
 ## Slides
@@ -3090,8 +3090,8 @@ and the slide that was up at the top of the panel beside the transcript as the r
   photo's words; so does the agents' `search`.
 
 What was measured of finding slides and reading their words, on what and how, is in
-[docs/EVALUATION.md](../docs/EVALUATION.md#slides-from-a-screen-video) (and
-[Words on slides](../docs/EVALUATION.md#words-on-slides)).
+[docs/EVALUATION.md](../docs/evaluation/summaries-and-slides.md#slides-from-a-screen-video) (and
+[Words on slides](../docs/evaluation/summaries-and-slides.md#words-on-slides)).
 
 ## Agents (MCP)
 

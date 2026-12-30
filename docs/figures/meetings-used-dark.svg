@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="356" viewBox="0 0 880 356" role="img" aria-labelledby="meetings-used-dark-title meetings-used-dark-desc">
+<title id="meetings-used-dark-title">Meetings: all 75 of ICSI's, and 34 of AMI's so far</title>
+<desc id="meetings-used-dark-desc">Of the ICSI Meeting Corpus all 75 meetings were transcribed; of AMI, 34 meetings (its 16 test and 18 development meetings), with its 136 training meetings still to follow.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="355" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<text x="28" y="47.2" class="t">Meetings: all 75 of ICSI's, and 34 of AMI's so far</text>
+<text x="28" y="75.3" class="s">Whole meetings transcribed in the speech and word-time tests, each from its headset mix and from a distant</text>
+<text x="28" y="96.3" class="s">microphone.</text>
+<text x="28" y="138.4" class="h">AMI Meeting Corpus</text>
+<text x="28" y="159.5" class="r">its 16 test and 18</text>
+<text x="28" y="179.5" class="r">development meetings</text>
+<path d="M244 124H515.4A4 4 0 0 1 519.4 128V138A4 4 0 0 1 515.4 142H244Z" fill="#0f3d73"/>
+<path d="M244 124H295.1A4 4 0 0 1 299.1 128V138A4 4 0 0 1 295.1 142H244Z" fill="#338ced"/>
+<text x="529.4" y="140.2" class="v">34 meetings; 136 more to follow</text>
+<text x="28" y="222.4" class="h">ICSI Meeting Corpus</text>
+<text x="28" y="243.5" class="r">MRDA's 12 test meetings,</text>
+<text x="28" y="263.5" class="r">then the other 63</text>
+<path d="M244 208H515.4A4 4 0 0 1 519.4 212V222A4 4 0 0 1 515.4 226H244Z" fill="#0f3d73"/>
+<path d="M244 208H515.4A4 4 0 0 1 519.4 212V222A4 4 0 0 1 515.4 226H244Z" fill="#338ced"/>
+<text x="529.4" y="224.2" class="v">75 of 75 meetings</text>
+<text x="28" y="309.7" class="f">AMI and ICSI, CC BY 4.0. AMI by its own partition for speech recognition: 16 test, 18 development and 136 training meetings</text>
+<text x="28" y="328.7" class="f">· Agent-checked</text>
+</svg>

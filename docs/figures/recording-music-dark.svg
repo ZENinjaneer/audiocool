@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="549" viewBox="0 0 880 549" role="img" aria-labelledby="recording-music-dark-title recording-music-dark-desc">
+<title id="recording-music-dark-title">Music as loud as the speech: errors rise from 7 and 8 in every 100 words to 42 and 43</title>
+<desc id="recording-music-dark-desc">With music as loud as the speech laid under two AMI meetings, the finished transcript's errors in every 100 words rose from 6.77 to 42.06 in IS1009b and from 8.49 to 43.18 in ES2004c. A model that takes the music out first did better in one run of seven.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="548" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M214 183L214 303" stroke="#474747" stroke-width="1"/>
+<path d="M323.8 183L323.8 303" stroke="#303030" stroke-width="1"/>
+<path d="M433.6 183L433.6 303" stroke="#303030" stroke-width="1"/>
+<path d="M543.4 183L543.4 303" stroke="#303030" stroke-width="1"/>
+<path d="M653.2 183L653.2 303" stroke="#303030" stroke-width="1"/>
+<path d="M763 183L763 303" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Music as loud as the speech: errors rise from 7 and 8 in every 100</text>
+<text x="28" y="79.2" class="t">words to 42 and 43</text>
+<text x="28" y="107.3" class="s">Errors in every 100 words of the finished transcript, by the hybrid engine, with MUSAN's music laid under the</text>
+<text x="28" y="128.3" class="s">headset mix of two AMI meetings. Shorter is better.</text>
+<rect x="28" y="155" width="13" height="13" rx="3" fill="#8f8f8f"/>
+<text x="48" y="167.3" class="g">No music</text>
+<rect x="144" y="155" width="13" height="13" rx="3" fill="#e76624"/>
+<text x="164" y="167.3" class="g">Music as loud as the speech</text>
+<text x="28" y="204.9" class="h">IS1009b</text>
+<text x="28" y="226" class="r">34 minutes</text>
+<path d="M214 191H284.3A4 4 0 0 1 288.3 195V204A4 4 0 0 1 284.3 208H214Z" fill="#8f8f8f"/>
+<text x="295.3" y="206.7" class="v">6.77 %</text>
+<path d="M214 214H671.8A4 4 0 0 1 675.8 218V227A4 4 0 0 1 671.8 231H214Z" fill="#e76624"/>
+<text x="682.8" y="229.7" class="v">42.06 %</text>
+<text x="28" y="268.9" class="h">ES2004c</text>
+<text x="28" y="290" class="r">39 minutes</text>
+<path d="M214 255H303.2A4 4 0 0 1 307.2 259V268A4 4 0 0 1 303.2 272H214Z" fill="#8f8f8f"/>
+<text x="314.2" y="270.7" class="v">8.49 %</text>
+<path d="M214 278H684.1A4 4 0 0 1 688.1 282V291A4 4 0 0 1 684.1 295H214Z" fill="#e76624"/>
+<text x="695.1" y="293.7" class="v">43.18 %</text>
+<text x="214" y="321" class="x" text-anchor="middle">0</text>
+<text x="323.8" y="321" class="x" text-anchor="middle">10</text>
+<text x="433.6" y="321" class="x" text-anchor="middle">20</text>
+<text x="543.4" y="321" class="x" text-anchor="middle">30</text>
+<text x="653.2" y="321" class="x" text-anchor="middle">40</text>
+<text x="763" y="321" class="x" text-anchor="middle">50 %</text>
+<rect x="28" y="345" width="405" height="147" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="43" y="382.2" class="fb">1.0 % and 59.1 %</text>
+<text x="43" y="407.5" class="pn">of the time the notice that most of the sound isn't</text>
+<text x="43" y="427.5" class="pn">speech is on, without music and with music as loud</text>
+<text x="43" y="447.5" class="pn">as the speech</text>
+<text x="43" y="472.7" class="f">AMI's 16 test meetings, distant microphone</text>
+<rect x="447" y="345" width="405" height="147" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="462" y="382.2" class="fb">One run of seven</text>
+<text x="462" y="407.5" class="pn">with a model that takes the music out first did better</text>
+<text x="462" y="427.5" class="pn">than the mix as it is, by one point; six did worse</text>
+<text x="28" y="521.7" class="f">AMI's IS1009b and ES2004c, headset mix; MUSAN's music, CC BY 4.0 · Agent-run only</text>
+</svg>

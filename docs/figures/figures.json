@@ -1,0 +1,784 @@
+{
+  "about": "The data of the figures of docs/EVALUATION.md. draw.py, beside this file, draws each one as <id>-light.svg and <id>-dark.svg and checks every value against the page of the record it names; its docstring says how to add a figure.",
+  "figures": [
+    {
+      "id": "at-a-glance",
+      "form": "tiles",
+      "title": "At a glance: 109 whole meetings and 3,630 read utterances, all public data, and no figure checked by a person",
+      "sub": "What the record of tests holds. Each count is of whole items, as the record's pages give them.",
+      "tiles": [
+        {
+          "value": {"v": "8", "count": [
+            {"v": "AMI Meeting Corpus", "from": "docs/evaluation/data.md", "quote": "| [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) | Recorded meetings"},
+            {"v": "ICSI Meeting Corpus", "from": "docs/evaluation/data.md", "quote": "| [ICSI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/icsi/download/), with the MRDA dialogue acts |"},
+            {"v": "TED-LIUM 3", "from": "docs/evaluation/data.md", "quote": "| [TED-LIUM 3](https://www.openslr.org/51/)"},
+            {"v": "LibriSpeech", "from": "docs/evaluation/data.md", "quote": "| [LibriSpeech](https://www.openslr.org/12/) | Read speech"},
+            {"v": "MUSAN", "from": "docs/evaluation/data.md", "quote": "| [MUSAN](https://www.openslr.org/17/), its music |"},
+            {"v": "OpenSLR 28", "from": "docs/evaluation/data.md", "quote": "| [OpenSLR 28](https://www.openslr.org/28/), room impulse responses and noises"},
+            {"v": "desktop/tests/data/jfk.m4a", "from": "docs/evaluation/data.md", "quote": "| `desktop/tests/data/jfk.m4a` | Eleven seconds of a speech by John F. Kennedy. | Public domain |"},
+            {"v": "A Wikimedia community call", "from": "docs/evaluation/data.md", "quote": "| [A Wikimedia community call](https://commons.wikimedia.org/wiki/File:August_2024_Future_Audiences_office_hours.webm), on Wikimedia Commons |"}
+          ]},
+          "label": "public data sets",
+          "parts": "AMI, ICSI, TED-LIUM, LibriSpeech, MUSAN's music, OpenSLR 28's rooms, a public-domain clip and a public video call"
+        },
+        {
+          "value": {"v": "109", "sum": [
+            {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
+            {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"},
+            {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"}
+          ]},
+          "label": "whole meetings transcribed",
+          "parts": "34 of AMI (16 test and 18 development meetings) and 75 of ICSI",
+          "values": [
+            {"v": "34", "sum": [
+              {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
+              {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"}
+            ]},
+            {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"}
+          ]
+        },
+        {
+          "value": {"v": "218", "sum": [
+            {"v": "22", "from": "docs/evaluation/speech-recognition.md", "quote": "were the evaluation's exactly, on all 22 recordings"},
+            {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in so far, 46 recordings"},
+            {"v": "24", "from": "docs/evaluation/word-times.md", "quote": "gave the run's transcripts word for word on all 24 recordings"},
+            {"v": "126", "from": "docs/evaluation/word-times.md", "quote": "All 126 recordings are present for every system"}
+          ]},
+          "label": "recordings of those meetings, each a headset mix or a distant microphone",
+          "parts": "68 of AMI (22 and 46) and 150 of ICSI (24 and 126)",
+          "values": [
+            {"v": "68", "sum": [
+              {"v": "22", "from": "docs/evaluation/speech-recognition.md", "quote": "were the evaluation's exactly, on all 22 recordings"},
+              {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in so far, 46 recordings"}
+            ]},
+            {"v": "150", "sum": [
+              {"v": "24", "from": "docs/evaluation/word-times.md", "quote": "gave the run's transcripts word for word on all 24 recordings"},
+              {"v": "126", "from": "docs/evaluation/word-times.md", "quote": "All 126 recordings are present for every system"}
+            ]}
+          ]
+        },
+        {
+          "value": {"v": "3,630", "sum": [
+            {"v": "480", "from": "docs/evaluation/data.md", "quote": "480 utterances of `test-clean` were placed at known positions"},
+            {"v": "1,278", "from": "docs/evaluation/data.md", "quote": "the 1,278 other utterances of `test-clean` 4 to 20 s long"},
+            {"v": "1,872", "from": "docs/evaluation/data.md", "quote": "and the 1,872 of `test-other`"}
+          ]},
+          "label": "read utterances placed at known positions, to time words against",
+          "parts": "LibriSpeech: 480, then 1,278 and 1,872 more",
+          "values": [
+            {"v": "480", "from": "docs/evaluation/data.md", "quote": "480 utterances of `test-clean` were placed at known positions"},
+            {"v": "1,278", "from": "docs/evaluation/data.md", "quote": "the 1,278 other utterances of `test-clean` 4 to 20 s long"},
+            {"v": "1,872", "from": "docs/evaluation/data.md", "quote": "and the 1,872 of `test-other`"}
+          ]
+        },
+        {
+          "value": {"v": "9", "count": [
+            {"v": "Speech recognition", "from": "docs/evaluation/speech-recognition.md", "quote": "# Speech recognition"},
+            {"v": "Word times", "from": "docs/evaluation/word-times.md", "quote": "# Word times: three ways of timing the hybrid's words"},
+            {"v": "Who said what, and known voices", "from": "docs/evaluation/voices.md", "quote": "# Who said what, and known voices"},
+            {"v": "Talking at once", "from": "docs/evaluation/talking-at-once.md", "quote": "# Talking at once"},
+            {"v": "Summaries, slides and what is on a screen", "from": "docs/evaluation/summaries-and-slides.md", "quote": "# Summaries, slides and what is on a screen"},
+            {"v": "Recording in the browser", "from": "docs/evaluation/recording.md", "quote": "# Recording in the browser"},
+            {"v": "Installing and hosting", "from": "docs/evaluation/deployment.md", "quote": "# Installing and hosting"},
+            {"v": "GPUs in a cluster", "from": "docs/evaluation/gpu.md", "quote": "# GPUs in a cluster"},
+            {"v": "Sign-in, teams and sharing", "from": "docs/evaluation/teams.md", "quote": "# Sign-in, teams and sharing"}
+          ]},
+          "label": "areas tested",
+          "parts": "from speech recognition and word times to recording, hosting, GPUs and sharing"
+        },
+        {
+          "value": {"v": "0", "basis": [
+            {"v": "Not person-checked", "from": "docs/evaluation/speech-recognition.md"},
+            {"v": "Not person-checked", "from": "docs/evaluation/word-times.md"},
+            {"v": "not person-checked", "from": "docs/evaluation/voices.md"},
+            {"v": "Not person-checked", "from": "docs/evaluation/talking-at-once.md"},
+            {"v": "not person-checked", "from": "docs/evaluation/summaries-and-slides.md"},
+            {"v": "not person-checked", "from": "docs/evaluation/recording.md"},
+            {"v": "Not person-checked", "from": "docs/evaluation/deployment.md"},
+            {"v": "not person-checked", "from": "docs/evaluation/gpu.md"},
+            {"v": "not person-checked", "from": "docs/evaluation/teams.md"}
+          ]},
+          "label": "figures checked by a person",
+          "parts": "No entry of the record is marked as checked by a person"
+        }
+      ],
+      "footer": "Counted from the record's own pages",
+      "alt": "The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person."
+    },
+    {
+      "id": "data-sets",
+      "form": "tiles",
+      "title": "The data: eight public data sets, and how much of each was used",
+      "sub": "Every public data set the record uses, with its licence as the record gives it. None of the corpora is in this repository.",
+      "per_row": 2,
+      "tiles": [
+        {
+          "word": "AMI Meeting Corpus",
+          "label": "CC BY 4.0",
+          "text": "16 test and 18 development meetings, each by a distant microphone and the headset mix; 36 more for voices; 63 minutes on the phone",
+          "values": [
+            {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
+            {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"},
+            {"v": "36", "from": "docs/evaluation/data.md", "quote": "[AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings"},
+            {"v": "63", "from": "docs/evaluation/speech-recognition.md", "quote": "63 minutes of AMI by table microphone"}
+          ]
+        },
+        {
+          "word": "ICSI Meeting Corpus",
+          "note": "with MRDA's dialogue acts",
+          "label": "CC BY 4.0",
+          "text": "All 75 meetings, by the headset mix and one distant table microphone; for talking at once, the annotations of 12 validation and 12 test meetings",
+          "values": [
+            {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"},
+            {"v": "12", "from": "docs/evaluation/data.md", "quote": "The 12 validation and 12 test meetings of MRDA's split were used, the annotations only"},
+            {"v": "12", "from": "docs/evaluation/data.md", "quote": "The 12 validation and 12 test meetings of MRDA's split were used, the annotations only"}
+          ]
+        },
+        {
+          "word": "TED-LIUM 3",
+          "note": "as distil-whisper/tedlium-long-form",
+          "label": "CC BY-NC-ND 3.0",
+          "text": "Three talks of the test split, 59.8 minutes",
+          "values": [
+            {"v": "59.8", "from": "docs/evaluation/data.md", "quote": "Three talks of the test split were used (59.8 minutes)"}
+          ]
+        },
+        {
+          "word": "LibriSpeech",
+          "label": "CC BY 4.0",
+          "text": "480 utterances placed at known positions, then 1,278 and 1,872 more; 21 joined with pauses",
+          "values": [
+            {"v": "480", "from": "docs/evaluation/data.md", "quote": "480 utterances of `test-clean` were placed at known positions"},
+            {"v": "1,278", "from": "docs/evaluation/data.md", "quote": "the 1,278 other utterances of `test-clean` 4 to 20 s long"},
+            {"v": "1,872", "from": "docs/evaluation/data.md", "quote": "and the 1,872 of `test-other`"},
+            {"v": "21", "from": "docs/evaluation/data.md", "quote": "21 utterances were joined with pauses between them"}
+          ]
+        },
+        {
+          "word": "MUSAN",
+          "note": "its music",
+          "label": "CC BY 4.0; each track under its own Creative Commons licence",
+          "text": "106 of its 128 tracks, laid under AMI's meetings",
+          "values": [
+            {"v": "106", "from": "docs/evaluation/recording.md", "quote": "(106 of the 128 were used)"},
+            {"v": "128", "from": "docs/evaluation/recording.md", "quote": "(106 of the 128 were used)"}
+          ]
+        },
+        {
+          "word": "OpenSLR 28",
+          "note": "RIRS_NOISES",
+          "label": "Apache 2.0; its point-source noises from MUSAN, CC BY 4.0",
+          "text": "211 impulse responses and 935 noises, laid over AMI's meetings",
+          "values": [
+            {"v": "211", "from": "docs/evaluation/data.md", "quote": "(211 of them, from the AIR, RWCP and REVERB 2014 databases)"},
+            {"v": "935", "from": "docs/evaluation/voices.md", "quote": "935 noises (MUSAN's 843 point-source noises and the rooms' own 92)"}
+          ]
+        },
+        {
+          "word": "desktop/tests/data/jfk.m4a",
+          "label": "Public domain",
+          "text": "The whole clip, eleven seconds of a speech by John F. Kennedy, kept in this repository"
+        },
+        {
+          "word": "A Wikimedia community call",
+          "label": "CC BY-SA 4.0",
+          "text": "One recording of 58 minutes, looked at, not scored",
+          "values": [
+            {"v": "58", "from": "docs/evaluation/data.md", "quote": "A video call's own recording, 58 minutes"}
+          ]
+        }
+      ],
+      "footer": "The record's page on the data names the parts of each that were used, in full",
+      "alt": "The eight public data sets the record uses, with each one's licence and how much of it was used: the AMI and ICSI meeting corpora (CC BY 4.0), TED-LIUM 3 (CC BY-NC-ND 3.0), LibriSpeech (CC BY 4.0), MUSAN's music (CC BY 4.0, each track under its own Creative Commons licence), OpenSLR 28's rooms and noises (Apache 2.0), a public-domain clip in this repository and a Wikimedia community call (CC BY-SA 4.0)."
+    },
+    {
+      "id": "marks",
+      "form": "tiles",
+      "title": "Each result carries one or more of five marks, and no figure is person-checked",
+      "sub": "What each mark says about who ran a result and who checked it, as the record defines it.",
+      "tiles": [
+        {"word": "Automated", "text": "A test in a suite: it runs on every change and passes or fails by itself"},
+        {"word": "Agent-run", "text": "Scripts an AI agent wrote and ran; the figures are their output, as the agent reported them"},
+        {"word": "Agent-checked", "text": "A second AI session, or a second method in the same run, reproduced or cross-checked the figure"},
+        {"word": "Person-checked", "text": "A person re-derived the figure, looked through its inputs and outputs, or listened", "parts": "No figure is person-checked: no check by hand of any figure is on record"},
+        {"word": "People's reference", "text": "The answers are people's: the result is scored against the corpus's own transcripts and annotations"}
+      ],
+      "footer": "The references are people's work; the scoring, the runs and the reading of the results are the agents'",
+      "alt": "The five marks a result can carry: Automated, a test in a suite; Agent-run, scripts an AI agent wrote and ran; Agent-checked, reproduced or cross-checked by a second AI session or method; Person-checked, re-derived or looked through by a person; People's reference, scored against answers people wrote. No figure is person-checked."
+    },
+    {
+      "id": "meetings-used",
+      "form": "progress",
+      "title": "Meetings: all 75 of ICSI's, and 34 of AMI's so far",
+      "sub": "Whole meetings transcribed in the speech and word-time tests, each from its headset mix and from a distant microphone.",
+      "label_width": 200,
+      "rows": [
+        {
+          "label": "AMI Meeting Corpus",
+          "sub": "its 16 test and 18 development meetings",
+          "color": "blue",
+          "done": {"v": "34", "sum": [
+            {"v": "16", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"},
+            {"v": "18", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"}
+          ]},
+          "rest": {"v": "136", "from": "docs/evaluation/word-times.md", "quote": "The 136 training meetings are to follow"},
+          "text": "34 meetings; 136 more to follow"
+        },
+        {
+          "label": "ICSI Meeting Corpus",
+          "sub": "MRDA's 12 test meetings, then the other 63",
+          "color": "blue",
+          "done": {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"},
+          "of": {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "on 12 of the ICSI Meeting Corpus's 75 meetings"},
+          "text": "75 of 75 meetings"
+        }
+      ],
+      "footer": "AMI and ICSI, CC BY 4.0. AMI by its own partition for speech recognition: 16 test, 18 development and 136 training meetings · Agent-checked",
+      "alt": "Of the ICSI Meeting Corpus all 75 meetings were transcribed; of AMI, 34 meetings (its 16 test and 18 development meetings), with its 136 training meetings still to follow."
+    },
+    {
+      "id": "speech-models",
+      "form": "bars",
+      "title": "Meetings: the hybrid engine makes the fewest word errors",
+      "sub": "Errors in every 100 words of whole meetings, words said over another voice included, on AMI's 12 meetings that no setting was tuned on. Shorter is better.",
+      "unit": " %",
+      "axis": {"max": 25, "step": 5},
+      "label_width": 240,
+      "series": [{"name": "Errors in every 100 words", "color": "blue"}],
+      "panels": [{"name": "One distant microphone"}, {"name": "Headset mix, six of the meetings"}],
+      "rows": [
+        {
+          "label": "The hybrid engine",
+          "sub": "SE-DiCoW where people talk at once, Cohere Transcribe elsewhere",
+          "values": [
+            [{"v": "14.18", "from": "docs/evaluation/speech-recognition.md", "quote": "| The app's hybrid engine | 19.61 % | 14.18 % | 8.59 % |"}],
+            [{"v": "8.59", "from": "docs/evaluation/speech-recognition.md", "quote": "| The app's hybrid engine | 19.61 % | 14.18 % | 8.59 % |"}]
+          ]
+        },
+        {
+          "label": "Pandemonium",
+          "sub": "speaker by speaker, with Nemotron 3 Diarization",
+          "values": [
+            [{"v": "14.80", "from": "docs/evaluation/speech-recognition.md", "quote": "| Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % |"}],
+            [{"v": "9.66", "from": "docs/evaluation/speech-recognition.md", "quote": "| Pandemonium + Nemotron 3 Diarization | 14.80 % | 9.66 % |"}]
+          ]
+        },
+        {
+          "label": "Qwen3-ASR 1.7B",
+          "sub": "the default",
+          "values": [
+            [{"v": "19.35", "from": "docs/evaluation/speech-recognition.md", "quote": "| Qwen3-ASR 1.7B, with the speech detection and chunking the app has now | 19.35 % | 11.05 % | the default |"}],
+            [{"v": "11.05", "from": "docs/evaluation/speech-recognition.md", "quote": "| Qwen3-ASR 1.7B, with the speech detection and chunking the app has now | 19.35 % | 11.05 % | the default |"}]
+          ]
+        },
+        {
+          "label": "Parakeet TDT 0.6B v3",
+          "sub": "offered as the faster model",
+          "values": [
+            [{"v": "20.54", "from": "docs/evaluation/speech-recognition.md", "quote": "| Parakeet TDT 0.6B v3, now / before | 20.54 % / 21.40 % | 13.45 % / 14.41 % |"}],
+            [{"v": "13.45", "from": "docs/evaluation/speech-recognition.md", "quote": "| Parakeet TDT 0.6B v3, now / before | 20.54 % / 21.40 % | 13.45 % / 14.41 % |"}]
+          ]
+        }
+      ],
+      "footer": "AMI, 12 meetings no setting was tuned on, scored against AMI's own transcripts · Agent-checked",
+      "alt": "Errors in every 100 words on AMI's 12 held-out meetings, from one distant microphone and from the headset mix of six of them: the hybrid engine 14.18 and 8.59, Pandemonium 14.80 and 9.66, Qwen3-ASR 1.7B (the default) 19.35 and 11.05, Parakeet TDT 0.6B v3 20.54 and 13.45."
+    },
+    {
+      "id": "one-speaker-and-phone",
+      "form": "bars",
+      "cites": ["docs/evaluation/data.md"],
+      "title": "One speaker, and the phone's own recognizer",
+      "sub": "Errors in every 100 words. Shorter is better.",
+      "unit": " %",
+      "axis": {"max": 30, "step": 10},
+      "series": [{"name": "Errors in every 100 words", "color": "blue"}],
+      "sections": [
+        {
+          "title": "One speaker: TED-LIUM, three talks",
+          "note": "From before the current speech detector",
+          "rows": [
+            {"label": "Qwen3-ASR 1.7B", "values": [{"v": "4.50", "from": "docs/evaluation/speech-recognition.md", "quote": "Qwen3-ASR 1.7B made 4.50 % word errors"}]},
+            {"label": "Parakeet TDT 0.6B v3", "values": [{"v": "5.51", "from": "docs/evaluation/speech-recognition.md", "quote": "Parakeet TDT 0.6B v3 5.51 % (2.77 %)"}]}
+          ]
+        },
+        {
+          "title": "The phone's own recognizer: AMI, 63 minutes",
+          "note": "Parakeet, through sherpa-onnx, scored through the app's whole pipeline",
+          "rows": [
+            {"label": "Headset", "values": [{"v": "10.5", "from": "docs/evaluation/speech-recognition.md", "quote": "63 minutes of AMI by table microphone (28.3 % word error) and by headset (10.5 %)"}]},
+            {"label": "Table microphone", "values": [{"v": "28.3", "from": "docs/evaluation/speech-recognition.md", "quote": "63 minutes of AMI by table microphone (28.3 % word error) and by headset (10.5 %)"}]}
+          ]
+        }
+      ],
+      "footer": "TED-LIUM 3 (CC BY-NC-ND 3.0) and AMI (CC BY 4.0) · Agent-run only",
+      "alt": "On three TED-LIUM talks, from before the current speech detector, Qwen3-ASR 1.7B made 4.50 errors in every 100 words and Parakeet TDT 0.6B v3 5.51. The phone's own recognizer made 10.5 on 63 minutes of AMI from headsets and 28.3 from a table microphone."
+    },
+    {
+      "id": "hybrid-steps",
+      "form": "flow",
+      "title": "The hybrid engine, step by step",
+      "sub": "Each recording goes through four steps, one after another. A, B and C in the word-time charts differ only in the last.",
+      "cites": ["desktop/README.md", "docs/evaluation/word-times.md"],
+      "steps": [
+        {"head": "1. Who is talking when", "text": "Nemotron 3 Diarization",
+         "values": [{"v": "Nemotron 3 Diarization", "from": "desktop/README.md", "quote": "Both are told who speaks when by [Nemotron 3 Diarization]"}]},
+        {"head": "2. The words where people talk over each other", "text": "SE-DiCoW",
+         "values": [{"v": "SE-DiCoW", "from": "desktop/README.md", "quote": "[SE-DiCoW](https://huggingface.co/BUT-FIT/SE-DiCoW) (BUT Speech@FIT), a Whisper model that is told where each speaker talks"}]},
+        {"head": "3. The words everywhere else", "text": "Cohere Transcribe 2.0",
+         "values": [{"v": "Cohere Transcribe 2.0", "from": "desktop/README.md", "quote": "[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Cohere Labs) writes the words"}]},
+        {"head": "4. A time for every word", "text": "today Qwen3-ForcedAligner; SE-DiCoW's words spread by length",
+         "highlight": true, "tag": "the step compared below",
+         "values": [{"v": "Qwen3-ForcedAligner", "from": "docs/evaluation/word-times.md", "quote": "The hybrid times Cohere Transcribe's words with Qwen3-ForcedAligner"}]}
+      ],
+      "footer": "How the desktop's hybrid engine works, as its documentation describes it",
+      "alt": "The hybrid engine works in four steps, one after another: Nemotron 3 Diarization finds who is talking when; SE-DiCoW writes the words where people talk over each other; Cohere Transcribe 2.0 writes the words everywhere else; and the fourth step gives every word a time, today Qwen3-ForcedAligner for Cohere's words. The word-time charts compare ways of doing that fourth step."
+    },
+    {
+      "id": "word-times-errors",
+      "form": "bars",
+      "title": "Words: B and C make slightly fewer errors than A, and the same as each other",
+      "sub": "Errors in every 100 words, a word given to the wrong speaker counted as an error too, over all the meetings of each set. Shorter is better.",
+      "unit": " %",
+      "axis": {"max": 20, "step": 5},
+      "series": [
+        {"key": "A", "name": "as the app times words today", "color": "grey"},
+        {"key": "B", "name": "Cohere Transcribe times its own words", "color": "orange"},
+        {"key": "C", "name": "Cohere Transcribe times every word", "color": "blue"}
+      ],
+      "rows": [
+        {"label": "AMI, 12 held-out meetings", "sub": "distant microphone", "values": [
+          {"v": "17.69", "from": "docs/evaluation/word-times.md", "quote": "the earlier figures exactly (17.69 / 16.29 / 16.30 %"},
+          {"v": "16.29", "from": "docs/evaluation/word-times.md", "quote": "the earlier figures exactly (17.69 / 16.29 / 16.30 %"},
+          {"v": "16.30", "from": "docs/evaluation/word-times.md", "quote": "the earlier figures exactly (17.69 / 16.29 / 16.30 %"}]},
+        {"label": "AMI, ten test meetings", "sub": "headset mix", "values": [
+          {"v": "16.00", "from": "docs/evaluation/word-times.md", "quote": "| test, headset mix, ten meetings (4 groups) | 16.00 / 15.07 / 15.07 |"},
+          {"v": "15.07", "from": "docs/evaluation/word-times.md", "quote": "| test, headset mix, ten meetings (4 groups) | 16.00 / 15.07 / 15.07 |"},
+          {"v": "15.07", "from": "docs/evaluation/word-times.md", "quote": "| test, headset mix, ten meetings (4 groups) | 16.00 / 15.07 / 15.07 |"}]},
+        {"label": "AMI, 18 development meetings", "sub": "distant microphone", "values": [
+          {"v": "16.23", "from": "docs/evaluation/word-times.md", "quote": "| development, distant microphone (3 groups) | 16.23 / 15.06 / 15.07 |"},
+          {"v": "15.06", "from": "docs/evaluation/word-times.md", "quote": "| development, distant microphone (3 groups) | 16.23 / 15.06 / 15.07 |"},
+          {"v": "15.07", "from": "docs/evaluation/word-times.md", "quote": "| development, distant microphone (3 groups) | 16.23 / 15.06 / 15.07 |"}]},
+        {"label": "AMI, 18 development meetings", "sub": "headset mix", "values": [
+          {"v": "11.79", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"},
+          {"v": "11.09", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"},
+          {"v": "11.09", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"}]},
+        {"label": "ICSI, all 75 meetings", "sub": "headset mix", "values": [
+          {"v": "13.97", "from": "docs/evaluation/word-times.md", "quote": "all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix"},
+          {"v": "13.70", "from": "docs/evaluation/word-times.md", "quote": "all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix"},
+          {"v": "13.65", "from": "docs/evaluation/word-times.md", "quote": "all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix"}]},
+        {"label": "ICSI, all 75 meetings", "sub": "distant microphone", "values": [
+          {"v": "19.63", "from": "docs/evaluation/word-times.md", "quote": "19.63 / 19.18 / 19.14 % from the distant microphone"},
+          {"v": "19.18", "from": "docs/evaluation/word-times.md", "quote": "19.63 / 19.18 / 19.14 % from the distant microphone"},
+          {"v": "19.14", "from": "docs/evaluation/word-times.md", "quote": "19.63 / 19.18 / 19.14 % from the distant microphone"}]}
+      ],
+      "footer": "AMI and ICSI, CC BY 4.0. The model that finds who is talking when was trained on AMI's development meetings and on ICSI, alike for A, B and C · Agent-checked · AMI's 136 training meetings to follow",
+      "alt": "Errors in every 100 words, wrong speakers counted, in six sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14."
+    },
+    {
+      "id": "word-times-meetings",
+      "form": "bars",
+      "title": "Times in meetings: with C far more words start within a twentieth of a second of the collection's times",
+      "sub": "The share of words starting within 50 ms of the time the corpus gives them. Those times are a machine aligner's, so agreeing with them is not accuracy. Longer is better.",
+      "unit": " %",
+      "axis": {"max": 100, "step": 25},
+      "series": [
+        {"key": "A", "name": "as the app times words today", "color": "grey"},
+        {"key": "B", "name": "Cohere Transcribe times its own words", "color": "orange"},
+        {"key": "C", "name": "Cohere Transcribe times every word", "color": "blue"}
+      ],
+      "rows": [
+        {"label": "AMI, 12 held-out meetings", "sub": "distant microphone", "values": [
+          {"v": "51.3", "from": "docs/evaluation/word-times.md", "quote": "was 51.3 % (61.3 %) with Qwen3's aligner"},
+          {"v": "67.8", "from": "docs/evaluation/word-times.md", "quote": "and 67.8 % with Cohere's own times"},
+          {"v": "86.6", "from": "docs/evaluation/word-times.md", "quote": "With Cohere aligning SE-DiCoW's words too it was 86.6 % (90.1 %)"}]},
+        {"label": "ICSI, 63 meetings", "sub": "headset mix", "values": [
+          {"v": "37.8", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"},
+          {"v": "41.6", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"},
+          {"v": "87.6", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"}]}
+      ],
+      "footer": "AMI and ICSI, CC BY 4.0; the corpora's word times were made by machine · Agent-checked",
+      "alt": "The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %."
+    },
+    {
+      "id": "word-times-known",
+      "form": "bars",
+      "title": "Against boundaries known from the signal: C is far ahead where a voice starts before a second joins it, and behind where it stops while the second talks",
+      "sub": "LibriSpeech's read speech placed at known positions, one voice at a time or two laid over each other: the share of boundaries a system puts within 50 ms of the signal's. Longer is better.",
+      "unit": " %",
+      "axis": {"max": 100, "step": 25},
+      "series": [
+        {"key": "A", "name": "as the app times words today", "color": "grey"},
+        {"key": "B", "name": "Cohere Transcribe times its own words", "color": "orange"},
+        {"key": "C", "name": "Cohere Transcribe times every word", "color": "blue"}
+      ],
+      "sections": [
+        {
+          "title": "One voice at a time",
+          "note": "test-clean, 318 utterances",
+          "rows": [
+            {"label": "Starts", "values": [
+              {"v": "69.5", "from": "docs/evaluation/word-times.md", "quote": "| one voice, starts | 69.5 / 76.5 / 77.2;"},
+              {"v": "76.5", "from": "docs/evaluation/word-times.md", "quote": "| one voice, starts | 69.5 / 76.5 / 77.2;"},
+              {"v": "77.2", "from": "docs/evaluation/word-times.md", "quote": "| one voice, starts | 69.5 / 76.5 / 77.2;"}]},
+            {"label": "Ends", "values": [
+              {"v": "53.2", "from": "docs/evaluation/word-times.md", "quote": "| one voice, ends | 53.2 / 70.2 / 70.9;"},
+              {"v": "70.2", "from": "docs/evaluation/word-times.md", "quote": "| one voice, ends | 53.2 / 70.2 / 70.9;"},
+              {"v": "70.9", "from": "docs/evaluation/word-times.md", "quote": "| one voice, ends | 53.2 / 70.2 / 70.9;"}]}
+          ]
+        },
+        {
+          "title": "Two voices: the first voice's start, before the second joins it",
+          "rows": [
+            {"label": "test-clean", "sub": "480 pairs", "values": [
+              {"v": "25.7", "from": "docs/evaluation/word-times.md", "quote": "| two voices, first start (outside the overlap) | 25.7 / 29.5 / 79.6;"},
+              {"v": "29.5", "from": "docs/evaluation/word-times.md", "quote": "| two voices, first start (outside the overlap) | 25.7 / 29.5 / 79.6;"},
+              {"v": "79.6", "from": "docs/evaluation/word-times.md", "quote": "| two voices, first start (outside the overlap) | 25.7 / 29.5 / 79.6;"}]},
+            {"label": "test-other", "sub": "780 pairs", "values": [
+              {"v": "33.7", "from": "docs/evaluation/word-times.md", "quote": "| 33.7 / 35.2 / 81.2; +47.3"},
+              {"v": "35.2", "from": "docs/evaluation/word-times.md", "quote": "| 33.7 / 35.2 / 81.2; +47.3"},
+              {"v": "81.2", "from": "docs/evaluation/word-times.md", "quote": "| 33.7 / 35.2 / 81.2; +47.3"}]}
+          ]
+        },
+        {
+          "title": "Two voices: the first voice's end, while the second is talking",
+          "rows": [
+            {"label": "test-clean", "sub": "480 pairs", "highlight": true, "values": [
+              {"v": "52.3", "from": "docs/evaluation/word-times.md", "quote": "| first end (inside) | 52.3 / 52.3 / 34.5;"},
+              {"v": "52.3", "from": "docs/evaluation/word-times.md", "quote": "| first end (inside) | 52.3 / 52.3 / 34.5;"},
+              {"v": "34.5", "from": "docs/evaluation/word-times.md", "quote": "| first end (inside) | 52.3 / 52.3 / 34.5;"}]},
+            {"label": "test-other", "sub": "780 pairs", "highlight": true,
+             "note": "Here the difference is not shown: it could be chance.",
+             "values": [
+              {"v": "46.2", "from": "docs/evaluation/word-times.md", "quote": "| 46.2 / 46.2 / 39.6; −6.6 (−14.2 to +0.9) |"},
+              {"v": "46.2", "from": "docs/evaluation/word-times.md", "quote": "| 46.2 / 46.2 / 39.6; −6.6 (−14.2 to +0.9) |"},
+              {"v": "39.6", "from": "docs/evaluation/word-times.md", "quote": "| 46.2 / 46.2 / 39.6; −6.6 (−14.2 to +0.9) |"}]}
+          ]
+        }
+      ],
+      "footer": "LibriSpeech test-clean and test-other, CC BY 4.0; the boundaries come from a rule on the clean signal, not a person's marks · Agent-checked",
+      "alt": "Against boundaries known from the signal, within 50 ms. One voice at a time, B and C are ahead of A: starts 76.5 and 77.2 % against 69.5 %, ends 70.2 and 70.9 % against 53.2 %. With two voices, C is far ahead at the first voice's start (79.6 % against 25.7 % for A on test-clean, 81.2 % against 33.7 % on test-other) and behind at its end while the second talks (34.5 % against 52.3 %; on test-other 39.6 % against 46.2 %, a difference not shown)."
+    },
+    {
+      "id": "voices-named",
+      "form": "bars",
+      "title": "Known voices: no wrong name in either test, and fewer right names for a person remembered from a dial-in",
+      "sub": "The share of known voices, 30 s of each, that the desktop's naming rule as shipped names. AMI's voices, with calls and telephone lines simulated. Longer is better.",
+      "unit": " %",
+      "axis": {"max": 100, "step": 25},
+      "series": [
+        {"name": "Named right", "color": "blue"},
+        {"name": "The right person named or suggested", "color": "grey"}
+      ],
+      "rows": [
+        {"label": "Remembered by the table's microphone", "values": [
+          {"v": "71.4", "from": "docs/evaluation/voices.md", "quote": "| `room` | 77.7 % (26.5; 93.6); 0 | 71.4 % (0.0; 93.6); 0 | 97.3; 93.6 % |"},
+          {"v": "93.6", "from": "docs/evaluation/voices.md", "quote": "| `room` | 77.7 % (26.5; 93.6); 0 | 71.4 % (0.0; 93.6); 0 | 97.3; 93.6 % |"}]},
+        {"label": "Remembered from a dial-in", "values": [
+          {"v": "19.6", "from": "docs/evaluation/voices.md", "quote": "| `tel-call` (a dial-in) | 49.8 % (95.3; 35.7); 2 | 19.6 % (81.7; 0.4); 0 | 96.8; 85.2 % |"},
+          {"v": "85.2", "from": "docs/evaluation/voices.md", "quote": "| `tel-call` (a dial-in) | 49.8 % (95.3; 35.7); 2 | 19.6 % (81.7; 0.4); 0 | 96.8; 85.2 % |"}]}
+      ],
+      "facts": [
+        {"big": "0", "label": "wrong names in either test: no known voice named as somebody else, and no unknown voice named",
+         "values": [
+           {"v": "0", "from": "docs/evaluation/voices.md", "quote": "| 71.4 % (0.0; 93.6); 0 |"},
+           {"v": "0", "from": "docs/evaluation/voices.md", "quote": "| 19.6 % (81.7; 0.4); 0 |"}]},
+        {"big": "95.8 %", "label": "of stretches given to the right person when a voice is known again in another meeting; 88.6 % of turns under 1.5 s",
+         "mark": "AMI, 16 meetings, 9,983 trials · Agent-run only",
+         "values": [
+           {"v": "95.8", "from": "docs/evaluation/voices.md", "quote": "| ERes2Net (3D-Speaker, English), another meeting | 95.8 % | 88.6 % |"},
+           {"v": "88.6", "from": "docs/evaluation/voices.md", "quote": "| ERes2Net (3D-Speaker, English), another meeting | 95.8 % | 88.6 % |"}]},
+        {"big": "13, then 4", "label": "wrong names over every scenario, voices of 30 s and of up to 120 s: by the rule before, and by the rule as shipped",
+         "values": [
+           {"v": "13", "from": "docs/evaluation/voices.md", "quote": "today's rule gave 13 wrong names"},
+           {"v": "4", "from": "docs/evaluation/voices.md", "quote": "4 to three voices under other people's talk where the library had such talk too, which it gave the same"}]}
+      ],
+      "footer": "AMI's voices in 13 conditions, calls and telephone lines simulated · Agent-checked",
+      "alt": "With the desktop's naming rule as shipped, 71.4 % of known voices were named right and 93.6 % named or suggested when each person was remembered by the table's microphone, and 19.6 % and 85.2 % when remembered from a dial-in. Neither test gave a wrong name; over every scenario the rule before gave 13 wrong names and the rule as shipped 4."
+    },
+    {
+      "id": "talking-at-once",
+      "form": "bars",
+      "title": "Talking at once: about two in three of the places found are real, and six in ten real ones are found",
+      "sub": "Places where somebody starts while somebody else is speaking, found from one distant microphone in the hybrid engine's own jobs and compared with AMI's own annotations. Longer is better.",
+      "unit": " %",
+      "axis": {"max": 100, "step": 25},
+      "label_width": 270,
+      "series": [{"name": "Share", "color": "blue"}],
+      "rows": [
+        {"label": "Of the places found, those that are real", "sub": "precision",
+         "values": [{"v": "68.7", "from": "docs/evaluation/talking-at-once.md", "quote": "precision 68.7 %, recall 59.4 %"}]},
+        {"label": "Of the real places, those found", "sub": "recall",
+         "values": [{"v": "59.4", "from": "docs/evaluation/talking-at-once.md", "quote": "precision 68.7 %, recall 59.4 %"}]},
+        {"label": "Who stopped, the same as in the reference", "sub": "841 of the 1,006 places found in both",
+         "values": [{"v": "83.6", "from": "docs/evaluation/talking-at-once.md", "quote": "what came of it the same at 83.6 % (841 of 1,006)"}]},
+        {"label": "\"Louder\" right where it was said", "sub": "from one microphone, 627 places",
+         "values": [{"v": "58", "from": "docs/evaluation/talking-at-once.md", "quote": "\"louder\" 58 % and 68 % (627 places)"}]}
+      ],
+      "facts": [
+        {"big": "0.97", "label": "Pearson's r between each person's count of starting over somebody and the reference's, over 47 people",
+         "values": [{"v": "0.97", "from": "docs/evaluation/talking-at-once.md", "quote": "started over somebody r 0.97"}]},
+        {"big": "1,695", "label": "places in the reference, in AMI's 12 test meetings",
+         "values": [{"v": "1,695", "from": "docs/evaluation/talking-at-once.md", "quote": "1,695 places in the reference"}]}
+      ],
+      "footer": "AMI, 12 test meetings, one distant microphone; the reference is AMI's own annotations · Agent-checked",
+      "alt": "Of the places found where somebody starts while somebody else is speaking, 68.7 % are in AMI's own annotations, and 59.4 % of those annotated are found. Who stopped agrees with the reference at 83.6 % of the places found in both, and \"louder\" is right at 58 % of the places it was said."
+    },
+    {
+      "id": "recording-capture",
+      "form": "progress",
+      "title": "Recording in the browser: the old way lost a large part of the sound, and the page now gets nearly all of it",
+      "sub": "Seconds of sound captured, of the seconds recorded, in headless Chrome on Linux with its fake microphone playing tones. Longer is better.",
+      "label_width": 270,
+      "sections": [
+        {
+          "title": "Sound captured in 74.9 s, with late timers standing in for Windows'",
+          "note": "Agent-run; the old fault agent-checked",
+          "rows": [
+            {"label": "The old audio graph", "color": "grey",
+             "done": {"v": "51.8", "from": "docs/evaluation/recording.md", "quote": "(51.8 s in all for 74.9 s)"},
+             "of": {"v": "74.9", "from": "docs/evaluation/recording.md", "quote": "(51.8 s in all for 74.9 s)"},
+             "text": "51.8 s of 74.9 s"},
+            {"label": "The track read straight, as the page now does", "color": "blue",
+             "done": {"v": "74.8", "from": "docs/evaluation/recording.md", "quote": "the track got 74.8 s for 74.9 s"},
+             "of": {"v": "74.9", "from": "docs/evaluation/recording.md", "quote": "the track got 74.8 s for 74.9 s"},
+             "text": "74.8 s of 74.9 s"}
+          ]
+        },
+        {
+          "title": "The microphone alone, recorded through the page for 50.1 s",
+          "note": "Agent-checked",
+          "rows": [
+            {"label": "Before the change", "sub": "648 splices on its first channel", "color": "grey",
+             "done": {"v": "40.3", "from": "docs/evaluation/recording.md", "quote": "the microphone alone came out 40.3 s long for 50.1 s of recording, with 648 splices on its first channel"},
+             "of": {"v": "50.1", "from": "docs/evaluation/recording.md", "quote": "the microphone alone came out 40.3 s long for 50.1 s of recording, with 648 splices on its first channel"},
+             "text": "40.3 s of 50.1 s"},
+            {"label": "After it", "sub": "no splice", "color": "blue",
+             "done": {"v": "50.2", "from": "docs/evaluation/recording.md", "quote": "the microphone alone 50.2 s for 50.1 s each time, without a splice on either channel"},
+             "of": {"v": "50.1", "from": "docs/evaluation/recording.md", "quote": "the microphone alone 50.2 s for 50.1 s each time, without a splice on either channel"},
+             "text": "50.2 s of 50.1 s"}
+          ]
+        }
+      ],
+      "footer": "Chrome's fake microphone, tones, headless on Linux; nothing was measured on a Windows computer",
+      "alt": "With late timers, the old audio graph captured 51.8 s of 74.9 s recorded, and the track read straight, as the page now does, 74.8 s. Recorded for 50.1 s, the microphone alone came out 40.3 s long with 648 splices before the change, and 50.2 s with no splice after it."
+    },
+    {
+      "id": "recording-music",
+      "form": "bars",
+      "cites": ["docs/evaluation/data.md"],
+      "title": "Music as loud as the speech: errors rise from 7 and 8 in every 100 words to 42 and 43",
+      "sub": "Errors in every 100 words of the finished transcript, by the hybrid engine, with MUSAN's music laid under the headset mix of two AMI meetings. Shorter is better.",
+      "unit": " %",
+      "axis": {"max": 50, "step": 10},
+      "label_width": 170,
+      "series": [
+        {"name": "No music", "color": "grey"},
+        {"name": "Music as loud as the speech", "color": "orange"}
+      ],
+      "rows": [
+        {"label": "IS1009b", "sub": "34 minutes", "values": [
+          {"v": "6.77", "from": "docs/evaluation/recording.md", "quote": "| IS1009b | none | 6.77 %"},
+          {"v": "42.06", "from": "docs/evaluation/recording.md", "quote": "| IS1009b | as loud as the speech | 42.06 %"}]},
+        {"label": "ES2004c", "sub": "39 minutes", "values": [
+          {"v": "8.49", "from": "docs/evaluation/recording.md", "quote": "| ES2004c | none | 8.49 %"},
+          {"v": "43.18", "from": "docs/evaluation/recording.md", "quote": "| ES2004c | as loud as the speech | 43.18 %"}]}
+      ],
+      "facts": [
+        {"big": "1.0 % and 59.1 %", "label": "of the time the notice that most of the sound isn't speech is on, without music and with music as loud as the speech",
+         "mark": "AMI's 16 test meetings, distant microphone",
+         "values": [
+           {"v": "1.0", "from": "docs/evaluation/recording.md", "quote": "| Distant microphone | none | 1.0 % (4 of 16)"},
+           {"v": "59.1", "from": "docs/evaluation/recording.md", "quote": "| Distant microphone | as loud | 59.1 % (16)"}]},
+        {"big": "One run of seven", "label": "with a model that takes the music out first did better than the mix as it is, by one point; six did worse"}
+      ],
+      "footer": "AMI's IS1009b and ES2004c, headset mix; MUSAN's music, CC BY 4.0 · Agent-run only",
+      "alt": "With music as loud as the speech laid under two AMI meetings, the finished transcript's errors in every 100 words rose from 6.77 to 42.06 in IS1009b and from 8.49 to 43.18 in ES2004c. A model that takes the music out first did better in one run of seven."
+    },
+    {
+      "id": "slides",
+      "form": "bars",
+      "title": "Slides: nine in ten words read from drawn slides, three in four at a small size",
+      "sub": "The share of the words on drawn slides that the app reads back, out of the video copy it keeps of a meeting's screen. Longer is better.",
+      "unit": " %",
+      "axis": {"max": 100, "step": 25},
+      "label_width": 270,
+      "series": [{"name": "Words read", "color": "blue"}],
+      "rows": [
+        {"label": "36 drawn slides, at every size", "sub": "3,003 of 3,269 words",
+         "values": [{"v": "91.9", "from": "docs/evaluation/summaries-and-slides.md", "quote": "| Out of the video copy | 91.9 % (3,003 of 3,269) |"}]},
+        {"label": "Those at 960 x 540", "sub": "the smallest size",
+         "values": [{"v": "76.2", "from": "docs/evaluation/summaries-and-slides.md", "quote": "76.2 % of the words at 960 x 540"}]}
+      ],
+      "facts": [
+        {"big": "Every slide", "label": "shown was found, and none made up, in each of ten kinds of drawn meeting",
+         "mark": "Agent-run only, tuned on both sets"},
+        {"big": "Not measured", "label": "how often a summary's action items, decisions and owners are right: there is no data for it that can be published"}
+      ],
+      "footer": "Slides drawn by the app's own tool, not real ones · Agent-run only",
+      "alt": "Out of the video copy the app keeps, it read 91.9 % of the words on 36 drawn slides (3,003 of 3,269), and 76.2 % at 960 x 540, the smallest size. Every slide shown in the drawn meetings was found and none made up; summaries are not measured on open data."
+    },
+    {
+      "id": "checks-hosting",
+      "form": "board",
+      "title": "Installing and hosting: the checks",
+      "sub": "Pass-or-fail checks on one machine, with the test realm's invented people. The counts are of checks as the scripts report them.",
+      "tiles": [
+        {"status": "passed", "what": "The desktop's packages: PyAV 19.0.2, and lock files that take each package from one index",
+         "count": "fast suite 881 passed; browser checks 324, 96 and 75 ok, none failing; every locked version the same",
+         "mark": "Agent-run only",
+         "values": [
+           {"v": "881", "from": "docs/evaluation/deployment.md", "quote": "880 passed on 19.0.0 and 881 on 19.0.2"},
+           {"v": "324", "from": "docs/evaluation/deployment.md", "quote": "`session_check.py` 324 checks ok, `meeting_check.py` 96 and `record_check.py` 75, none failing"},
+           {"v": "96", "from": "docs/evaluation/deployment.md", "quote": "`session_check.py` 324 checks ok, `meeting_check.py` 96 and `record_check.py` 75, none failing"},
+           {"v": "75", "from": "docs/evaluation/deployment.md", "quote": "`session_check.py` 324 checks ok, `meeting_check.py` 96 and `record_check.py` 75, none failing"}]},
+        {"status": "passed", "what": "The chart on a kind cluster, CPU only: the last candidate of the first multi-user stage, not the code committed",
+         "count": "check.sh 71 ok; cluster_check.py 34 ok; check-copy-in.sh 6 ok; two_people_check.py 79 ok, 0 failed",
+         "mark": "Agent-run only",
+         "values": [
+           {"v": "71", "from": "docs/evaluation/deployment.md", "quote": "`check.sh` 71 ok, `cluster_check.py` 34 ok, `check-copy-in.sh` 6 ok"},
+           {"v": "34", "from": "docs/evaluation/deployment.md", "quote": "`check.sh` 71 ok, `cluster_check.py` 34 ok, `check-copy-in.sh` 6 ok"},
+           {"v": "6", "from": "docs/evaluation/deployment.md", "quote": "`check.sh` 71 ok, `cluster_check.py` 34 ok, `check-copy-in.sh` 6 ok"},
+           {"v": "79", "from": "docs/evaluation/deployment.md", "quote": "the live text keeps up with the whole recording: 79 ok, 0 failed"}]},
+        {"status": "passed", "what": "The test realm's secrets kept off programs' command lines",
+         "count": "none, in 559 programs started",
+         "mark": "Agent-checked in part, with a control",
+         "values": [{"v": "559", "from": "docs/evaluation/deployment.md", "quote": "started 559 programs, and none had one"}]},
+        {"status": "passed", "what": "An instance people keep, through pods deleted, up.sh again, the node restarted and killed, and the cluster made again",
+         "count": "after each of the six, 2 of 2 sessions and 6 of 6 files the same",
+         "mark": "Agent-checked in part",
+         "values": [
+           {"v": "2 of 2", "from": "docs/evaluation/deployment.md", "quote": "2 of 2 sessions, and 6 of 6 files the same"},
+           {"v": "6 of 6", "from": "docs/evaluation/deployment.md", "quote": "2 of 2 sessions, and 6 of 6 files the same"}]},
+        {"status": "passed", "what": "A cluster made from the package alone, its node cut off from the internet",
+         "count": "CPU: check.sh 57 checks, 0 failed; GPU: 57 and its GPU checks' 4, check-gpu.sh 4 and 4, 0 failed",
+         "mark": "Agent-checked in part",
+         "values": [
+           {"v": "57", "from": "docs/evaluation/deployment.md", "quote": "Stage 1 passed (`check.sh`: 57 checks, 0 failed)"},
+           {"v": "4", "from": "docs/evaluation/deployment.md", "quote": "Stage 2 passed (`check.sh` 57 checks and its GPU checks' 4, `check-gpu.sh` with the excerpt 4 and 4, 0 failed)"}]},
+        {"status": "failed", "what": "Without the models the package leaves out: reading a meeting's screen",
+         "count": "the screen-reading job ended in an error; the package's README says so, and the server was not changed",
+         "mark": "Agent-checked in part"},
+        {"status": "failed", "what": "Without the models the package leaves out: naming a voice",
+         "count": "naming a voice answered 500; the package's README says so, and the server was not changed",
+         "mark": "Agent-checked in part",
+         "values": [{"v": "500", "from": "docs/evaluation/deployment.md", "quote": "And naming a voice with \"remember\" answered 500"}]}
+      ],
+      "footer": "The JFK clip (public domain) and an excerpt of AMI's ES2004a · each check's mark on its tile",
+      "alt": "Of the checks of installing and hosting, the desktop's packages, the chart on a kind cluster, the secrets kept off command lines, the instance people keep and the cluster made from the package alone passed. Without the models the package leaves out, two things failed: reading a meeting's screen, and naming a voice (500)."
+    },
+    {
+      "id": "checks-gpus",
+      "form": "board",
+      "title": "GPUs in a cluster: the checks",
+      "sub": "The chart's GPU half on a kind cluster with one RTX A5000 (24 GB). The counts are of checks as the scripts report them.",
+      "tiles": [
+        {"status": "passed", "what": "The server on a GPU, as committed, with Qwen3-ASR 1.7B alone",
+         "count": "check.sh 79 checks, none failed; a person's whole way, from another machine, three times, 41 checks each, none failed",
+         "values": [
+           {"v": "79", "from": "docs/evaluation/gpu.md", "quote": "`check.sh` passed 79 checks and failed none"},
+           {"v": "41", "from": "docs/evaluation/gpu.md", "quote": "went through the whole way three times, 41 checks each, none failed"}]},
+        {"status": "passed", "what": "Pandemonium and the summary model on the same GPU",
+         "count": "four voices of four; the recap written, not read against the meeting; check.sh 83 checks and check-gpu.sh 15, none failed",
+         "values": [
+           {"v": "83", "from": "docs/evaluation/gpu.md", "quote": "`check.sh` passed 83 checks and failed none, and `check-gpu.sh` with the excerpt its 15: four voices of four"},
+           {"v": "15", "from": "docs/evaluation/gpu.md", "quote": "`check.sh` passed 83 checks and failed none, and `check-gpu.sh` with the excerpt its 15: four voices of four"}]},
+        {"status": "passed", "what": "The hybrid engine in a cluster, on a 120-second excerpt of AMI's IS1009a",
+         "count": "four voices of four, the GPU at most 8.4 GB",
+         "values": [{"v": "8.4", "from": "docs/evaluation/gpu.md", "quote": "The GPU was at most 8.4 GB in use"}]},
+        {"status": "unfinished", "what": "The hybrid engine in a cluster, on AMI's EN2002c, 49.5 minutes",
+         "count": "not finished: the shared machine, short of memory, stopped the cluster less than two minutes into the hybrid's transcript",
+         "values": [{"v": "49.5", "from": "docs/evaluation/gpu.md", "quote": "Array1-01, 49.5 minutes"}]}
+      ],
+      "footer": "The JFK clip, and AMI's IS1009a and EN2002c · Agent-run only",
+      "alt": "On one GPU in a kind cluster, the server with Qwen3-ASR passed its 79 checks and a person's whole way three times, Pandemonium and the summary model passed, and the hybrid engine passed on a 120-second excerpt; on a 49.5-minute meeting the hybrid did not finish, the shared machine having stopped the cluster for want of memory."
+    },
+    {
+      "id": "checks-teams",
+      "form": "board",
+      "title": "Sign-in, teams and sharing: the checks",
+      "sub": "On a kind cluster with Keycloak 26.8.2, oauth2-proxy and the test realm's invented people, and in headless Chrome. The counts are of checks as the scripts report them.",
+      "tiles": [
+        {"status": "passed", "what": "Teams kept in Keycloak: what owners, admins and everybody else may do",
+         "count": "check.py's 90 checks, 0 failed",
+         "values": [{"v": "90", "from": "docs/evaluation/teams.md", "quote": "(`check.py`'s 90 checks, then the rest, 0 failed)"}]},
+        {"status": "passed", "what": "A meeting shared with a person, as a viewer and as an editor, and with a team",
+         "count": "check.py's 133 checks, 0 failed, on two runs, and twice more after the check was changed",
+         "values": [{"v": "133", "from": "docs/evaluation/teams.md", "quote": "end twice more (133 checks each, 0 failed)"}]},
+        {"status": "fixed", "what": "Keycloak's admin API kept from the realm's people",
+         "count": "before the mending, 14 of 35 checks failed; after it, 23 of 23 passed",
+         "mark": "The fault was found by an agent's security review",
+         "values": [
+           {"v": "14", "from": "docs/evaluation/teams.md", "quote": "`guarded()` failed 14 of its 35 checks"},
+           {"v": "35", "from": "docs/evaluation/teams.md", "quote": "`guarded()` failed 14 of its 35 checks"},
+           {"v": "23 of 23", "from": "docs/evaluation/teams.md", "quote": "`guarded()` then passed 23 of 23"}]},
+        {"status": "passed", "what": "A realm renamed, people's spaces moved with it",
+         "count": "31 of 31 after each of three runs; the undo 21 of 21; in Chrome 7 of 7",
+         "values": [
+           {"v": "31 of 31", "from": "docs/evaluation/teams.md", "quote": "After each run the check passed 31 of 31"},
+           {"v": "21 of 21", "from": "docs/evaluation/teams.md", "quote": "The undo passed 21 of 21"},
+           {"v": "7 of 7", "from": "docs/evaluation/teams.md", "quote": "In Chrome (7 of 7)"}]},
+        {"status": "passed", "what": "Sign-up at a deployment's domains, an admin letting each in",
+         "count": "signup_check.py 37 checks, 0 failed, twice; 36 with the changes merged",
+         "values": [
+           {"v": "37", "from": "docs/evaluation/teams.md", "quote": "`signup_check.py` passed twice (37 checks each, 0 failed)"},
+           {"v": "36", "from": "docs/evaluation/teams.md", "quote": "`signup_check.py` passed 36 checks, none failed"}]},
+        {"status": "passed", "what": "Keycloak's pages in AudioCool's look, light and dark",
+         "count": "503 checks over 10 pages, none failed; dark by default, 308 checks, none failed, on the third run",
+         "values": [
+           {"v": "503", "from": "docs/evaluation/teams.md", "quote": "(a) 503 checks passed, none failed, over the 10 pages"},
+           {"v": "10", "from": "docs/evaluation/teams.md", "quote": "(a) 503 checks passed, none failed, over the 10 pages"},
+           {"v": "308", "from": "docs/evaluation/teams.md", "quote": "The check passed 308 checks, none failed, on its third run"}]},
+        {"status": "passed", "what": "Team libraries, moving meetings and sharing many at once",
+         "count": "sharing_check.py 153 checks on each of three runs; check.sh 193; none failed; a review found 9 problems, all fixed",
+         "mark": "Agent-checked: a review by an agent that wrote none of it",
+         "values": [
+           {"v": "153", "from": "docs/evaluation/teams.md", "quote": "`sharing_check.py` passed 153 checks, none failed, on each of three runs; `check.sh` 193, none failed"},
+           {"v": "193", "from": "docs/evaluation/teams.md", "quote": "`sharing_check.py` passed 153 checks, none failed, on each of three runs; `check.sh` 193, none failed"},
+           {"v": "9", "from": "docs/evaluation/teams.md", "quote": "The review found 9 problems"}]},
+        {"status": "passed", "what": "Phone pairing off, and a meeting's statistics for admins alone",
+         "count": "check.sh 197 checks, none failed, with pairing off and on",
+         "values": [{"v": "197", "from": "docs/evaluation/teams.md", "quote": "Both together, pairing off: `check.sh` 197 checks (three more, of the figures), none failed"}]}
+      ],
+      "footer": "Invented people and the JFK clip · Agent-run only, but where a tile says more",
+      "alt": "Every check of sign-in, teams and sharing passed in the end. Keycloak's admin API failed 14 of 35 checks before it was mended and passed 23 of 23 after; the others passed, from check.py's 90 checks for teams to check.sh's 197 with phone pairing off and on."
+    },
+    {
+      "id": "gpu-times",
+      "form": "ranges",
+      "title": "A meeting's time with the GPU held, and not held",
+      "sub": "Seconds the hybrid engine took over AMI's EN2002c, 49.5 minutes, on one RTX A5000 of a busy shared machine: from the quickest run to the slowest. Further left is better.",
+      "unit": " s",
+      "axis": {"min": 240, "max": 420, "step": 20},
+      "series": [
+        {"name": "The GPU held for the server", "color": "blue"},
+        {"name": "Not held", "color": "grey"}
+      ],
+      "rows": [
+        {"label": "Held", "sub": "eleven runs", "color": "blue",
+         "lo": {"v": "253", "from": "docs/evaluation/gpu.md", "quote": "The hybrid took 253 to 263 s, by its own count, in eleven runs"},
+         "hi": {"v": "263", "from": "docs/evaluation/gpu.md", "quote": "The hybrid took 253 to 263 s, by its own count, in eleven runs"}},
+        {"label": "Not held", "sub": "six runs", "color": "grey",
+         "lo": {"v": "257", "from": "docs/evaluation/gpu.md", "quote": "and 257 to 264 s in six with nothing held"},
+         "hi": {"v": "264", "from": "docs/evaluation/gpu.md", "quote": "and 257 to 264 s in six with nothing held"}},
+        {"label": "Held, three more runs", "sub": "not explained", "color": "blue",
+         "lo": {"v": "393", "from": "docs/evaluation/gpu.md", "quote": "Three more runs under the hold took 393 to 403 s"},
+         "hi": {"v": "403", "from": "docs/evaluation/gpu.md", "quote": "Three more runs under the hold took 393 to 403 s"}}
+      ],
+      "facts": [
+        {"big": "1.0 to 1.3 s", "label": "live text's median delay on the page while another person's jobs run on the GPU; at most 4.2 to 5.6 s",
+         "mark": "The JFK clip again and again",
+         "values": [
+           {"v": "1.0 to 1.3", "from": "docs/evaluation/gpu.md", "quote": "a median 1.0 to 1.3 s after each line's end (at most 4.2 to 5.6 s)"},
+           {"v": "4.2 to 5.6", "from": "docs/evaluation/gpu.md", "quote": "a median 1.0 to 1.3 s after each line's end (at most 4.2 to 5.6 s)"}]},
+        {"big": "23,264 to 554 MiB", "label": "a held GPU's free memory; another program asking for 1,578 MiB then ran out of memory",
+         "mark": "PyTorch 2.8.0",
+         "values": [
+           {"v": "23,264", "from": "docs/evaluation/gpu.md", "quote": "The hold took the GPU from 23,264 MiB free to 554"},
+           {"v": "554", "from": "docs/evaluation/gpu.md", "quote": "The hold took the GPU from 23,264 MiB free to 554"},
+           {"v": "1,578", "from": "docs/evaluation/gpu.md", "quote": "Another program that then asked for 1,578 MiB ran out of memory"}]}
+      ],
+      "footer": "AMI's EN2002c, distant microphone · Agent-run only",
+      "alt": "The hybrid engine took 253 to 263 s over a 49.5-minute meeting in eleven runs with the GPU held, and 257 to 264 s in six runs without; three more held runs took 393 to 403 s, which was not explained."
+    }
+  ]
+}

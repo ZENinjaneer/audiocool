@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="977" viewBox="0 0 880 977" role="img" aria-labelledby="word-times-known-light-title word-times-known-light-desc">
+<title id="word-times-known-light-title">Against boundaries known from the signal: C is far ahead where a voice starts before a second joins it, and behind where it stops while the second talks</title>
+<desc id="word-times-known-light-desc">Against boundaries known from the signal, within 50 ms. One voice at a time, B and C are ahead of A: starts 76.5 and 77.2 % against 69.5 %, ends 70.2 and 70.9 % against 53.2 %. With two voices, C is far ahead at the first voice's start (79.6 % against 25.7 % for A on test-clean, 81.2 % against 33.7 % on test-other) and behind at its end while the second talks (34.5 % against 52.3 %; on test-other 39.6 % against 46.2 %, a difference not shown).</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="976" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<rect x="16" y="693" width="848" height="73" rx="6" fill="#f2f2f2"/>
+<rect x="16" y="772" width="848" height="102" rx="6" fill="#f2f2f2"/>
+<path d="M326 294L326 444" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M326 494L326 644" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M326 694L326 873" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M438.2 294L438.2 444" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M438.2 494L438.2 644" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M438.2 694L438.2 873" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M550.3 294L550.3 444" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M550.3 494L550.3 644" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M550.3 694L550.3 873" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M662.5 294L662.5 444" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M662.5 494L662.5 644" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M662.5 694L662.5 873" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M774.6 294L774.6 444" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M774.6 494L774.6 644" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M774.6 694L774.6 873" stroke="#e7e7e7" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Against boundaries known from the signal: C is far ahead where a</text>
+<text x="28" y="79.2" class="t">voice starts before a second joins it, and behind where it stops while</text>
+<text x="28" y="111.2" class="t">the second talks</text>
+<text x="28" y="139.3" class="s">LibriSpeech's read speech placed at known positions, one voice at a time or two laid over each other: the</text>
+<text x="28" y="160.3" class="s">share of boundaries a system puts within 50 ms of the signal's. Longer is better.</text>
+<rect x="28" y="187" width="13" height="13" rx="3" fill="#8a8a8a"/>
+<text x="48" y="199.3" class="gb">A:</text>
+<text x="70.4" y="199.3" class="g">as the app times words today</text>
+<rect x="314.9" y="187" width="13" height="13" rx="3" fill="#f47230"/>
+<text x="334.9" y="199.3" class="gb">B:</text>
+<text x="357.3" y="199.3" class="g">Cohere Transcribe times its own words</text>
+<rect x="28" y="212" width="13" height="13" rx="3" fill="#257de0"/>
+<text x="48" y="224.3" class="gb">C:</text>
+<text x="70.4" y="224.3" class="g">Cohere Transcribe times every word</text>
+<text x="28" y="263.4" class="h">One voice at a time</text>
+<text x="28" y="284.5" class="n">test-clean, 318 utterances</text>
+<text x="28" y="314.9" class="h">Starts</text>
+<text x="319" y="314.5" class="k" text-anchor="end">A</text>
+<path d="M326 302H633.8A4 4 0 0 1 637.8 306V313A4 4 0 0 1 633.8 317H326Z" fill="#8a8a8a"/>
+<text x="644.8" y="316.7" class="v">69.5 %</text>
+<text x="319" y="335.5" class="k" text-anchor="end">B</text>
+<path d="M326 323H665.2A4 4 0 0 1 669.2 327V334A4 4 0 0 1 665.2 338H326Z" fill="#f47230"/>
+<text x="676.2" y="337.7" class="v">76.5 %</text>
+<text x="319" y="356.5" class="k" text-anchor="end">C</text>
+<path d="M326 344H668.3A4 4 0 0 1 672.3 348V355A4 4 0 0 1 668.3 359H326Z" fill="#257de0"/>
+<text x="679.3" y="358.7" class="v">77.2 %</text>
+<text x="28" y="393.9" class="h">Ends</text>
+<text x="319" y="393.5" class="k" text-anchor="end">A</text>
+<path d="M326 381H560.7A4 4 0 0 1 564.7 385V392A4 4 0 0 1 560.7 396H326Z" fill="#8a8a8a"/>
+<text x="571.7" y="395.7" class="v">53.2 %</text>
+<text x="319" y="414.5" class="k" text-anchor="end">B</text>
+<path d="M326 402H636.9A4 4 0 0 1 640.9 406V413A4 4 0 0 1 636.9 417H326Z" fill="#f47230"/>
+<text x="647.9" y="416.7" class="v">70.2 %</text>
+<text x="319" y="435.5" class="k" text-anchor="end">C</text>
+<path d="M326 423H640.1A4 4 0 0 1 644.1 427V434A4 4 0 0 1 640.1 438H326Z" fill="#257de0"/>
+<text x="651.1" y="437.7" class="v">70.9 %</text>
+<text x="28" y="483.4" class="h">Two voices: the first voice's start, before the second joins it</text>
+<text x="28" y="514.9" class="h">test-clean</text>
+<text x="28" y="536" class="r">480 pairs</text>
+<text x="319" y="514.5" class="k" text-anchor="end">A</text>
+<path d="M326 502H437.3A4 4 0 0 1 441.3 506V513A4 4 0 0 1 437.3 517H326Z" fill="#8a8a8a"/>
+<text x="448.3" y="516.7" class="v">25.7 %</text>
+<text x="319" y="535.5" class="k" text-anchor="end">B</text>
+<path d="M326 523H454.3A4 4 0 0 1 458.3 527V534A4 4 0 0 1 454.3 538H326Z" fill="#f47230"/>
+<text x="465.3" y="537.7" class="v">29.5 %</text>
+<text x="319" y="556.5" class="k" text-anchor="end">C</text>
+<path d="M326 544H679.1A4 4 0 0 1 683.1 548V555A4 4 0 0 1 679.1 559H326Z" fill="#257de0"/>
+<text x="690.1" y="558.7" class="v">79.6 %</text>
+<text x="28" y="593.9" class="h">test-other</text>
+<text x="28" y="615" class="r">780 pairs</text>
+<text x="319" y="593.5" class="k" text-anchor="end">A</text>
+<path d="M326 581H473.2A4 4 0 0 1 477.2 585V592A4 4 0 0 1 473.2 596H326Z" fill="#8a8a8a"/>
+<text x="484.2" y="595.7" class="v">33.7 %</text>
+<text x="319" y="614.5" class="k" text-anchor="end">B</text>
+<path d="M326 602H479.9A4 4 0 0 1 483.9 606V613A4 4 0 0 1 479.9 617H326Z" fill="#f47230"/>
+<text x="490.9" y="616.7" class="v">35.2 %</text>
+<text x="319" y="635.5" class="k" text-anchor="end">C</text>
+<path d="M326 623H686.3A4 4 0 0 1 690.3 627V634A4 4 0 0 1 686.3 638H326Z" fill="#257de0"/>
+<text x="697.3" y="637.7" class="v">81.2 %</text>
+<text x="28" y="683.4" class="h">Two voices: the first voice's end, while the second is talking</text>
+<text x="28" y="714.9" class="h">test-clean</text>
+<text x="28" y="736" class="r">480 pairs</text>
+<text x="319" y="714.5" class="k" text-anchor="end">A</text>
+<path d="M326 702H556.6A4 4 0 0 1 560.6 706V713A4 4 0 0 1 556.6 717H326Z" fill="#8a8a8a"/>
+<text x="567.6" y="716.7" class="v">52.3 %</text>
+<text x="319" y="735.5" class="k" text-anchor="end">B</text>
+<path d="M326 723H556.6A4 4 0 0 1 560.6 727V734A4 4 0 0 1 556.6 738H326Z" fill="#f47230"/>
+<text x="567.6" y="737.7" class="v">52.3 %</text>
+<text x="319" y="756.5" class="k" text-anchor="end">C</text>
+<path d="M326 744H476.8A4 4 0 0 1 480.8 748V755A4 4 0 0 1 476.8 759H326Z" fill="#257de0"/>
+<text x="487.8" y="758.7" class="v">34.5 %</text>
+<text x="28" y="793.9" class="h">test-other</text>
+<text x="28" y="815" class="r">780 pairs</text>
+<text x="28" y="839" class="n">Here the difference is not shown: it</text>
+<text x="28" y="859" class="n">could be chance.</text>
+<text x="319" y="793.5" class="k" text-anchor="end">A</text>
+<path d="M326 781H529.3A4 4 0 0 1 533.3 785V792A4 4 0 0 1 529.3 796H326Z" fill="#8a8a8a"/>
+<text x="540.3" y="795.7" class="v">46.2 %</text>
+<text x="319" y="814.5" class="k" text-anchor="end">B</text>
+<path d="M326 802H529.3A4 4 0 0 1 533.3 806V813A4 4 0 0 1 529.3 817H326Z" fill="#f47230"/>
+<text x="540.3" y="816.7" class="v">46.2 %</text>
+<text x="319" y="835.5" class="k" text-anchor="end">C</text>
+<path d="M326 823H499.7A4 4 0 0 1 503.7 827V834A4 4 0 0 1 499.7 838H326Z" fill="#257de0"/>
+<text x="510.7" y="837.7" class="v">39.6 %</text>
+<text x="326" y="891" class="x" text-anchor="middle">0</text>
+<text x="438.2" y="891" class="x" text-anchor="middle">25</text>
+<text x="550.3" y="891" class="x" text-anchor="middle">50</text>
+<text x="662.5" y="891" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="891" class="x" text-anchor="middle">100 %</text>
+<text x="28" y="930.7" class="f">LibriSpeech test-clean and test-other, CC BY 4.0; the boundaries come from a rule on the clean signal, not a person's marks ·</text>
+<text x="28" y="949.7" class="f">Agent-checked</text>
+</svg>

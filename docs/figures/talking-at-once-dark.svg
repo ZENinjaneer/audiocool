@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="693" viewBox="0 0 880 693" role="img" aria-labelledby="talking-at-once-dark-title talking-at-once-dark-desc">
+<title id="talking-at-once-dark-title">Talking at once: about two in three of the places found are real, and six in ten real ones are found</title>
+<desc id="talking-at-once-dark-desc">Of the places found where somebody starts while somebody else is speaking, 68.7 % are in AMI's own annotations, and 59.4 % of those annotated are found. Who stopped agrees with the reference at 83.6 % of the places found in both, and &quot;louder&quot; is right at 58 % of the places it was said.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="692" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M314 148L314 492" stroke="#474747" stroke-width="1"/>
+<path d="M429.2 148L429.2 492" stroke="#303030" stroke-width="1"/>
+<path d="M544.3 148L544.3 492" stroke="#303030" stroke-width="1"/>
+<path d="M659.5 148L659.5 492" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 148L774.6 492" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">Talking at once: about two in three of the places found are real, and</text>
+<text x="28" y="79.2" class="t">six in ten real ones are found</text>
+<text x="28" y="107.3" class="s">Places where somebody starts while somebody else is speaking, found from one distant microphone in the</text>
+<text x="28" y="128.3" class="s">hybrid engine's own jobs and compared with AMI's own annotations. Longer is better.</text>
+<text x="28" y="171.4" class="h">Of the places found, those</text>
+<text x="28" y="195.4" class="h">that are real</text>
+<text x="28" y="216.5" class="r">precision</text>
+<path d="M314 156H626.5A4 4 0 0 1 630.5 160V172A4 4 0 0 1 626.5 176H314Z" fill="#338ced"/>
+<text x="637.5" y="173.2" class="v">68.7 %</text>
+<text x="28" y="259.4" class="h">Of the real places, those</text>
+<text x="28" y="283.4" class="h">found</text>
+<text x="28" y="304.5" class="r">recall</text>
+<path d="M314 244H583.6A4 4 0 0 1 587.6 248V260A4 4 0 0 1 583.6 264H314Z" fill="#338ced"/>
+<text x="594.6" y="261.2" class="v">59.4 %</text>
+<text x="28" y="347.4" class="h">Who stopped, the same as in</text>
+<text x="28" y="371.4" class="h">the reference</text>
+<text x="28" y="392.5" class="r">841 of the 1,006 places found in both</text>
+<path d="M314 332H695.1A4 4 0 0 1 699.1 336V348A4 4 0 0 1 695.1 352H314Z" fill="#338ced"/>
+<text x="706.1" y="349.2" class="v">83.6 %</text>
+<text x="28" y="435.4" class="h">&quot;Louder&quot; right where it was</text>
+<text x="28" y="459.4" class="h">said</text>
+<text x="28" y="480.5" class="r">from one microphone, 627 places</text>
+<path d="M314 420H577.2A4 4 0 0 1 581.2 424V436A4 4 0 0 1 577.2 440H314Z" fill="#338ced"/>
+<text x="588.2" y="437.2" class="v">58 %</text>
+<text x="314" y="510" class="x" text-anchor="middle">0</text>
+<text x="429.2" y="510" class="x" text-anchor="middle">25</text>
+<text x="544.3" y="510" class="x" text-anchor="middle">50</text>
+<text x="659.5" y="510" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="510" class="x" text-anchor="middle">100 %</text>
+<rect x="28" y="534" width="405" height="102" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="43" y="571.2" class="fb">0.97</text>
+<text x="43" y="596.5" class="pn">Pearson's r between each person's count of starting</text>
+<text x="43" y="616.5" class="pn">over somebody and the reference's, over 47 people</text>
+<rect x="447" y="534" width="405" height="102" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="462" y="571.2" class="fb">1,695</text>
+<text x="462" y="596.5" class="pn">places in the reference, in AMI's 12 test meetings</text>
+<text x="28" y="665.7" class="f">AMI, 12 test meetings, one distant microphone; the reference is AMI's own annotations · Agent-checked</text>
+</svg>

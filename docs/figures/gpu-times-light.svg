@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="561" viewBox="0 0 880 561" role="img" aria-labelledby="gpu-times-light-title gpu-times-light-desc">
+<title id="gpu-times-light-title">A meeting's time with the GPU held, and not held</title>
+<desc id="gpu-times-light-desc">The hybrid engine took 253 to 263 s over a 49.5-minute meeting in eleven runs with the GPU held, and 257 to 264 s in six runs without; three more held runs took 393 to 403 s, which was not explained.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="560" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<path d="M331 151L331 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M381.7 151L381.7 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M432.5 151L432.5 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M483.2 151L483.2 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M533.9 151L533.9 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M584.6 151L584.6 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M635.3 151L635.3 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M686 151L686 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M736.7 151L736.7 335" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M787.5 151L787.5 335" stroke="#e7e7e7" stroke-width="1"/>
+<text x="28" y="47.2" class="t">A meeting's time with the GPU held, and not held</text>
+<text x="28" y="75.3" class="s">Seconds the hybrid engine took over AMI's EN2002c, 49.5 minutes, on one RTX A5000 of a busy shared</text>
+<text x="28" y="96.3" class="s">machine: from the quickest run to the slowest. Further left is better.</text>
+<rect x="28" y="123" width="13" height="13" rx="3" fill="#257de0"/>
+<text x="48" y="135.3" class="g">The GPU held for the server</text>
+<rect x="284.1" y="123" width="13" height="13" rx="3" fill="#8a8a8a"/>
+<text x="304.1" y="135.3" class="g">Not held</text>
+<text x="28" y="171.4" class="h">Held</text>
+<text x="28" y="192.5" class="r">eleven runs</text>
+<rect x="364" y="159" width="25.4" height="14" rx="7" fill="#257de0"/>
+<text x="357" y="173.2" class="v" text-anchor="end">253</text>
+<text x="396.3" y="173.2" class="v">263 s</text>
+<text x="28" y="235.4" class="h">Not held</text>
+<text x="28" y="256.5" class="r">six runs</text>
+<rect x="374.1" y="223" width="17.8" height="14" rx="7" fill="#8a8a8a"/>
+<text x="367.1" y="237.2" class="v" text-anchor="end">257</text>
+<text x="398.9" y="237.2" class="v">264 s</text>
+<text x="28" y="299.4" class="h">Held, three more runs</text>
+<text x="28" y="320.5" class="r">not explained</text>
+<rect x="719" y="287" width="25.4" height="14" rx="7" fill="#257de0"/>
+<text x="712" y="301.2" class="v" text-anchor="end">393</text>
+<text x="751.4" y="301.2" class="v">403 s</text>
+<text x="331" y="353" class="x" text-anchor="middle">240</text>
+<text x="381.7" y="353" class="x" text-anchor="middle">260</text>
+<text x="432.5" y="353" class="x" text-anchor="middle">280</text>
+<text x="483.2" y="353" class="x" text-anchor="middle">300</text>
+<text x="533.9" y="353" class="x" text-anchor="middle">320</text>
+<text x="584.6" y="353" class="x" text-anchor="middle">340</text>
+<text x="635.3" y="353" class="x" text-anchor="middle">360</text>
+<text x="686" y="353" class="x" text-anchor="middle">380</text>
+<text x="736.7" y="353" class="x" text-anchor="middle">400</text>
+<text x="787.5" y="353" class="x" text-anchor="middle">420 s</text>
+<rect x="28" y="377" width="405" height="127" rx="8" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<text x="43" y="414.2" class="fb">1.0 to 1.3 s</text>
+<text x="43" y="439.5" class="pn">live text's median delay on the page while another</text>
+<text x="43" y="459.5" class="pn">person's jobs run on the GPU; at most 4.2 to 5.6 s</text>
+<text x="43" y="484.7" class="f">The JFK clip again and again</text>
+<rect x="447" y="377" width="405" height="127" rx="8" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<text x="462" y="414.2" class="fb">23,264 to 554 MiB</text>
+<text x="462" y="439.5" class="pn">a held GPU's free memory; another program asking</text>
+<text x="462" y="459.5" class="pn">for 1,578 MiB then ran out of memory</text>
+<text x="462" y="484.7" class="f">PyTorch 2.8.0</text>
+<text x="28" y="533.7" class="f">AMI's EN2002c, distant microphone · Agent-run only</text>
+</svg>

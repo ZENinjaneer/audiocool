@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="549" viewBox="0 0 880 549" role="img" aria-labelledby="checks-gpus-light-title checks-gpus-light-desc">
+<title id="checks-gpus-light-title">GPUs in a cluster: the checks</title>
+<desc id="checks-gpus-light-desc">On one GPU in a kind cluster, the server with Qwen3-ASR passed its 79 checks and a person's whole way three times, Pandemonium and the summary model passed, and the hybrid engine passed on a 120-second excerpt; on a 49.5-minute meeting the hybrid did not finish, the shared machine having stopped the cluster for want of memory.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="548" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<text x="28" y="47.2" class="t">GPUs in a cluster: the checks</text>
+<text x="28" y="75.3" class="s">The chart's GPU half on a kind cluster with one RTX A5000 (24 GB). The counts are of checks as the scripts</text>
+<text x="28" y="96.3" class="s">report them.</text>
+<rect x="28" y="122" width="405" height="175" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="150" r="11" fill="#0aac23"/>
+<path d="M50 150.2L53.6 153.9L60.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="155.8" class="hb">Passed</text>
+<text x="44" y="187.3" class="hb">The server on a GPU, as committed, with</text>
+<text x="44" y="208.3" class="hb">Qwen3-ASR 1.7B alone</text>
+<text x="44" y="233.3" class="p">check.sh 79 checks, none failed; a person's whole</text>
+<text x="44" y="254.3" class="p">way, from another machine, three times, 41</text>
+<text x="44" y="275.3" class="p">checks each, none failed</text>
+<rect x="447" y="122" width="405" height="175" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="474" cy="150" r="11" fill="#0aac23"/>
+<path d="M469 150.2L472.6 153.9L479.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="155.8" class="hb">Passed</text>
+<text x="463" y="187.3" class="hb">Pandemonium and the summary model on the</text>
+<text x="463" y="208.3" class="hb">same GPU</text>
+<text x="463" y="233.3" class="p">four voices of four; the recap written, not read</text>
+<text x="463" y="254.3" class="p">against the meeting; check.sh 83 checks and</text>
+<text x="463" y="275.3" class="p">check-gpu.sh 15, none failed</text>
+<rect x="28" y="311" width="405" height="175" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="55" cy="339" r="11" fill="#0aac23"/>
+<path d="M50 339.2L53.6 342.9L60.2 335.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="344.8" class="hb">Passed</text>
+<text x="44" y="376.3" class="hb">The hybrid engine in a cluster, on a</text>
+<text x="44" y="397.3" class="hb">120-second excerpt of AMI's IS1009a</text>
+<text x="44" y="422.3" class="p">four voices of four, the GPU at most 8.4 GB</text>
+<rect x="447" y="311" width="405" height="175" rx="10" fill="#f9f9f9" stroke="#d8d8d8" stroke-width="1"/>
+<circle cx="474" cy="339" r="11" fill="#f18a59"/>
+<circle cx="469" cy="339" r="1.8" fill="#0b0b0b"/>
+<circle cx="474" cy="339" r="1.8" fill="#0b0b0b"/>
+<circle cx="479" cy="339" r="1.8" fill="#0b0b0b"/>
+<text x="493" y="344.8" class="hb">Not finished</text>
+<text x="463" y="376.3" class="hb">The hybrid engine in a cluster, on AMI's</text>
+<text x="463" y="397.3" class="hb">EN2002c, 49.5 minutes</text>
+<text x="463" y="422.3" class="p">not finished: the shared machine, short of</text>
+<text x="463" y="443.3" class="p">memory, stopped the cluster less than two</text>
+<text x="463" y="464.3" class="p">minutes into the hybrid's transcript</text>
+<text x="28" y="521.7" class="f">The JFK clip, and AMI's IS1009a and EN2002c · Agent-run only</text>
+</svg>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="592" viewBox="0 0 880 592" role="img" aria-labelledby="at-a-glance-dark-title at-a-glance-dark-desc">
+<title id="at-a-glance-dark-title">At a glance: 109 whole meetings and 3,630 read utterances, all public data, and no figure checked by a person</title>
+<desc id="at-a-glance-dark-desc">The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="591" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<text x="28" y="47.2" class="t">At a glance: 109 whole meetings and 3,630 read utterances, all</text>
+<text x="28" y="79.2" class="t">public data, and no figure checked by a person</text>
+<text x="28" y="107.3" class="s">What the record of tests holds. Each count is of whole items, as the record's pages give them.</text>
+<rect x="28" y="133" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="183.4" class="big">8</text>
+<text x="44" y="216.3" class="hb">public data sets</text>
+<text x="44" y="241.7" class="f">AMI, ICSI, TED-LIUM, LibriSpeech,</text>
+<text x="44" y="260.7" class="f">MUSAN's music, OpenSLR 28's</text>
+<text x="44" y="279.7" class="f">rooms, a public-domain clip and a</text>
+<text x="44" y="298.7" class="f">public video call</text>
+<rect x="307.3" y="133" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="323.3" y="183.4" class="big">109</text>
+<text x="323.3" y="216.3" class="hb">whole meetings transcribed</text>
+<text x="323.3" y="241.7" class="f">34 of AMI (16 test and 18</text>
+<text x="323.3" y="260.7" class="f">development meetings) and 75 of</text>
+<text x="323.3" y="279.7" class="f">ICSI</text>
+<rect x="586.7" y="133" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="602.7" y="183.4" class="big">218</text>
+<text x="602.7" y="216.3" class="hb">recordings of those</text>
+<text x="602.7" y="237.3" class="hb">meetings, each a headset</text>
+<text x="602.7" y="258.3" class="hb">mix or a distant microphone</text>
+<text x="602.7" y="283.7" class="f">68 of AMI (22 and 46) and 150 of</text>
+<text x="602.7" y="302.7" class="f">ICSI (24 and 126)</text>
+<rect x="28" y="338" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="388.4" class="big">3,630</text>
+<text x="44" y="421.3" class="hb">read utterances placed at</text>
+<text x="44" y="442.3" class="hb">known positions, to time</text>
+<text x="44" y="463.3" class="hb">words against</text>
+<text x="44" y="488.7" class="f">LibriSpeech: 480, then 1,278 and</text>
+<text x="44" y="507.7" class="f">1,872 more</text>
+<rect x="307.3" y="338" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="323.3" y="388.4" class="big">9</text>
+<text x="323.3" y="421.3" class="hb">areas tested</text>
+<text x="323.3" y="446.7" class="f">from speech recognition and word</text>
+<text x="323.3" y="465.7" class="f">times to recording, hosting, GPUs</text>
+<text x="323.3" y="484.7" class="f">and sharing</text>
+<rect x="586.7" y="338" width="265.3" height="191" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="602.7" y="388.4" class="big">0</text>
+<text x="602.7" y="421.3" class="hb">figures checked by a person</text>
+<text x="602.7" y="446.7" class="f">No entry of the record is marked as</text>
+<text x="602.7" y="465.7" class="f">checked by a person</text>
+<text x="28" y="564.7" class="f">Counted from the record's own pages</text>
+</svg>

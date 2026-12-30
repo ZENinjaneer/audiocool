@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="933" viewBox="0 0 880 933" role="img" aria-labelledby="checks-teams-dark-title checks-teams-dark-desc">
+<title id="checks-teams-dark-title">Sign-in, teams and sharing: the checks</title>
+<desc id="checks-teams-dark-desc">Every check of sign-in, teams and sharing passed in the end. Keycloak's admin API failed 14 of 35 checks before it was mended and passed 23 of 23 after; the others passed, from check.py's 90 checks for teams to check.sh's 197 with phone pairing off and on.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="932" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<text x="28" y="47.2" class="t">Sign-in, teams and sharing: the checks</text>
+<text x="28" y="75.3" class="s">On a kind cluster with Keycloak 26.8.2, oauth2-proxy and the test realm's invented people, and in headless</text>
+<text x="28" y="96.3" class="s">Chrome. The counts are of checks as the scripts report them.</text>
+<rect x="28" y="122" width="405" height="154" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="55" cy="150" r="11" fill="#0aac23"/>
+<path d="M50 150.2L53.6 153.9L60.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="155.8" class="hb">Passed</text>
+<text x="44" y="187.3" class="hb">Teams kept in Keycloak: what owners, admins</text>
+<text x="44" y="208.3" class="hb">and everybody else may do</text>
+<text x="44" y="233.3" class="p">check.py's 90 checks, 0 failed</text>
+<rect x="447" y="122" width="405" height="154" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="474" cy="150" r="11" fill="#0aac23"/>
+<path d="M469 150.2L472.6 153.9L479.2 146.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="155.8" class="hb">Passed</text>
+<text x="463" y="187.3" class="hb">A meeting shared with a person, as a viewer</text>
+<text x="463" y="208.3" class="hb">and as an editor, and with a team</text>
+<text x="463" y="233.3" class="p">check.py's 133 checks, 0 failed, on two runs, and</text>
+<text x="463" y="254.3" class="p">twice more after the check was changed</text>
+<rect x="28" y="290" width="405" height="179" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="55" cy="318" r="11" fill="#fbb315"/>
+<path d="M50 318.2L53.6 321.9L60.2 314.3" fill="none" stroke="#0b0b0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="323.8" class="hb">Failed, then fixed</text>
+<text x="44" y="355.3" class="hb">Keycloak's admin API kept from the realm's</text>
+<text x="44" y="376.3" class="hb">people</text>
+<text x="44" y="401.3" class="p">before the mending, 14 of 35 checks failed; after</text>
+<text x="44" y="422.3" class="p">it, 23 of 23 passed</text>
+<text x="44" y="447.7" class="f">The fault was found by an agent's security review</text>
+<rect x="447" y="290" width="405" height="179" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="474" cy="318" r="11" fill="#0aac23"/>
+<path d="M469 318.2L472.6 321.9L479.2 314.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="323.8" class="hb">Passed</text>
+<text x="463" y="355.3" class="hb">A realm renamed, people's spaces moved with</text>
+<text x="463" y="376.3" class="hb">it</text>
+<text x="463" y="401.3" class="p">31 of 31 after each of three runs; the undo 21 of</text>
+<text x="463" y="422.3" class="p">21; in Chrome 7 of 7</text>
+<rect x="28" y="483" width="405" height="154" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="55" cy="511" r="11" fill="#0aac23"/>
+<path d="M50 511.2L53.6 514.9L60.2 507.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="516.8" class="hb">Passed</text>
+<text x="44" y="548.3" class="hb">Sign-up at a deployment's domains, an admin</text>
+<text x="44" y="569.3" class="hb">letting each in</text>
+<text x="44" y="594.3" class="p">signup_check.py 37 checks, 0 failed, twice; 36</text>
+<text x="44" y="615.3" class="p">with the changes merged</text>
+<rect x="447" y="483" width="405" height="154" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="474" cy="511" r="11" fill="#0aac23"/>
+<path d="M469 511.2L472.6 514.9L479.2 507.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="516.8" class="hb">Passed</text>
+<text x="463" y="548.3" class="hb">Keycloak's pages in AudioCool's look, light</text>
+<text x="463" y="569.3" class="hb">and dark</text>
+<text x="463" y="594.3" class="p">503 checks over 10 pages, none failed; dark by</text>
+<text x="463" y="615.3" class="p">default, 308 checks, none failed, on the third run</text>
+<rect x="28" y="651" width="405" height="219" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="55" cy="679" r="11" fill="#0aac23"/>
+<path d="M50 679.2L53.6 682.9L60.2 675.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="684.8" class="hb">Passed</text>
+<text x="44" y="716.3" class="hb">Team libraries, moving meetings and sharing</text>
+<text x="44" y="737.3" class="hb">many at once</text>
+<text x="44" y="762.3" class="p">sharing_check.py 153 checks on each of three</text>
+<text x="44" y="783.3" class="p">runs; check.sh 193; none failed; a review found 9</text>
+<text x="44" y="804.3" class="p">problems, all fixed</text>
+<text x="44" y="829.7" class="f">Agent-checked: a review by an agent that wrote none of</text>
+<text x="44" y="848.7" class="f">it</text>
+<rect x="447" y="651" width="405" height="219" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<circle cx="474" cy="679" r="11" fill="#0aac23"/>
+<path d="M469 679.2L472.6 682.9L479.2 675.3" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="493" y="684.8" class="hb">Passed</text>
+<text x="463" y="716.3" class="hb">Phone pairing off, and a meeting's statistics</text>
+<text x="463" y="737.3" class="hb">for admins alone</text>
+<text x="463" y="762.3" class="p">check.sh 197 checks, none failed, with pairing off</text>
+<text x="463" y="783.3" class="p">and on</text>
+<text x="28" y="905.7" class="f">Invented people and the JFK clip · Agent-run only, but where a tile says more</text>
+</svg>

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="381" viewBox="0 0 880 381" role="img" aria-labelledby="hybrid-steps-dark-title hybrid-steps-dark-desc">
+<title id="hybrid-steps-dark-title">The hybrid engine, step by step</title>
+<desc id="hybrid-steps-dark-desc">The hybrid engine works in four steps, one after another: Nemotron 3 Diarization finds who is talking when; SE-DiCoW writes the words where people talk over each other; Cohere Transcribe 2.0 writes the words everywhere else; and the fourth step gives every word a time, today Qwen3-ForcedAligner for Cohere's words. The word-time charts compare ways of doing that fourth step.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="380" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<text x="28" y="47.2" class="t">The hybrid engine, step by step</text>
+<text x="28" y="75.3" class="s">Each recording goes through four steps, one after another. A, B and C in the word-time charts differ only in the</text>
+<text x="28" y="96.3" class="s">last.</text>
+<rect x="28" y="122" width="185" height="196" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="40" y="149.3" class="hb">1. Who is talking</text>
+<text x="40" y="170.3" class="hb">when</text>
+<text x="40" y="194.5" class="n">Nemotron 3</text>
+<text x="40" y="214.5" class="n">Diarization</text>
+<path d="M219 220H231" fill="none" stroke="#adadad" stroke-width="1.5"/>
+<path d="M228 215.5L235 220L228 224.5Z" fill="#adadad"/>
+<rect x="241" y="122" width="185" height="196" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="253" y="149.3" class="hb">2. The words where</text>
+<text x="253" y="170.3" class="hb">people talk over</text>
+<text x="253" y="191.3" class="hb">each other</text>
+<text x="253" y="215.5" class="n">SE-DiCoW</text>
+<path d="M432 220H444" fill="none" stroke="#adadad" stroke-width="1.5"/>
+<path d="M441 215.5L448 220L441 224.5Z" fill="#adadad"/>
+<rect x="454" y="122" width="185" height="196" rx="8" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="466" y="149.3" class="hb">3. The words</text>
+<text x="466" y="170.3" class="hb">everywhere else</text>
+<text x="466" y="194.5" class="n">Cohere Transcribe 2.0</text>
+<path d="M645 220H657" fill="none" stroke="#adadad" stroke-width="1.5"/>
+<path d="M654 215.5L661 220L654 224.5Z" fill="#adadad"/>
+<rect x="668" y="123" width="183" height="194" rx="8" fill="#191919" stroke="#efefef" stroke-width="2"/>
+<text x="679" y="149.3" class="hb">4. A time for every</text>
+<text x="679" y="170.3" class="hb">word</text>
+<text x="679" y="194.5" class="n">today</text>
+<text x="679" y="214.5" class="n">Qwen3-ForcedAligner;</text>
+<text x="679" y="234.5" class="n">SE-DiCoW's words</text>
+<text x="679" y="254.5" class="n">spread by length</text>
+<text x="679" y="281.7" class="tag">the step compared</text>
+<text x="679" y="300.7" class="tag">below</text>
+<text x="28" y="353.7" class="f">How the desktop's hybrid engine works, as its documentation describes it</text>
+</svg>
