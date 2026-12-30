@@ -107,10 +107,10 @@ INSTALL_BYTES = 4_500_000_000
 #: temporary folder of the models Job's pod may not have room for.
 TMP_DIR = ".tmp-pandemonium"
 
-#: The hybrid engine's three environments (README.md, "Speaker by speaker"), each in the folder
-#: of its name: NeMo's, for Nemotron 3 Diarization, made from Pandemonium's lock but without
-#: Pandemonium's code, which it doesn't run; SE-DiCoW's, with BUT's inference code for it; and
-#: Cohere Transcribe 2.0's. docker/hybrid-lock.sh writes the last two's locks.
+#: The hybrid engine's three environments (docs/desktop/engines.md, "Set up the hybrid"), each in
+#: the folder of its name: NeMo's, for Nemotron 3 Diarization, made from Pandemonium's lock but
+#: without Pandemonium's code, which it doesn't run; SE-DiCoW's, with BUT's inference code for it;
+#: and Cohere Transcribe 2.0's. docker/hybrid-lock.sh writes the last two's locks.
 NEMO, SEDICOW, COHERE = "nemo", "sedicow", "cohere"
 SEDICOW_LOCK = LOCK.parent / "requirements-sedicow.lock"
 COHERE_LOCK = LOCK.parent / "requirements-cohere.lock"
@@ -706,7 +706,8 @@ def fetch(root: Path, chosen: list[Part], speech: list[HubRepo] = (), cache: Pat
 # ---- Environments of their own ----
 #
 # Pandemonium needs NeMo at a development commit and a newer PyTorch than the server's, so it runs
-# in an environment of its own (README.md, "Speaker by speaker"), which the volume carries: made
+# in an environment of its own (docs/desktop/engines.md, "Set up Pandemonium"), which the volume
+# carries: made
 # by the Python the server's own environment was made from, so that it runs wherever this image
 # does, with the lock's packages, each checked by pip against its SHA-256, and Pandemonium's code.
 # The hybrid engine's three models each have one made the same way (``environments``): NeMo's

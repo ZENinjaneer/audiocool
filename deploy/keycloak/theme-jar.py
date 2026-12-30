@@ -15,7 +15,7 @@ the theme and its kinds (login), as Keycloak's guide to themes has a theme's arc
 folder makes the same JAR, byte for byte: its entries in a fixed order, stored as they are (no
 compression, whose output may differ between one zlib and another), each dated 1980-01-01, zip's
 earliest date, and readable by all; so a JAR can be checked against the source it was made from by
-its SHA-256, which is printed. Python's own library only, no Java. The chart's README ("Sign-in
+its SHA-256, which is printed. Python's own library only, no Java. docs/deploy/access.md ("Sign-in
 pages in AudioCool's look") says how to set a realm to the theme.
 """
 

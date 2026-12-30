@@ -5485,7 +5485,7 @@
 
 New-NetFirewallHyperVRule -Name "AudioCool-Desktop" -DisplayName "AudioCool Desktop (WSL)" -Direction Inbound \`
   -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts ${info.port}</pre>
-          <p class="muted small" style="margin-top:10px">Still no luck? Check that the phone is on the same Wi-Fi and that Windows treats it as a <em>Private</em> network. README.md has more (including how to undo these rules).</p>
+          <p class="muted small" style="margin-top:10px">Still no luck? Check that the phone is on the same Wi-Fi and that Windows treats it as a <em>Private</em> network. docs/desktop/run.md, "Let the phone in through the Windows firewall", has more (including how to undo these rules).</p>
         </section>`);
       $('#copy', el).addEventListener('click', async () => { try { await navigator.clipboard.writeText(info.token); toast('Code copied'); } catch (e) { toast(info.token); } });
       $('#reset', el).addEventListener('click', async () => {

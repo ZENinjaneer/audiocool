@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds what the optional Pandemonium engine needs: a meeting transcribed speaker by speaker
-# (README.md, "Speaker by speaker"). run.sh never runs this. Do it once, by hand:
+# (docs/desktop/engines.md, "Set up Pandemonium"). run.sh never runs this. Do it once, by hand:
 #
 #   tools/setup_pandemonium.sh          into desktop/.cache/pandemonium
 #   tools/setup_pandemonium.sh DIR      into another folder

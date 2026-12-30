@@ -1,8 +1,8 @@
 # The automated tests
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): the suites and checks that come
-with the code. They show that the code does what it is meant to, with stand-ins for the models;
-they say nothing about how accurate a model is.
+The suites and checks that come with the code, and what each runs; the measurements are in
+[how AudioCool was tested](../EVALUATION.md). They show that the code does what it is meant to,
+with stand-ins for the models; they say nothing about how accurate a model is.
 
 | Suite | What runs | Data |
 |---|---|---|
@@ -17,13 +17,13 @@ they say nothing about how accurate a model is.
 
 **Marks.** Automated, and written by agents. The browser checks are not part of the suite: they
 need Chrome and are run before a change to those pages is committed. Nor are the kind cluster's
-checks, which need a cluster ([the chart's README](../../deploy/helm/audiocool/README.md#trying-it-on-this-machine)).
+checks, which need a cluster ([docs/deploy/kind.md](../deploy/kind.md)).
 
 ## See also
 
-- [desktop/README.md, "Tools"](../../desktop/README.md#tools): what each of the browser checks does, and what it
+- [docs/desktop/tools.md](../desktop/tools.md): what each of the browser checks does, and what it
   needs.
-- [The chart's README, "Tests of the chart"](../../deploy/helm/audiocool/README.md#tests-of-the-chart): the chart's tests and the deploy scripts' tests, one
+- [docs/deploy/tests.md](../deploy/tests.md): the chart's tests and the deploy scripts' tests, one
   by one.
 - The runs of the browser and cluster checks on record:
   [Signing in, through a browser](teams.md#signing-in-through-a-browser),

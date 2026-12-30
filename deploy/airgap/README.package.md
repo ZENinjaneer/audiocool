@@ -5,8 +5,9 @@ container images and those of what runs beside it, its Helm chart, the manifests
 its kind setup would otherwise fetch, the models, and the source. Made by `deploy/airgap/pack.py`
 from commit `{{COMMIT}}` of https://github.com/ZENinjaneer/audiocool{{CHANGES}}, on {{DATE}}.
 
-The chart and the kind setup are documented in the source: `deploy/helm/audiocool/README.md`
-(also `helm show readme charts/{{CHART_FILE}}`), and `deploy/kind/up.sh`'s first lines.
+The chart and the kind setup are documented in the source, under `docs/deploy/`: `install.md`
+and `values.md` for the chart, `kind.md` and `kind-reference.md` for the kind setup, `airgap.md`
+for this package. `helm show readme charts/{{CHART_FILE}}` prints the chart's own short README.
 
 ## First: check it
 
@@ -84,8 +85,8 @@ is refused by another.
 A site without GPUs needs only {{CPU_BUNDLES}}; the rest run on a GPU.
 
 Every model in the package, and the code that a part fetches to run its models, with its
-publisher and its licence as NOTICE (in the source) and `desktop/README.md` record them. Using
-them means taking on their licences.
+publisher and its licence as NOTICE and `docs/desktop/engines.md` (in the source) record them.
+Using them means taking on their licences.
 
 {{MODEL_LIST}}
 
@@ -132,12 +133,12 @@ packaged (`licenses/SOURCES.txt` says where each came from).
    then there under the name `images.tsv` gives.) Where the nodes have NVIDIA GPUs and no device
    plugin, NVIDIA's manifest is in `manifests/` and its image in `images/`.
 
-2. Install the chart from its archive, with values of your own (the chart's README says what
-   each is; `helm show values charts/{{CHART_FILE}}` lists them): `image.repository` and
-   `image.tag`, `oauth2Proxy.image.repository` and `.tag`, `host`, `auth.oidc.*`, and for the
-   models `models.fill.source: bundle`, `models.parts` and `models.speech` as the bundles you
-   carry in hold them, which `charts/values-package.yaml` sets (without GPUs, with `models.parts`
-   empty and `summaries.enabled` false, as its comments say):
+2. Install the chart from its archive, with values of your own (`docs/deploy/values.md` in the
+   source says what each is; `helm show values charts/{{CHART_FILE}}` lists them):
+   `image.repository` and `image.tag`, `oauth2Proxy.image.repository` and `.tag`, `host`,
+   `auth.oidc.*`, and for the models `models.fill.source: bundle`, `models.parts` and
+   `models.speech` as the bundles you carry in hold them, which `charts/values-package.yaml` sets
+   (without GPUs, with `models.parts` empty and `summaries.enabled` false, as its comments say):
 
    ```sh
    helm install audiocool charts/{{CHART_FILE}} --namespace audiocool --create-namespace -f my-values.yaml -f charts/values-package.yaml

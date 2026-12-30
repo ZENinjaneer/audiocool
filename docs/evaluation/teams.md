@@ -1,9 +1,47 @@
 # Sign-in, teams and sharing
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+Signing in, teams and sharing on a server many people use, tested mostly on kind clusters with
+Keycloak: who may see and do what, team libraries, the realm, sign-up and the sign-in pages, and
+phone pairing turned off. Part of [how AudioCool was tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/checks-teams-dark.svg">
+  <img src="../figures/checks-teams-light.svg" alt="Every check of sign-in, teams and sharing passed in the end. Keycloak's admin API failed 14 of 35 checks before it was mended and passed 23 of 23 after; the others passed, from check.py's 90 checks for teams to check.sh's 197 with phone pairing off and on.">
+</picture>
+
+- Every check of sign-in, teams and sharing passed in the end, through the real proxy, Keycloak and
+  ingress of a kind cluster: owners, members and admins could do what their roles allow, and nobody
+  else ([Teams kept in Keycloak](#teams-kept-in-keycloak-on-a-kind-cluster), [Meetings
+  shared](#meetings-shared-on-a-kind-cluster), [Team
+  libraries](#team-libraries-moving-meetings-and-bulk-sharing-on-a-kind-cluster)).
+- A security review found the kind realm letting any of its logins make, rename and move groups
+  through Keycloak's admin API (14 of 35 checks failed); mended, 23 of 23 passed ([Keycloak's admin
+  API kept from the realm's
+  people](#keycloaks-admin-api-kept-from-the-realms-people-on-a-kind-cluster)).
+- On a browser people take turns at, the next person sees nothing of the first one's, and Sign out
+  ends the provider's session too, which is why the chart does it by default ([Signing in, through a
+  browser](#signing-in-through-a-browser)).
+- Renaming the realm carried every person's space across ([A realm
+  renamed](#a-realm-renamed-on-a-kind-cluster)), sign-up took addresses at the deployment's domains
+  only ([Sign-up](#sign-up-at-a-deployments-domains-on-keycloak-and-a-kind-cluster)), and Keycloak's
+  pages took AudioCool's look, light and dark ([Sign-in pages](#sign-in-pages-in-audiocools-look)).
+
+> [!NOTE]
+> The kind realm that entries before 21 December call `demo` is `audiocool` since [A realm
+> renamed](#a-realm-renamed-on-a-kind-cluster). The sections these entries name in
+> `desktop/README.md` and the chart's README are now [teams](../desktop/teams.md),
+> [sharing](../desktop/sharing.md) and [teams and sign-up in Keycloak](../deploy/keycloak.md).
 
 ## Signing in, through a browser
+
+**In short.** With the fixes and the chart's sign-out, 31 checks passed and none failed: Sign out
+ended at the provider's sign-in page, and the next person on the same browser found nothing of the
+first one's; with the proxy's own sign-out only, the provider's session outlived it. Data: the JFK
+clip, a drawn photo and three invented people, against a stand-in of the proxy and the provider.
+Marks: agent-run, 11 December 2026; the stand-in's own tests automated; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether one person's way through a deployment people sign in to holds up in a real
 browser that people take turns at: sent to the provider, a password typed, a meeting recorded and
@@ -63,7 +101,17 @@ against a real cluster, with the real proxy, provider and ingress and a real mod
 `test_cluster_check.py` is automated (six tests). The browser check is not part of the suite.
 Not agent-checked, not person-checked.
 
+</details>
+
 ## Teams kept in Keycloak, on a kind cluster
+
+**In short.** Through the whole stack, owners and admins did what teams allow and everybody else was
+refused, and Keycloak refused the teams client the realm's other groups (`check.py`'s 90 checks
+passed); `login.py teams` gave an older realm what `realm.json` has. Data: the test realm's three
+invented people and a throwaway realm. Marks: agent-run, 18 December 2026; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether teams (the chart's `teams.*`: Keycloak groups under `/audiocool-teams`, run
 from inside AudioCool through Keycloak's admin API) do through the whole stack what
@@ -139,7 +187,17 @@ throwaway realm's steps were run once.
 **Marks.** Agent-run, 18 December 2026, by the agent that wrote the change; the throwaway realm's
 script is not in the repository. Not agent-checked. Not person-checked.
 
+</details>
+
 ## Meetings shared, on a kind cluster
+
+**In short.** A shared meeting reached its viewers, editors and a team's members with what their
+roles allow, and nobody else (`check.py`'s 133 checks passed); an agent token saw a team's share
+after 40 to 60 s, the server keeping Keycloak's answer for a minute. Data: the JFK clip imported as
+two meetings, and the realm's invented people. Marks: agent-run, 18 December 2026; not
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a meeting its owner shares does through the whole stack what
 `desktop/README.md`'s "Sharing a meeting" says: for a person it is shared with as a viewer and as
@@ -195,7 +253,17 @@ server process.
 **Marks.** Agent-run, 18 December 2026, by the agent that wrote teams and the check (not the
 sharing). Not agent-checked. Not person-checked.
 
+</details>
+
 ## Keycloak's admin API kept from the realm's people, on a kind cluster
+
+**In short.** The kind realm let any of its logins make, rename and move groups through Keycloak's
+admin API (`guarded()` failed 14 of 35 checks); mended, and `login.py teams` mending an older realm
+in place, it passed 23 of 23. Data: the realm's invented people, and logins and groups the check
+makes. Marks: agent-run, 18 December 2026, the fault found by an agent's security review; not
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** A security review of teams found that the kind realm's denies (each a permission
 with only the negative user policy that names the teams client's service account) permitted
@@ -267,7 +335,16 @@ builder's fixes.
 was found and shown by an agent's security review, which also said how to mend it. Not
 agent-checked. Not person-checked.
 
+</details>
+
 ## What Keycloak's admin API gives the teams client
+
+**In short.** Keycloak 26.8.2 gives the teams client what `teams.py` relies on, but a group's roles
+below the top level show only in the search by name, so the server's look at roles searches each
+name, and warned of every group that carries one. Data: groups made and deleted in the kind realm.
+Marks: agent-run, 18 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** What Keycloak 26.8.2 answers the teams client for what `teams.py` now relies on: a
 team made with attributes, the search of groups by attribute, the roles and access in a group's
@@ -327,7 +404,16 @@ search (100), which has a unit test only.
 the look at roles once in its first version and twice in the one that searches by name (the
 second time in the image of the tree as handed on). Not agent-checked. Not person-checked.
 
+</details>
+
 ## A realm renamed, on a kind cluster
+
+**In short.** `rename-realm.sh` carried both people's meetings, voices, settings, codes, tokens and
+shares from `demo` to `audiocool` (the check passed 31 of 31 after each of three runs, the undo 21
+of 21), with the proxy and the server stopped about 5 minutes. Data: the realm's invented people
+with made-up libraries. Marks: agent-run, 21 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Each person's space is keyed by the issuer and their subject, and the issuer is the
 realm's address, so renaming a realm (the kind realm `demo` became `audiocool`) moves every space
@@ -443,7 +529,17 @@ Each step was run once, but for the rename (three times).
 agent's reading of the code, and the runs after it were made by the agent that merged the three
 changes. Not agent-checked. Not person-checked.
 
+</details>
+
 ## Sign-up at a deployment's domains, on Keycloak and a kind cluster
+
+**In short.** Keycloak takes sign-ups only at a deployment's domains, without stopping the logins it
+has at others, once only the person can change their address; sign-up, waiting, and an admin's Let
+in and Turn away passed through the cluster (`signup_check.py`: 37 checks, twice). Data: the kind
+realm, and logins made up at invented domains. Marks: agent-run, 21 December 2026; not
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** How Keycloak 26.8.2 can take sign-ups only from addresses at a deployment's domains
 without stopping the logins it has at other domains, or the admin API's changes to them
@@ -523,7 +619,17 @@ the standalone runs are not in the repository. The review was a second agent's r
 code, and the run after it was made by the agent that merged the three changes. Not agent-checked.
 Not person-checked.
 
+</details>
+
 ## Sign-in pages in AudioCool's look
+
+**In short.** Keycloak's pages in the `audiocool` theme said AudioCool, named no realm, fetched
+nothing from elsewhere and kept the contrast checked (the lowest text ratio 4.52), light and dark,
+in development and production mode and on the cluster (503, 185 and 185 checks, none failed); a
+sign-in outlived Keycloak's restart. Data: the kind test realm and logins made for the check. Marks:
+agent-run, 21 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether Keycloak's pages on the way in, in the login theme `audiocool`
 (`deploy/keycloak/themes/audiocool`), are in the app's name, colours and type, light and dark; can
@@ -612,7 +718,17 @@ page, light and dark, were looked at by that agent. The run with the three chang
 the runs of the dark default, were made by the agent that merged them, which looked at the
 picture of the sign-in page dark. Not agent-checked. Not person-checked.
 
+</details>
+
 ## Team libraries, moving meetings and bulk sharing, on a kind cluster
+
+**In short.** A team's library, moving meetings in and out and sharing many at once passed through
+the pages and the whole stack (`sharing_check.py` 153 checks, `check.sh` 193, three runs each); a
+review found 9 problems, none letting anybody reach a meeting they shouldn't, all fixed. Data: the
+JFK clip and the realm's invented people. Marks: agent-run, 21 and 22 December 2026; agent-checked
+by that review; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a team's library, moving meetings into and out of one, and sharing many
 meetings at once do what `desktop/README.md`'s "Team libraries" and "Sharing a meeting" say,
@@ -671,7 +787,16 @@ wrote the change, the cluster runs by the agent that merged it, the remote round
 wrote their new steps and by the agent that merged it. Agent-checked: the review, by an agent that
 wrote none of it. Not person-checked.
 
+</details>
+
 ## Phone pairing turned off, and the statistics for admins alone, on a kind cluster
+
+**In short.** With pairing off no pairing was offered and the phone's API was refused at the proxy
+and the server, with it on everything worked as before, and a meeting's statistics reached the
+admins alone (`check.sh`: 197 checks, none failed). Data: the JFK clip and the realm's invented
+people. Marks: agent-run, 22 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a deployment with phone pairing off (`app.pairing: false`, `up.sh
 --no-pairing`) offers no pairing anywhere and refuses the phone's API at the proxy and the server,
@@ -709,7 +834,16 @@ read from the app's code, not seen on a phone). Exports other than Markdown and 
 **Marks.** Agent-run, 22 December 2026: the tests by the agents that wrote each change, the cluster
 runs and the remote rounds by the agent that merged them. Not agent-checked. Not person-checked.
 
+</details>
+
 ## A team suggested by the people named in a meeting
+
+**In short.** The tests (30 of the server, 5 of the page) and `sharing_check.py` (165 checks)
+passed; the suggestion was not tried against a real Keycloak, whose test realm can't give one. Data:
+names and teams made up for the tests. Marks: agent-run, 22 December 2026; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a meeting's owner is offered the team most of the people named in it are on,
 as `desktop/README.md` says, and nobody else is; and whether moving a meeting from the suggestion
@@ -737,3 +871,5 @@ matches the wrong person. An instance with people's real meetings (none is recor
 **Marks.** Agent-run, 22 December 2026: the tests and `sharing_check.py` by the agent that wrote
 the change, the cluster runs and the remote rounds by the agent that merged it. Not agent-checked.
 Not person-checked.
+
+</details>

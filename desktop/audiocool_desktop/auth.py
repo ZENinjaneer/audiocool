@@ -609,8 +609,8 @@ class Verifier:
                 else:
                     why = (f"the token has no {s.groups_claim!r} claim, and no token for {identity.client!r} has had it since the "
                            "server started: either they are in no group at all (Keycloak then leaves the claim out), or the "
-                           "provider doesn't put the groups in the access token, which it must (README.md, \"Signing in with a "
-                           "provider\")")
+                           "provider doesn't put the groups in the access token, which it must "
+                           '(docs/desktop/sign-in.md, "Set up Keycloak and oauth2-proxy")')
             elif identity.groups and not any(g.startswith("/") for g in identity.groups):
                 why = "its groups are bare names: turn \"Full group path\" on in the provider's groups mapper"
             elif s.admins_group and in_group(identity.groups, s.admins_group):

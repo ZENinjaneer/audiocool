@@ -1,5 +1,5 @@
-# The Python environment of the optional Pandemonium engine (README.md, "Speaker by speaker"),
-# installed by tools/setup_pandemonium.sh. It is not the desktop's own environment
+# The Python environment of the optional Pandemonium engine (docs/desktop/engines.md, "Set up
+# Pandemonium"), installed by tools/setup_pandemonium.sh. It is not the desktop's own environment
 # (requirements.txt), and run.sh never installs it.
 #
 # Three packages are asked for: torch 2.14.1, sentencepiece 0.2.2 and NeMo with its "asr" extra

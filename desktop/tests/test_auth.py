@@ -610,11 +610,11 @@ def test_without_groups_the_log_says_what_it_means_as_far_as_the_server_can_tell
     for the same client has had the claim, the log gives both readings; after one has, the
     mapper is there, and the person is in no group."""
     message = refused(verifier, token(groups=None), auth.NotAllowed)
-    assert "in no group at all" in message and "must" in message and "README.md" in message
+    assert "in no group at all" in message and "must" in message and "docs/desktop/sign-in.md" in message
     assert verifier.verify(token(sub="someone-else", groups=[USERS])).username == "ada"  # a token with the claim
     message = refused(verifier, token(groups=None), auth.NotAllowed)
     assert "they are in no group at all" in message and "other tokens for 'audiocool' have had it" in message
-    assert "must" not in message and "README.md" not in message
+    assert "must" not in message and "docs/desktop/sign-in.md" not in message
     # Another client's tokens are another mapper's: for them it is still either.
     cli = auth.Verifier(settings(clients=(AUDIENCE, "audiocool-cli")), fetch=provider.fetch, clock=provider.clock)
     cli.verify(token(groups=[USERS]))

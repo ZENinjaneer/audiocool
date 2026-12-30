@@ -1525,7 +1525,7 @@
         <li><strong>Serve it over HTTPS.</strong> On the server, start AudioCool Desktop with <span class="mono">--https-self-signed</span> next to <span class="mono">--remote-ui</span>, then open <a href="https://${host}:${port}/">https://${host}:${port}/</a> and tell the browser to go on when it warns about the certificate (once).</li>
         <li><strong>Or come in through an SSH tunnel</strong>, which needs neither switch. On this computer run <span class="mono">ssh -L ${port}:localhost:${port} you@${host}</span> and open <a href="http://localhost:${port}/">http://localhost:${port}/</a>.</li>
       </ol>
-      <p class="muted small">The library, search and the other pages work as they are; only recording needs this. README.md, "Hosting it on a server", has more.</p></div></section>`;
+      <p class="muted small">The library, search and the other pages work as they are; only recording needs this. docs/desktop/hosting.md, "Serve it over HTTPS", has more.</p></div></section>`;
   }
 
   /** The teams the person is on, as the Library last had them (window.AudioCool.teams). */

@@ -20,7 +20,7 @@ from audiocool_desktop.engines import pandemonium
 from audiocool_desktop.gpus import Gpu
 from audiocool_desktop.engines.pandemonium import LIMITATIONS, MODEL_NAME, PandemoniumEngine, build_lines, write_wav
 from audiocool_desktop.library import Library
-from conftest import ROOT, Env, aac_bytes, phone_session, wait_for
+from conftest import ENGINES_PAGE, Env, aac_bytes, list_items, phone_session, wait_for
 
 FAKE = Path(__file__).parent / "fake_pandemonium.py"
 SID = "a1b2c3d4e5f6"
@@ -261,10 +261,11 @@ def test_the_phone_and_the_web_ui_see_the_model_and_its_limitations(env):
     assert env.ui("PUT", "/settings", json={"defaultModel": "pandemonium"}).json()["defaultModel"] == "pandemonium"
 
 
-def test_the_readme_gives_the_same_limitations():
-    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+def test_the_engines_page_gives_the_same_limitations():
+    # docs/desktop/engines.md, "Pandemonium's limitations": each word for word, an item of its own.
+    items = list_items(ENGINES_PAGE)
     for line in LIMITATIONS:
-        assert " ".join(line.split()) in readme, line
+        assert " ".join(line.split()) in items, line
 
 
 # ---------------------------------------------------------------------------------------------

@@ -242,7 +242,7 @@ def test_a_recording_of_a_deck_alone_is_all_shared_unless_told_otherwise(tmp_pat
 
 def test_one_slide_held_all_through_a_meeting_isnt_found(tmp_path_factory):
     # What is shared is told by its changing; a slide that never changes, with the tiles beside
-    # it, looks like any other still part of the window. (docs/EVALUATION.md says so.)
+    # it, looks like any other still part of the window. (docs/desktop/slides.md says so.)
     path, info, _ = recorded(tmp_path_factory, "held", Meeting(size=SIZE).show(0, 30))
     assert slides.find(path, info)["slides"] == []
 

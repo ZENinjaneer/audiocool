@@ -1,9 +1,37 @@
 # Summaries, slides and what is on a screen
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+What the desktop takes from a meeting's screen: the slides shown, the words on them and Microsoft
+Teams' layout, and what is known of its summaries. Part of [how AudioCool was
+tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/slides-dark.svg">
+  <img src="../figures/slides-light.svg" alt="Out of the video copy the app keeps, it read 91.9 % of the words on 36 drawn slides (3,003 of 3,269), and 76.2 % at 960 x 540, the smallest size. Every slide shown in the drawn meetings was found and none made up; summaries are not measured on open data.">
+</picture>
+
+- Out of the video copy the desktop keeps, 91.9 % of the words on 36 drawn slides were read, and
+  76.2 % at 960 x 540, the smallest size ([Words on slides](#words-on-slides)).
+- On drawn meetings the slide finder found every slide shown and made up none; on one public
+  recording, 3 of its 24 entries were a camera's still picture or a name card ([Slides from a screen
+  video](#slides-from-a-screen-video)).
+- The Teams detector passed its fourteen tests on frames the tests draw; no real Teams recording has
+  been scored in public ([Microsoft Teams' layout](#microsoft-teams-layout-on-a-meetings-screen)).
+- Summaries, and names read from a recorded meeting's screen, have not been measured on open data
+  ([Summaries, and names read from a screen](#summaries-and-names-read-from-a-screen)).
+
+> [!NOTE]
+> "AMI's annotations of the same 16 meetings" in [Summaries, and names read from a
+> screen](#summaries-and-names-read-from-a-screen) means the 16 of [Meetings, on the
+> desktop](speech-recognition.md#meetings-on-the-desktop), now on another page.
 
 ## Summaries, and names read from a screen
+
+**In short.** Neither has been measured on open data: the automated tests check the code around the
+summary model, and the names in meetings they draw. Data: none that can be published; AMI's
+annotations of the decisions and actions are open data that summaries could be scored against.
+Marks: automated tests of the code only; nothing measured.
+
+<details><summary>The full entry</summary>
 
 Neither has been measured on open data.
 
@@ -19,7 +47,17 @@ Neither has been measured on open data.
   real capture has been scored in public, and there is no open corpus of such captures that
   this project knows of.
 
+</details>
+
 ## Slides from a screen video
+
+**In short.** On drawn meetings of ten kinds the slide finder found every slide shown and made up
+none; on a public Wikimedia call, 21 of its 24 entries were shared content and 3 a camera's still
+picture or a name card. Data: meetings drawn by `slides_check.py`, both sets tuned on, and one
+Wikimedia Commons recording (CC BY-SA 4.0). Marks: agent-run, 9 December 2026; not agent-checked;
+not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the desktop's slide finder (`desktop/audiocool_desktop/slides.py`) finds
 what was shared in a recorded meeting's screen: each slide that stayed up three seconds or more,
@@ -131,7 +169,16 @@ agent's look at its own output: not agent-checked, not person-checked. The tool 
 repository: `desktop/tools/slides_check.py --seeds 3 --size 960x540` and
 `--seeds 3 --first-seed 11 --size 1280x720`.
 
+</details>
+
 ## Words on slides
+
+**In short.** `slidetext.read` gave back 91.9 % of the words of drawn slides out of the video copy
+(3,003 of 3,269), 76.2 % at 960 x 540 and 99.2 % or more at the larger sizes, at a median of 2.0 s a
+slide on a processor. Data: 36 slides drawn by `slide_text.py`. Marks: agent-run, December 2026; not
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Of the words on a slide cut from a meeting's screen video, how many
 `slidetext.read` gives back, in what order, and how long it takes on a processor.
@@ -203,7 +250,16 @@ drawn slides have no such words, so how often it is right, and how often it chan
 should not, has not been measured on open data. The automated tests pin the words it changes
 and a list of words it must leave alone.
 
+</details>
+
 ## Microsoft Teams' layout on a meeting's screen
+
+**In short.** The Teams detector passed all fourteen of its tests on drawn frames: tiles, the
+speaker's mark, the layout chosen, and names written "Last, First" or cut short; no real Teams
+recording has been scored in public. Data: frames drawn by the tests, with invented names. Marks:
+automated; the timings agent-run, 9 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the desktop's Teams detector (`Teams` in
 `desktop/audiocool_desktop/screenread.py`) finds the participants' tiles of a Teams window and
@@ -251,3 +307,5 @@ dropped as text that passed by, as on Google Meet, so somebody there only briefl
 
 **Marks.** Automated (the fourteen tests). The timings are agent-run, 9 December 2026, on frames the
 tests draw. Not agent-checked, not person-checked.
+
+</details>

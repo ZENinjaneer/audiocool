@@ -1,5 +1,5 @@
-# The Python environment of the hybrid engine's Cohere Transcribe 2.0 part (README.md, "Speaker by
-# speaker"), installed by tools/setup_hybrid.sh. It is not the desktop's own environment
+# The Python environment of the hybrid engine's Cohere Transcribe 2.0 part (docs/desktop/engines.md,
+# "Set up the hybrid"), installed by tools/setup_hybrid.sh. It is not the desktop's own environment
 # (requirements.txt), and run.sh never installs it: Cohere Transcribe 2.0 needs Transformers 5.27,
 # and the desktop's is 5.18.
 #

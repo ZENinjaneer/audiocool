@@ -3,16 +3,17 @@ checks what each person sees and can do.
 
     flock /tmp/audiocool-browser-check.lock .venv/bin/python tools/sharing_check.py [--shots DIR] [--chrome PATH]
 
-It records from the Record page (the browser's stand-in microphone), so it takes the browser
-checks' lock for itself. Needs PyJWT and cryptography (requirements.txt). Starts AudioCool
-Desktop twice on spare ports, each with stand-ins for the models: once as the single-user app,
-and once with sign-in on (auth.py), with a stand-in for the provider's keys and tokens
-(tests/test_auth.py), and with teams on (teams.py), kept in tests/test_keycloak_teams.py's
-stand-in for Keycloak's admin API (FakeKeycloak, with the permissions the chart gives the teams
-client). Everything else is the server's own: the teams' routes and the login search, the groups
-the page is told, and the sharing. Everything is in a temporary folder, and Chrome is headless
-and muted. Each person's provider token is sent as oauth2-proxy would send it, made as they
-"sign in" with the groups the stand-in Keycloak has them in then. The check goes through:
+It records from the Record page (the browser's stand-in microphone), so run it with the browser
+checks' lock held by it alone (``flock``, as above, not ``flock -s``); it takes no lock itself.
+Needs PyJWT and cryptography (requirements.txt). Starts AudioCool Desktop twice on spare ports, each
+with stand-ins for the models: once as the single-user app, and once with sign-in on (auth.py), with
+a stand-in for the provider's keys and tokens (tests/test_auth.py), and with teams on (teams.py),
+kept in tests/test_keycloak_teams.py's stand-in for Keycloak's admin API (FakeKeycloak, with the
+permissions the chart gives the teams client). Everything else is the server's own: the teams'
+routes and the login search, the groups the page is told, and the sharing. Everything is in a
+temporary folder, and Chrome is headless and muted. Each person's provider token is sent as
+oauth2-proxy would send it, made as they "sign in" with the groups the stand-in Keycloak has them in
+then. The check goes through:
 
 0. the single-user app: no Teams in the bar, nor anybody's account at its end, no second list in
    the Library, no "Who can see it" on the Record page, on a session's page no Share, nothing of

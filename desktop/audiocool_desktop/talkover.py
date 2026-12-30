@@ -35,7 +35,7 @@ with their speakers, and, where there is one, the sound's level:
   share can't be told from A's), there is no figure.
 
 ``find`` does it; ``Rules`` holds the thresholds, which were chosen on the development meetings of
-two open corpora, AMI's and ICSI's (docs/EVALUATION.md, "Talking at once"). ``inputs`` takes what
+two open corpora, AMI's and ICSI's (docs/evaluation/talking-at-once.md). ``inputs`` takes what
 ``find`` needs from a recording of a session, whichever way its speakers were told apart; the
 desktop keeps what ``find`` found in the session's sidecar (``key`` says which inputs it was found
 in), and ``marks`` puts it in the transcript with both people's words. A place it can't put there,

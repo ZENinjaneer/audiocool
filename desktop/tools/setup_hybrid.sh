@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds what the optional hybrid engine needs: a meeting transcribed by Cohere Transcribe 2.0,
 # with SE-DiCoW writing the stretches where people talk at once and Nemotron 3 Diarization saying
-# who speaks when (README.md, "Speaker by speaker"). run.sh never runs this. Do it once, by hand:
+# who speaks when (docs/desktop/engines.md, "Set up the hybrid"). run.sh never runs this. Do it
+# once, by hand:
 #
 #   tools/setup_hybrid.sh          into desktop/.cache/hybrid
 #   tools/setup_hybrid.sh DIR      into another folder

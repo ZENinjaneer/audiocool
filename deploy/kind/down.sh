@@ -7,8 +7,8 @@
 #
 # A kept instance's (AUDIOCOOL_KIND_KEEP, or the folder its node was made with) folders and its
 # state folder are never touched here, --keep-state or not: up.sh makes the same instance again
-# from them. To be rid of such an instance on purpose, down.sh, then delete both by hand (the
-# chart README, "An instance people keep", says how).
+# from them. To be rid of such an instance on purpose, down.sh, then delete both by hand
+# (docs/deploy/kept-instance.md, "Deleting it", says how).
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 # (Before the cluster goes: its node, or the config it was made from, says which folder it kept.)

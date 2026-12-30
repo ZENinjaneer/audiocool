@@ -1,9 +1,61 @@
 # Word times: three ways of timing the hybrid's words
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+When each of the hybrid's words starts, timed three ways, and what that does to the speaker each
+word is given; scored on AMI, ICSI and LibriSpeech. Part of [how AudioCool was
+tested](../EVALUATION.md).
+
+A is the hybrid as the app times its words today, B has Cohere Transcribe time its own words, and C
+has it time SE-DiCoW's words too. B and C are not in the app: they were built from the hybrid's kept
+output by the app's own code.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-meetings-dark.svg">
+  <img src="../figures/word-times-meetings-light.svg" alt="The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.">
+</picture>
+
+- With C, 86.6 % of words started within 50 ms of the corpus's own times on AMI's 12 held-out
+  meetings, and 87.6 % on 63 ICSI meetings by the headset mix, against 51.3 % and 37.8 % with A.
+  Those times were made by a machine aligner, so this is agreement, not accuracy ([on
+  AMI](#word-times-and-other-speech-models-for-the-hybrid), [on
+  ICSI](#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-errors-dark.svg">
+  <img src="../figures/word-times-errors-light.svg" alt="Errors in every 100 words, wrong speakers counted, in six sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14.">
+</picture>
+
+- B and C also made slightly fewer errors than A, wrong speakers counted, in every set: 16.29 and
+  16.30 % against 17.69 % on AMI's 12 held-out meetings, 19.18 and 19.14 % against 19.63 % on all 75
+  ICSI meetings from the distant microphone ([on
+  AMI](#word-times-and-other-speech-models-for-the-hybrid), [more of
+  AMI](#word-times-for-the-hybrid-on-more-of-ami), [all of
+  ICSI](#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)).
+- Part of that gain is words the join no longer keeps twice: Cohere's own times change which of its
+  words fall inside SE-DiCoW's stretches ([more of AMI](#word-times-for-the-hybrid-on-more-of-ami)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-known-dark.svg">
+  <img src="../figures/word-times-known-light.svg" alt="Against boundaries known from the signal, within 50 ms. One voice at a time, B and C are ahead of A: starts 76.5 and 77.2 % against 69.5 %, ends 70.2 and 70.9 % against 53.2 %. With two voices, C is far ahead at the first voice's start (79.6 % against 25.7 % for A on test-clean, 81.2 % against 33.7 % on test-other) and behind at its end while the second talks (34.5 % against 52.3 %; on test-other 39.6 % against 46.2 %, a difference not shown).">
+</picture>
+
+- Against boundaries known from the signal, on LibriSpeech's test-clean, B and C were ahead of A
+  with one voice at a time (starts within 50 ms: 76.5 and 77.2 % against 69.5 %). With two voices, C
+  was far ahead where the first voice starts (79.6 % against 25.7 %) and behind where it stops while
+  the second talks (34.5 % against 52.3 %) ([known
+  boundaries](#word-times-against-boundaries-known-from-the-signal),
+  [repeated](#word-times-against-known-boundaries-repeated-on-the-rest-of-test-clean-and-on-test-other)).
+- AMI's 136 training meetings are still to follow ([more of
+  AMI](#word-times-for-the-hybrid-on-more-of-ami)).
 
 ### Word times and other speech models for the hybrid
+
+**In short.** Cohere Transcribe's own times for its words (B), in place of Qwen3's aligner, gave
+fewer errors with wrong speakers counted, 16.29 % against 17.69 %, lower on all 12 meetings, and
+times nearer AMI's: 67.8 % of starts within 50 ms against 51.3 %. FuseAlign did nearly as well;
+Nemotron 3.5 Transcribe and a vote of three did worse. Data: AMI's 12 held-out meetings. Marks:
+agent-run, 22 and 23 December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** The hybrid times Cohere Transcribe's words with Qwen3-ForcedAligner. This entry asks
 whether it gives fewer wrong words, or fewer words to the wrong speaker, with Cohere Transcribe's
@@ -146,7 +198,17 @@ which the rows with Nemotron 3.5's words or speakers carry.
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
 
+</details>
+
 ### Word times for the hybrid, on more of AMI
+
+**In short.** On 46 more recordings of AMI, B made fewer errors than A on every one, wrong speakers
+counted (by 0.71 to 1.17 points a set), and C the same as B; with C, 86.0 to 88.6 % of starts were
+within 50 ms of AMI's times. Data: AMI's test meetings by the headset mix and its 18 development
+meetings; the 136 training meetings are to follow. Marks: agent-run, 28 and 29 December 2026;
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** [Word times and other speech models for the
 hybrid](#word-times-and-other-speech-models-for-the-hybrid) compared the hybrid as the app runs it
@@ -247,7 +309,17 @@ by-order score is worse, a short word spoken over someone lands one word early.
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
 
+</details>
+
 ### Word times for the hybrid, repeated on the ICSI meetings
+
+**In short.** On another corpus, B was again lower than A on every meeting, by less than on AMI:
+0.33 points with wrong speakers on the headset mix and 0.52 from the distant microphone. C put
+87.4 % of starts within 50 ms of ICSI's times on the headset mix, against 33.0 % for A. Data: ICSI's
+12 test meetings of MRDA's split, by the headset mix and one table microphone. Marks: agent-run, 23
+December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** [Word times and other speech models for the
 hybrid](#word-times-and-other-speech-models-for-the-hybrid) found, on AMI, that Cohere Transcribe's
@@ -412,7 +484,17 @@ Not checked: the exact word error on the three largest meetings, the timing from
 microphone, and the reference and audio of the other ten meetings. Not person-checked. The scripts
 and every run's output, the check's included, are kept outside this repository.
 
+</details>
+
 ### Word times for the hybrid, on the rest of the ICSI meetings
+
+**In short.** On the other 63 meetings, B was lower than A with wrong speakers counted, 13.87 %
+against 14.13 % by the headset mix (on 63 of 63) and 19.18 % against 19.61 % from the distant
+microphone (62 of 63); C put 87.6 % of starts within 50 ms on the headset mix, against 37.8 % for A.
+Data: ICSI's other 63 meetings, 122.3 hours of audio from two microphones. Marks: agent-run, 28 and
+29 December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** [Word times for the hybrid, repeated on the ICSI
 meetings](#word-times-for-the-hybrid-repeated-on-the-icsi-meetings) compared the hybrid as the app
@@ -589,7 +671,17 @@ audio of the other 104 recordings. Its reference builder is the earlier check's 
 of the reference rules is not a third one. Not person-checked. The scripts and every run's output,
 the check's included, are kept outside this repository.
 
+</details>
+
 ### Word times against boundaries known from the signal
+
+**In short.** With one voice at a time, Cohere's own times put 78.8 % of starts within 50 ms of the
+signal's boundary, against 63.2 % for Qwen3's aligner. With two voices, SE-DiCoW's words aligned by
+Cohere were far ahead at the first voice's start (90.1 % against 31.2 %) and behind at its end under
+the second voice (33.3 % against 49.1 %). Data: 480 LibriSpeech test-clean utterances, set in
+silence or added in pairs. Marks: agent-run, 23 December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** [Word times and other speech models for the
 hybrid](#word-times-and-other-speech-models-for-the-hybrid) compared three ways of timing the
@@ -723,7 +815,17 @@ Word errors came out the same.
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.
 
+</details>
+
 ### Word times against known boundaries, repeated on the rest of test-clean and on test-other
+
+**In short.** C's shortfall at the first voice's end, under a second voice, holds on test-clean
+(34.5 % within 50 ms against 52.3 % for A) and by the plan's rule is gone on test-other (39.6 %
+against 46.2 %); C was far ahead at the other three kinds of boundary, and B ahead of A with one
+voice. Data: the other 1,278 utterances of LibriSpeech's test-clean and the 1,872 of test-other.
+Marks: agent-run, 28 December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** [Word times against boundaries known from the
 signal](#word-times-against-boundaries-known-from-the-signal) found one result against timing
@@ -841,3 +943,5 @@ points worse than A (−26.1 to −8.3 over 40 readers).
 Not checked by the second agent: whether a pass was run again for lack of GPU memory (the first
 agent reports none), and the boundaries more than 0.5 s off. Not person-checked. The scripts and
 every run's output, the check's included, are kept outside this repository.
+
+</details>

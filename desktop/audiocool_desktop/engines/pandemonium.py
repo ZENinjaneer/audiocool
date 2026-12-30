@@ -48,8 +48,9 @@ MAX_WORD_S = 2.0
 
 #: What to know before relying on a transcript made by this engine. Shown where the model is
 #: chosen, above every transcript it made and at the top of that transcript's exports, and kept
-#: with the transcript. Each was checked against the two model cards or measured (README.md,
-#: "Speaker by speaker"); the README repeats them, and a test keeps the two the same.
+#: with the transcript. Each was checked against the two model cards or measured
+#: (docs/desktop/engines.md, "Pandemonium's limitations"); that page repeats them, word for word,
+#: and a test keeps the two the same.
 LIMITATIONS = (
     "The text is lowercase, with no punctuation.",
     "It takes no glossary: names and uncommon terms can't be spelled out for it, as they can for Qwen3-ASR.",

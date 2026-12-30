@@ -48,7 +48,7 @@ MAX_WAITING_S = 600.0
 #: level of that speech so far (the mean power of its windows) less SPEECH_MARGIN_DB, and never
 #: under SOUND_FLOOR_LOWEST_DB, so that it goes by the recording's own speech whatever its gain;
 #: until then SOUND_FLOOR_DB (dB of full scale). Chosen on AMI's meetings with and without music
-#: laid under them, at three levels (docs/EVALUATION.md, "Sound that isn't speech", and
+#: laid under them, at three levels (docs/evaluation/recording.md, "Sound that isn't speech", and
 #: tools/not_speech_check.py).
 NOT_SPEECH_S = 60.0
 SOUND_FLOOR_DB = -45.0

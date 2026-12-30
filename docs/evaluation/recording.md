@@ -1,9 +1,51 @@
 # Recording in the browser
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+What the Record page in the browser keeps of a meeting's sound: whether every sample arrives, sound
+that isn't speech, such as music, and what it does to the transcript, and a meeting whose sound is
+nothing at all. Part of [how AudioCool was tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/recording-capture-dark.svg">
+  <img src="../figures/recording-capture-light.svg" alt="With late timers, the old audio graph captured 51.8 s of 74.9 s recorded, and the track read straight, as the page now does, 74.8 s. Recorded for 50.1 s, the microphone alone came out 40.3 s long with 648 splices before the change, and 50.2 s with no splice after it.">
+</picture>
+
+- With a computer's timers waking late, the old audio graph captured 51.8 s of 74.9 s recorded, and
+  the track read straight, as the page now reads it, 74.8 s ([Every sample from the Record
+  page](#every-sample-from-the-record-page)).
+- Through the page, the microphone alone came out 40.3 s long for 50.1 s of recording, with 648
+  splices, before the change, and 50.2 s with no splice after it ([Every sample from the Record
+  page](#every-sample-from-the-record-page)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/recording-music-dark.svg">
+  <img src="../figures/recording-music-light.svg" alt="With music as loud as the speech laid under two AMI meetings, the finished transcript's errors in every 100 words rose from 6.77 to 42.06 in IS1009b and from 8.49 to 43.18 in ES2004c. A model that takes the music out first did better in one run of seven.">
+</picture>
+
+- Music as loud as the speech took the finished transcript's word error from 6.77 and 8.49 % to
+  42.06 and 43.18 %; a model that takes the music out first did better in one run of seven ([What
+  music costs the finished
+  transcript](#what-music-costs-the-finished-transcript-and-taking-it-out-first)).
+- The Record page's notice of sound that isn't speech came on for 38 to 69 % of the time with music
+  as loud as the speech, and for 2.6 % at most without music ([Sound that isn't
+  speech](#sound-that-isnt-speech)).
+- A shared sound that is nothing at all is warned of after 10 s, and in the tab's title and a
+  notification after 30 s ([A meeting's sound that is nothing at
+  all](#a-meetings-sound-that-is-nothing-at-all)).
+
+> [!NOTE]
+> [Sound that isn't speech](#sound-that-isnt-speech) does not say which six headset mixes of ES2004
+> and IS1009 it used; [Meetings, on the desktop](speech-recognition.md#meetings-on-the-desktop)
+> scored those of ES2004b-d and IS1009b-d.
 
 ## Every sample from the Record page
+
+**In short.** The old capture through an audio graph lost whole buffers on a computer whose timers
+wake late (40.3 s for 50.1 s, 648 splices); reading the microphone straight from its track, the page
+now gets it whole (50.2 s for 50.1 s, no splice). Data: tones from Chrome's and Firefox's fake
+microphones, and the JFK clip. Marks: agent-run, 11 and 12 December 2026; automated; agent-checked;
+not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the Record page's capture gets every sample a microphone delivers, on a
 computer whose timers wake late, and whether the tool that finds splices in a recording
@@ -235,7 +277,17 @@ said so, and it never said less than the page. It found the page's live figure o
 0.1 s over what went missing (the reader holds a tenth of a second back before it hands any on),
 which errs on the safe side. Not person-checked.
 
+</details>
+
 ## Sound that isn't speech
+
+**In short.** With its floor set by the recording's own speech, the notice came on for 38 to 69 % of
+the time with music as loud as the speech, at every level, and for 2.6 % at most without music; a
+fixed floor said nothing in a quiet recording until the music was louder than the speech. Data:
+AMI's 16 meetings, 9.1 hours by the distant microphone and 3.5 by six headset mixes, with MUSAN's
+music laid under them. Marks: agent-run, 14 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** When music, a video or noise plays under a meeting, the live text's speech detector
 takes less of the speech for speech, and the words said over it go missing. The Record page shows
@@ -361,7 +413,16 @@ stream's answer and the page's words are automated (`desktop/tests/test_live.py`
 `test_share_sound.py`). Not agent-checked, not person-checked. People's reference (AMI's word
 times).
 
+</details>
+
 ### What music costs the finished transcript, and taking it out first
+
+**In short.** Music as loud as the speech took the finished transcript's word error from 7 and 8 %
+to 42 and 43 %; a model run first to take the music out did better in one run of seven, so nothing
+tried takes music out once it is in. Data: the headset mixes of IS1009b and ES2004c with MUSAN's
+music. Marks: agent-run, 14 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** The transcript made once a recording stops hears with a much lower bar for speech than
 the live text. What does music under a meeting cost it, and does a model that separates voices from
@@ -434,7 +495,17 @@ runs it](speech-recognition.md#the-hybrid-as-the-app-runs-it) gave for these two
 section gives only pooled with four others), which checks the setup and nothing more. Not
 agent-checked, not person-checked.
 
+</details>
+
 ## A meeting's sound that is nothing at all
+
+**In short.** The Record page said a shared sound was completely silent after 10 s, the tab's title
+and a notification after 30 s, and said nothing of a tab silent between turns; the 10 s and the 30 s
+are chosen, not measured. Data: nothing recorded; a silent share made in the page by
+`meeting_check.py`. Marks: agent-run, 16 December 2026; automated; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** A browser can give the Record page a track for the sound of what was shared whose
 every sample is zero, and nothing fails: a window or the screen shared with the system's sound
@@ -494,3 +565,5 @@ the screen at any time.
 **Marks.** Agent-run, 16 December 2026, by the agent that wrote the change. The page's rules and
 words are automated (`test_share_sound.py`). No reference: what a page said, and when. Not
 agent-checked, not person-checked.
+
+</details>

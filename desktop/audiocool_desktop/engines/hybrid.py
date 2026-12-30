@@ -7,7 +7,8 @@ doesn't say who is speaking. BUT's SE-DiCoW is told who speaks when (by the diar
 every speaker separately, which keeps those words, but writes the rest less well. The hybrid takes
 SE-DiCoW's words where two or more people are speaking and Cohere's everywhere else, and gives
 every word to a speaker (hybrid_join.py has the rules). Measured on AMI's held-out meetings it made
-fewer errors than either model alone (README.md, "Speaker by speaker").
+fewer errors than either model alone (docs/evaluation/speech-recognition.md, "Meetings, on the
+desktop").
 
 Where Pandemonium is set up too (``pandemoniumPython``), the engine runs it as well, last, and each
 of Cohere's words is given the speaker Pandemonium hears saying it (hybrid_join.py's rule 5): on the
@@ -71,8 +72,9 @@ BATCH = 24
 
 #: What to know before relying on a transcript made by this engine. Shown where the model is
 #: chosen, above every transcript it made and at the top of that transcript's exports, and kept
-#: with the transcript. Each was checked against the three model cards or measured (README.md,
-#: "Speaker by speaker"); the README repeats them, and a test keeps the two the same.
+#: with the transcript. Each was checked against the three model cards or measured
+#: (docs/desktop/engines.md, "The hybrid's limitations"); that page repeats them, word for word,
+#: and a test keeps the two the same.
 LIMITATIONS = (
     "Where two or more people talk at once the words are SE-DiCoW's, and so are those of each stretch of one person's "
     "speech around such a moment (in AMI's meetings, nearly half of all the words): lowercase, with no punctuation. "

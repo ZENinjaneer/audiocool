@@ -1,6 +1,6 @@
 """Writes a package of everything AudioCool's multi-user server needs on a network without the
-internet, from the checkout it is run from (deploy/airgap/README.md says what is in it and how
-it is used on the other side):
+internet, from the checkout it is run from (docs/deploy/airgap.md says what is in it and how it
+is used on the other side):
 
     python3 -I deploy/airgap/pack.py --out DIR --server-cpu IMAGE --server-cuda IMAGE \\
         --parts PART,... --speech REPO@REVISION [--speech ...] \\
@@ -72,7 +72,7 @@ KIND_DIR = REPO / "deploy" / "kind"
 CHART_DIR = REPO / "deploy" / "helm" / "audiocool"
 
 #: Helm, which the kind setup doesn't pin: the release the chart's tests were run with (Helm 4,
-#: deploy/helm/audiocool/README.md).
+#: docs/deploy/tests.md).
 HELM_VERSION = "v4.3.3"
 #: The largest file of the package: a bundle larger than this is written in pieces.
 PIECE_BYTES = 12_000_000_000
@@ -862,10 +862,9 @@ class open_pieces(io.RawIOBase):
 # ---- README ----
 
 
-#: What NOTICE and desktop/README.md record of the models' licences, by repository (quoted
-#: there; nothing here that they don't say).
 #: Who publishes each model and the code a part fetches, and its licence, as NOTICE and
-#: desktop/README.md record them (by Hugging Face repository, or the start of an address).
+#: docs/desktop/engines.md ("Licences") record them, by Hugging Face repository or the start of an
+#: address: quoted from there, and nothing here that they don't say.
 MODEL_SOURCES = {
     "nvidia/parakeet-tdt-0.6b-v3": ("NVIDIA Parakeet TDT 0.6B v3", "NVIDIA",
                                     "not stated in the repository's docs for this model itself; NOTICE quotes Pandemonium's "
@@ -953,7 +952,7 @@ def write_values(package: Package) -> None:
            or chosen["facts"]["parts"].get(name, {}).get("environments")]
     lines = ["# The chart's values for what this package's bundles hold (models/models.tsv), written by",
              "# deploy/airgap/pack.py: an example to start from, given after values of your own (the image,",
-             "# host, auth.oidc and the rest; the chart's README says what each is).",
+             "# host, auth.oidc and the rest; docs/deploy/values.md in the source says what each is).",
              "models:",
              "  fill:",
              "    source: bundle    # carried in, one bundle after another (README.md, case (a))",
@@ -965,7 +964,7 @@ def write_values(package: Package) -> None:
     lines += ["persistence:", "  models:",
               f"    size: {size}Gi    # what the bundles unpack into, and room for the largest while it is unpacked"]
     # Where a package goes, phones aren't paired: no Pair page or pairing code, and the phone's
-    # API refused, at the proxy and by the server (the chart's README, "The way in").
+    # API refused, at the proxy and by the server (docs/deploy/access.md, "Phone pairing off").
     lines += ["app:", "  pairing: false      # no phone is paired; true pairs them (the chart's default)"]
     (package.out / "charts" / "values-package.yaml").write_text("\n".join(lines) + "\n")
 

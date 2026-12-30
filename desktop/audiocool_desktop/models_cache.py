@@ -90,7 +90,8 @@ def prefetch_in_background(repos: tuple[str, ...]) -> threading.Thread:
 #
 # The server offers only the models that are there to run (Registry.offered): in /api/v1/ping,
 # the web UI's model pickers and its Settings. Not one it would have to download first, nor one
-# that isn't on its models volume. README.md, "Models", says what is offered and why.
+# that isn't on its models volume. docs/desktop/models.md, "What is offered", says what is offered
+# and why.
 
 #: What a models volume has at its top (model_volume.MANIFEST), beside the Hugging Face cache that
 #: is the server's $HF_HOME there (model_volume.HF): in the image, /models/huggingface.

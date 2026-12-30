@@ -22,7 +22,7 @@ from test_spaces import ADA, BOSS, SID, Server
 UI = {"X-AudioCool": "1"}
 STREAM = {"format": "pcm_s16le", "sampleRate": 48_000, "channels": 1, "source": "Browser microphone"}
 LIVE = "9c41d07be2a35f68"  # (a stream's id: none runs)
-#: Every route of the phone API (desktop/README.md, "API (phone)") with what a phone sends it, and
+#: Every route of the phone API (docs/desktop/api-phone.md) with what a phone sends it, and
 #: a path under /api/ that is none of them.
 PHONE_ROUTES = [
     ("GET", "/api/v1/ping", {}),

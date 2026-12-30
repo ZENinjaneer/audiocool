@@ -123,10 +123,11 @@ DIP_MOVE_MS, CLOCKS_PPM = 1.0, 100.0
 #: are late: it puts in a buffer of silence where a source's sound comes late to it (and may drop
 #: one where too much has gathered), and the page can't see it, as the graph hands it whole, even
 #: blocks. Seen on a busy machine with late timers: up to two such places in a channel in 50 s,
-#: and up to 20 ms apart (docs/EVALUATION.md). Such a place is let pass only in one channel, with
-#: the other whole within PLACE_S of it, and only where the dips move by one buffer over it or it
-#: is a run of silence one buffer long (``tone_faults``): a loss in the page's own capture is in
-#: both channels at once, and what this check is for loses hundreds of buffers, or seconds at the start.
+#: and up to 20 ms apart (docs/evaluation/recording.md, "Every sample from the Record page").
+#: Such a place is let pass only in one channel, with the other whole within PLACE_S of it, and
+#: only where the dips move by one buffer over it or it is a run of silence one buffer long
+#: (``tone_faults``): a loss in the page's own capture is in both channels at once, and what this
+#: check is for loses hundreds of buffers, or seconds at the start.
 GRAPH_FIXES, IN_STEP_MS = 2, 25.0
 BUFFER_MS, BUFFER_WITHIN_MS, PLACE_S = 10.0, 2.0, 0.04
 #: Section 5: how far (s) a recording may be from the time it ran, either way. The capture holds

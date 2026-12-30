@@ -41,14 +41,14 @@ hours at most, which it leaves as they are. up.sh runs it on every run, of a tes
 kept instance: through the admin API, as for ``guard``, so that a database made before it has it
 too, and so that realm.json, whose sum starts Keycloak again when it changes, stays as it was.
 
-``signup`` puts sign-up's settings into the realm (the chart's ``signup.*``; its README,
-"Sign-up"): people sign up themselves on the sign-in page with an address at one of the domains
-the realm takes, and wait in the group /audiocool-signups until an admin of AudioCool lets them in
-(AudioCool puts them in the users group then, through its teams client). So: that group, made if
-the realm hasn't it, and the realm's default group, which every login made after it is put in (a
-sign-up, and a login made through the admin API: ``add`` takes its own out again); the address
-rule, a pattern of the declarative user profile on the address, with a message that names the
-domains, and words under the sign-up form's address field that name them before anybody is
+``signup`` puts sign-up's settings into the realm (the chart's ``signup.*``;
+docs/deploy/keycloak.md, "Sign-up"): people sign up themselves on the sign-in page with an address
+at one of the domains the realm takes, and wait in the group /audiocool-signups until an admin of
+AudioCool lets them in (AudioCool puts them in the users group then, through its teams client). So:
+that group, made if the realm hasn't it, and the realm's default group, which every login made after
+it is put in (a sign-up, and a login made through the admin API: ``add`` takes its own out again);
+the address rule, a pattern of the declarative user profile on the address, with a message that
+names the domains, and words under the sign-up form's address field that name them before anybody is
 refused; the address editable by the person only, not through the admin API (so the rule never
 stops ``off`` or ``on`` for a login whose address is at another domain), and Keycloak's update-email
 action on (so that a login's address is theirs to change only through it, and the rule never asks
@@ -78,12 +78,12 @@ theme, as a realm set to a theme Keycloak can't find shows Keycloak's own pages 
 runs it on every run, of a test cluster as of a kept instance, whose database realm.json's
 loginTheme doesn't reach.
 
-``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``; its README,
-"Teams"): the realm's fine-grained admin permissions on, the parent group /audiocool-teams,
-AudioCool's client audiocool-teams with the state folder's teams-client-secret, the
-permissions that let that client's service account keep the teams, and the realm's own
-command-line client (admin-cli) taking nobody's password. up.sh runs it on every run of a kept
-instance, whose database may have been made before them (realm.json reaches only a new one).
+``teams`` gives the realm what realm.json has for teams (the chart's ``teams.*``;
+docs/deploy/keycloak.md, "Set up teams at Keycloak"): the realm's fine-grained admin permissions on,
+the parent group /audiocool-teams, AudioCool's client audiocool-teams with the state folder's
+teams-client-secret, the permissions that let that client's service account keep the teams, and the
+realm's own command-line client (admin-cli) taking nobody's password. up.sh runs it on every run of
+a kept instance, whose database may have been made before them (realm.json reaches only a new one).
 What is missing is made, what is there is set as realm.json has it, so a second run changes
 nothing; a permission whose groups the realm hasn't (realm.json's other-team, a group for the
 checks) is left out. A permission set again gets realm.json's policies in place of its own: an

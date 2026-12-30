@@ -6,7 +6,7 @@ The app bundles the Silero VAD model (MIT, https://github.com/snakers4/silero-va
 speech enhancement model (MIT, https://github.com/Xiaobin-Rong/gtcrn), and is built with
 sherpa-onnx (Apache-2.0, https://github.com/k2-fsa/sherpa-onnx).
 
-AudioCool Desktop's optional Pandemonium engine (desktop/README.md, "Speaker by speaker") uses two
+AudioCool Desktop's optional Pandemonium engine (docs/desktop/engines.md, "Pandemonium") uses two
 models, which desktop/tools/setup_pandemonium.sh downloads when you set the engine up. They are
 not part of this repository, and using them means taking on their licences:
 
@@ -24,7 +24,7 @@ The same script fetches the code that runs them: Pandemonium's inference code
 (Apache-2.0, https://github.com/BUTSpeechFIT/Pandemonium) and NVIDIA NeMo
 (Apache-2.0, https://github.com/NVIDIA/NeMo).
 
-AudioCool Desktop's optional hybrid engine (desktop/README.md, "Speaker by speaker") uses four
+AudioCool Desktop's optional hybrid engine (docs/desktop/engines.md, "The hybrid") uses four
 models, which desktop/tools/setup_hybrid.sh downloads when you set the engine up. They are not
 part of this repository, and using them means taking on their licences:
 
@@ -44,8 +44,8 @@ The same script fetches the code that runs SE-DiCoW: TS-ASR-Whisper (Apache-2.0,
 https://github.com/BUTSpeechFIT/TS-ASR-Whisper), with a patch to it and decoding settings from
 Pandemonium's repository (Apache-2.0); the diarizer runs with NVIDIA NeMo, as above.
 
-AudioCool Desktop's "Who is who" (desktop/README.md) downloads three models on first use, none
-of them part of this repository:
+AudioCool Desktop's "Who is who" (docs/desktop/voices.md) downloads three models on first use,
+none of them part of this repository:
 
 - PP-OCRv5 mobile detection and PP-OCRv6 small recognition, by the PaddleOCR authors
   (https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_safetensors,

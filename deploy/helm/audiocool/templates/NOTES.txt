@@ -9,7 +9,7 @@ and then http://localhost:{{ .Values.app.port }}/{{ if ne (toString .Values.app.
 {{- end }}
 {{- if .Values.copyIn.enabled }}
 
-The copy-in Job waits for a library (README.md, "Moving a library in"):
+The copy-in Job waits for a library (docs/deploy/operations.md, "Move one person's library in"):
   pod=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=copy-in -o name | head -1)
   kubectl -n {{ .Release.Namespace }} cp copy-in.tar ${pod#pod/}:/incoming/copy-in.tar
   kubectl -n {{ .Release.Namespace }} cp copy-in.tar.sha256 ${pod#pod/}:/incoming/copy-in.tar.sha256

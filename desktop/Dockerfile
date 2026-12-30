@@ -18,8 +18,8 @@
 #
 # Left out, and carried by the models volume instead: llama.cpp, with the summary model
 # (summaries.py), and the environments of the optional engines that run in environments of their
-# own (README.md, "Speaker by speaker"): Pandemonium's (6.9 GB, with PyTorch 2.14 and NeMo), and
-# the hybrid engine's three (NeMo's, SE-DiCoW's and Cohere Transcribe 2.0's, about 20 GB). The
+# own (docs/desktop/engines.md, "Set them up"): Pandemonium's (6.9 GB, with PyTorch 2.14 and NeMo),
+# and the hybrid engine's three (NeMo's, SE-DiCoW's and Cohere Transcribe 2.0's, about 20 GB). The
 # volume's "pandemonium" and "hybrid" parts make them with this image's Python from their locks,
 # docker/requirements-{pandemonium,sedicow,cohere}.lock, the only files of them in the image. All
 # of it needs the cuda flavour and a GPU, and the cuda flavour has C and C++ compilers too (below).

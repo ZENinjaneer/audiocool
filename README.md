@@ -17,6 +17,8 @@
   <a href="docs/FEATURES.md">All features</a>
   &nbsp;·&nbsp;
   <a href="desktop/README.md">Desktop companion</a>
+  &nbsp;·&nbsp;
+  <a href="docs/README.md">Documentation</a>
 </p>
 
 <p align="center">
@@ -29,53 +31,17 @@
 
 ## What it does
 
-**While you record**
+All of it happens on your phone, and nothing leaves it unless you send it
+([every feature](docs/FEATURES.md)).
 
-- **Notes that remember the moment.** Each note is linked to the second you started typing it. Tap
-  it later to hear what was being said.
-- **Live transcript.** NVIDIA's Parakeet model writes down what's said as you record, right on your
-  phone.
-- **Slides become chapters.** Snap a slide and it lands where it was shown. Its text is read, made
-  searchable, and used to name the session.
-- **Hands-free slides (beta).** Prop the phone up facing the screen and it photographs each new slide
-  by itself, skipping repeats and keeping one photo per slide as its bullet points appear.
-- **Spoken notes.** Hold the mic and say a note, through a headset if you like, while the phone
-  keeps recording the room.
-- **Lock-screen controls.** Mark a moment, pause, stop or photograph a slide without unlocking.
-
-**Playing it back**
-
-- **One timeline.** What was said, your notes, ★ marks and photos, in order. Show everything, notes
-  with the talk around them, or just your notes. Each word lights up as it's said; tap one to hear it.
-- **A waveform to scrub.** Drag through the recording, or tap a marker for a quick preview before
-  you jump there.
-- **Who said what.** For meetings: each paragraph says who's speaking. Name a voice once and it's
-  recognized in later recordings; the voiceprints stay on your phone.
-- **Look things up.** Long-press a word for what it means in the talk, where it came up and what
-  Wikipedia says, or have a slide explained.
-
-**Summaries, answers and search**
-
-- **Summaries and chapters.** A talk comes in titled chapters (at its slides, or where it turns to
-  something new), each summarized, plus a summary of the whole session with key points and action
-  items, written on the phone by Google's Gemma 4, or by its much bigger sibling on your PC when the
-  desktop companion is within reach.
-- **Ask a session.** Type a question into its search and the summary model answers from the
-  recording, with the moments to jump to.
-- **Search everything.** Folders, session names, summaries, notes, slide text and every word said,
-  with filters to narrow it down. Turn on search by meaning to find things by what they mean, not
-  just their words.
-
-**Keeping and sharing**
-
-- **Folders.** Keep each course or project together. The summary model can suggest folders, and file
-  new sessions as they're summarized.
-- **Share it as a web page.** One file with the audio, slides, notes and transcript, for anyone to
-  open in a browser.
-- **Backups.** Automatic backups to a folder you pick, and sharing as Markdown with the audio and
-  photos.
-
-[More about each feature →](docs/FEATURES.md)
+- **Notes that remember the moment**: tap one to hear what was being said.
+- **A live transcript**, each word lit as it plays back.
+- **Slides become chapters**, photographed by you or, hands-free, by the phone.
+- **Who said what** in meetings, naming voices it has heard before.
+- **Summaries and answers**, with key points and action items.
+- **Search everything**, by its words or by its meaning.
+- **Share a session** as one web page, or back them all up.
+- **[A desktop companion](desktop/README.md)** that transcribes with bigger models on your PC.
 
 ## Screenshots
 
@@ -97,11 +63,28 @@
   </tr>
 </table>
 
-## Private by design
+## On your PC
 
-Recording, transcription, reading slides and summarizing all happen on your phone. The models are
-downloaded once, and nothing leaves the phone unless you send it: to your own PC, to a backup folder
-you choose, or to whoever you share a session with.
+<p align="center">
+  <img src="desktop/docs/screenshots/meeting-play.gif" alt="In the Library a click opens the meeting Weekly sync; it plays, and the transcript lights the line and the word being played; after scrolling on, a click on a later line plays the meeting from there">
+</p>
+
+[AudioCool Desktop](desktop/README.md) transcribes with bigger models and plays a meeting with its
+transcript following; a click on any line plays from there. [More of it in use](docs/FEATURES.md#audiocool-desktop).
+The meetings and people in the desktop's pictures are invented, and the animations run faster than
+the player does.
+
+## What was tested
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/at-a-glance-dark.svg">
+  <img src="docs/figures/at-a-glance-light.svg" alt="The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.">
+</picture>
+
+Every figure in the record was measured on public data: nine areas, from speech recognition to
+sign-in, on eight data sets with 109 whole meetings and 3,630 read utterances among them. None has
+been checked by a person; [How AudioCool was tested](docs/EVALUATION.md) has a chart for each area
+and links to every data set and entry.
 
 ## Install
 
@@ -110,20 +93,13 @@ you choose, or to whoever you share a session with.
 2. Open it, and allow installs from your browser when Android asks.
 3. On a Samsung phone, turn off Auto Blocker (Settings › Security and privacy) while you install.
 
-New versions install over the old one and keep your recordings.
-**[AudioCool Updater](https://github.com/ZENinjaneer/audiocool/releases/download/updater-1.0/AudioCoolUpdater.apk)**
-installs the latest release in one tap, and tells you why if Android refuses. Use it if a browser
-download misbehaves: Chrome has been seen to stall at 100%, which Android then reports as "package
-appears to be invalid".
+New versions install over the old one and keep your recordings. The speech model (660 MB) and
+the summary model (2.6 GB) are optional downloads the app offers; fetch them on Wi-Fi.
 
-On first use, the app offers two optional downloads, best done on Wi-Fi: the speech model for
-transcripts (660 MB) and the summary model (2.6 GB).
-
-## AudioCool Desktop
-
-A companion that runs on your PC ([`desktop/`](desktop/README.md)). Pair it with the phone over
-Wi-Fi, and it transcribes your sessions with bigger models on your graphics card, sends the
-transcripts back to the phone, and lets you browse, search and export everything in a browser.
+> [!TIP]
+> "Package appears to be invalid" means the browser's download stalled.
+> **[AudioCool Updater](https://github.com/ZENinjaneer/audiocool/releases/download/updater-1.0/AudioCoolUpdater.apk)**
+> (Android 9 or later) installs the latest release in one tap, and says why if Android refuses.
 
 ## Build from source
 
@@ -132,12 +108,23 @@ export JAVA_HOME=/path/to/jdk-17-or-later ANDROID_HOME=~/Android/Sdk
 ./gradlew testDebugUnitTest assembleRelease
 ```
 
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the optional engine tests, model benchmarks,
-transcription accuracy, redrawing these screenshots, and signing.
-[docs/EVALUATION.md](docs/EVALUATION.md) is the record of how the models were tested: the open
-data, the method, the results, and who or what checked each of them.
+[Developing AudioCool](docs/DEVELOPMENT.md) has the tests, the screenshots and the releases.
+
+## Documentation
+
+| You want to | Start at |
+|---|---|
+| use the phone app | [Features](docs/FEATURES.md) |
+| run the desktop on your computer | [AudioCool Desktop](desktop/README.md) |
+| run it for a team, or in Kubernetes | [Host it on a server](docs/desktop/hosting.md), [the chart](deploy/helm/audiocool/README.md) |
+| see what was tested | [How AudioCool was tested](docs/EVALUATION.md) |
+| work on it | [Developing AudioCool](docs/DEVELOPMENT.md) |
+
+Every page, by what you came to do: [the map](docs/README.md).
 
 ## Credits
+
+<details><summary>The models and libraries the app uses, and their licences</summary>
 
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), fetched at build time.
 - [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) speech model, converted
@@ -146,7 +133,14 @@ data, the method, the results, and who or what checked each of them.
 - [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) (Apache-2.0), run by
   [LiteRT-LM](https://developers.google.com/edge/litert-lm/android) and downloaded by the app for
   summaries.
+- [Granite Embedding](https://huggingface.co/litert-community/granite-embedding-311m-multilingual-r2)
+  (Apache-2.0), downloaded by the app for search by meaning.
+- [pyannote segmentation 3.0](https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0)
+  (MIT) and [3D-Speaker](https://github.com/modelscope/3D-Speaker)'s ERes2Net (Apache-2.0),
+  downloaded by the app for who said what.
 - [Silero VAD](https://github.com/snakers4/silero-vad) and [GTCRN](https://github.com/Xiaobin-Rong/gtcrn)
   (both MIT) models, in `app/src/main/assets/`.
 - [ML Kit text recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2) (Latin
   script, bundled), for the text in photos.
+
+</details>

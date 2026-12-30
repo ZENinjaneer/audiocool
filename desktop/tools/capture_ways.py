@@ -1,6 +1,7 @@
 """Reads one microphone several ways side by side in a headless browser, as the Record page has
 read it and reads it now, and prints every few seconds how much sound each got against the time
-that passed. Its figures are the ones docs/EVALUATION.md gives for the Record page's capture.
+that passed. Its figures are the ones docs/evaluation/recording.md ("Every sample from the Record
+page") gives for the Record page's capture.
 
     <python> tools/capture_ways.py [--seconds 75] [--late-timers] [--browser chrome|firefox]
 

@@ -148,8 +148,8 @@ def test_receive_checks_waits_for_go_and_copies_into_the_space(tmp_path, monkeyp
 
 
 def test_the_word_is_taken_as_touch_gives_it(tmp_path, monkeypatch):
-    """The chart's README, copy-in.sh and the Job's own log line give the word that the server
-    has stopped with ``touch /incoming/go``, which makes an empty file."""
+    """docs/deploy/operations.md, copy-in.sh and the Job's own log line give the word that the
+    server has stopped with ``touch /incoming/go``, which makes an empty file."""
     monkeypatch.setattr(copy_in, "POLL", 0.05)
     home, library = single_user(tmp_path)
     packed = tmp_path / "packed" / "copy-in.tar"

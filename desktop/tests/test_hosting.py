@@ -28,7 +28,7 @@ def test_other_machines_are_refused_unless_the_switch_is_on(env):
     for path in ("/", "/static/app.js", "/static/record.js", "/static/pcm-worklet.js", "/ui/api/sessions", "/ui/api/info", "/ui/api/streams"):
         r = env.remote.get(path)
         assert r.status_code == 403 and "only opens on this computer" in r.text, path
-        assert "Hosting it on a server" in r.text  # and it says where to read on
+        assert 'docs/desktop/hosting.md, "Serve the web UI to other machines"' in r.text  # and it says where to read on
     assert env.remote.post("/ui/api/streams", headers=UI, json=STREAM).status_code == 403
     assert env.app.library.entries() == []
 

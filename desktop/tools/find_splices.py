@@ -42,8 +42,8 @@ BLOCK_S = 0.010
 #: A change of slope this many times the usual one is a splice. Chosen by reasoning: a join at a
 #: random point of a tone or a vowel jumps by about the waveform's own size, which, low-passed,
 #: bends it tens of times more than the wave itself does; and looked at on public-domain speech
-#: cut on purpose (docs/EVALUATION.md, "Every sample from the Record page"), where lower ratios
-#: mostly add speech's own edges and higher ones miss most joins.
+#: cut on purpose (docs/evaluation/recording.md, "Every sample from the Record page"), where
+#: lower ratios mostly add speech's own edges and higher ones miss most joins.
 RATIO = 8.0
 #: Blocks quieter than this, or beside one that is (low-passed RMS, full scale 1), are passed
 #: over: about -50 dBFS, where a click can hardly be heard and the changes are mostly noise. A

@@ -2,10 +2,10 @@
 own until an admin lets them in, through the teams client, or turns them away. What a sign-up is
 shown (the waiting page, and nothing of anybody's), who counts as one (not somebody who has left
 the users group), an admin's list, Let in and Turn away, the count beside an admin's account, and
-the settings. Keycloak is test_keycloak_teams.py's stand-in with the waiting group and what the
-chart's README ("Sign-up") lets the teams client do besides; the provider's keys and tokens are
-test_auth.py's; the people are invented, and their addresses are at the invented domains of the
-tests (audiocool.test, example.com)."""
+the settings. Keycloak is test_keycloak_teams.py's stand-in with the waiting group and what
+docs/deploy/keycloak.md ("Sign-up's permissions") lets the teams client do besides; the provider's
+keys and tokens are test_auth.py's; the people are invented, and their addresses are at the invented
+domains of the tests (audiocool.test, example.com)."""
 
 from __future__ import annotations
 
@@ -38,9 +38,10 @@ GRACE_T = {"sub": GRACE, "preferred_username": "grace", "name": "Grace Hopper", 
 
 class SignupKeycloak(FakeKeycloak):
     """test_keycloak_teams' Keycloak with the waiting group (the realm's default group, so every
-    sign-up is in it) and what the chart's README ("Sign-up") gives the teams client besides: the
-    membership of the users group, and of the waiting group's people, whose groups it may change
-    as it may those of the users group's people. The waiting group itself it can't change."""
+    sign-up is in it) and what docs/deploy/keycloak.md ("Sign-up's permissions") gives the teams
+    client besides: the membership of the users group, and of the waiting group's people, whose
+    groups it may change as it may those of the users group's people. The waiting group itself it
+    can't change."""
 
     def __init__(self):
         super().__init__()

@@ -1,9 +1,43 @@
 # Installing and hosting
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+Installing AudioCool and hosting it: the chart on a kind cluster, an instance people keep, a package
+for a network without the internet, and the desktop's own packages. Part of [how AudioCool was
+tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/checks-hosting-dark.svg">
+  <img src="../figures/checks-hosting-light.svg" alt="Of the checks of installing and hosting, the desktop's packages, the chart on a kind cluster, the secrets kept off command lines, the instance people keep and the cluster made from the package alone passed. Without the models the package leaves out, two things failed: reading a meeting's screen, and naming a voice (500).">
+</picture>
+
+- The chart, on a CPU-only kind cluster with the real proxy, Keycloak and ingress, kept people apart
+  through the whole stack and moved a library into a person's space; from stage 1d on, none of the
+  realm's six secrets was on a program's command line ([The chart, on a kind
+  cluster](#the-chart-on-a-kind-cluster)).
+- An instance people keep kept every login, library and file through pods deleted, the node
+  restarted or killed and the cluster made again ([An instance people
+  keep](#an-instance-people-keep-on-a-kind-cluster)).
+- A cluster made from the package alone, its node cut off from the internet, passed on a CPU and on
+  a GPU; without the models the package leaves out, reading a meeting's screen failed and naming a
+  voice answered 500 ([A package for a network without the
+  internet](#a-package-for-a-network-without-the-internet)).
+- PyAV 19.0.2 changes nothing the desktop does with sound, where 19.0.0 aborts on a custom channel
+  layout, and the image's locks take each package from one index ([The desktop's
+  packages](#the-desktops-packages)).
+
+> [!NOTE]
+> The sections these entries name in the chart's README are now pages under `docs/deploy/`: [the
+> instance people keep](../deploy/kept-instance.md), [moving a library in](../deploy/operations.md)
+> and [the way in](../deploy/access.md).
 
 ## The desktop's packages
+
+**In short.** Raising PyAV from 19.0.0 to 19.0.2 changed nothing the desktop does with sound (the
+fast suite 880 then 881 passed, the browser checks the same), and 19.0.0 aborted on a custom channel
+layout; the new locks take each package from one index with the same versions. Data: the JFK clip,
+the sound the tests make, and PyPI's and PyTorch's indexes. Marks: agent-run, 11 December 2026;
+automated tests added; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** (1) Whether raising PyAV from 19.0.0 to 19.0.2 changes anything the desktop does
 with sound. PyPI withdrew 19.0.0 and 19.0.1 ("Memory corruption (double free) when decoding
@@ -68,7 +102,18 @@ base image ([The chart, on a kind cluster](#the-chart-on-a-kind-cluster)).
 that they pin what `requirements.txt` and `run.sh` name, and that no withdrawn PyAV is pinned or
 installed. Not agent-checked, not person-checked.
 
+</details>
+
 ## The chart, on a kind cluster
+
+**In short.** On a CPU kind cluster with the real proxy, Keycloak and ingress, each stage-1
+candidate kept people apart through the whole stack and moved a library in, and from stage 1d on no
+secret was on a command line (stage 1e: `check.sh` 71 ok, `cluster_check.py` 34 ok); the faults the
+runs found were fixed. Data: the test realm's three invented people, the JFK clip, and libraries
+made up by the checks. Marks: agent-run, 11 and 12 December 2026; agent-checked in part; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the deployment the chart and the container make holds up with the real
 programs around it: the image builds from its lock files; oauth2-proxy, Keycloak and
@@ -420,7 +465,17 @@ wrapper of its own, and the probes, neither in the repository. `helm unittest` a
 confirmed, by running it, what agents reviewing the code had read in oauth2-proxy's source, and
 the count of secrets had a control. Not person-checked.
 
+</details>
+
 ## An instance people keep, on a kind cluster
+
+**In short.** A kept instance kept every login, password, library and file through pods deleted,
+`up.sh` run again, the node restarted and killed, and the cluster made again from its folders; a new
+login signed in once with a one-time password and chose its own, and 30 wrong passwords locked a
+login out. Data: logins and a library made up for the checks, and an AMI excerpt. Marks: agent-run,
+15 December 2026; agent-checked in part; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the kind setup's kept mode (`AUDIOCOOL_KIND_KEEP`, the chart README's "An
 instance people keep") keeps what people have through what a machine does to it: the logins and
@@ -497,7 +552,17 @@ more than one node. Each step was run once.
 steps are not in the repository. Agent-checked in part: a second agent ran the two rounds, the
 first sign-in and the `docker kill` step itself, and ran the suites. Not person-checked.
 
+</details>
+
 ## A package for a network without the internet
+
+**In short.** A cluster made from the package alone, its node with no route to the internet, passed
+on the CPU and on a GPU (`check.sh`: 57 checks each); without the models the package leaves out, a
+meeting's screen could not be read and naming a voice answered 500. Data: the JFK clip, a
+three-minute AMI excerpt and drawn screens. Marks: agent-run, 15 December 2026; agent-checked in
+part; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the package `deploy/airgap/pack.py` writes is all a machine needs: a
 cluster made from it alone, with its node unable to reach the internet, with the server on a
@@ -579,3 +644,5 @@ The bundles made twice are not the same byte for byte.
 the node off and went through the features are not in the repository. People's reference: the
 number of speakers, from AMI's annotation. Agent-checked in part: a second agent ran
 both stages once more from the final package, and the suites. Not person-checked.
+
+</details>

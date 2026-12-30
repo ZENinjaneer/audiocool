@@ -26,7 +26,8 @@ never from the request or from what the token remembers. A group named in a requ
 and has to be a team, directly under the parent, before anything is done to it. So AudioCool
 changes only groups under the parent: the teams, their owners groups, and, when somebody is taken
 off a team, any group under that team they are in. What Keycloak lets the client do is wider than
-that, as narrow as its fine-grained permissions allow (the chart's README, "Teams").
+that, as narrow as its fine-grained permissions allow (docs/deploy/keycloak.md, "Why it is that
+wide, and what the secret can do").
 
 What a person's token says of their groups is only shown here (``mark_groups``). Sharing goes by
 the token's groups, which Keycloak writes afresh at each refresh, so a change of membership
@@ -1257,7 +1258,8 @@ class Teams:
         if status == 409 and clash is not None:
             raise Conflict(clash, detail)
         if status == 403:
-            raise Refused(REFUSED, f"{detail}: the teams client's permissions at Keycloak don't allow it (the chart's README, Teams)")
+            raise Refused(REFUSED, f"{detail}: the teams client's permissions at Keycloak don't allow it "
+                                   """(docs/deploy/keycloak.md, "The teams client's permissions")""")
         if status == 401:
             raise Unavailable(UNAVAILABLE, f"{detail}: Keycloak takes the teams client's token, but not for its admin API "
                                            "(does the client have the kc-admin-api client scope?)")
@@ -1273,12 +1275,12 @@ class Teams:
         """The paths of the groups outside the parent that carry a role (the realm's, or a
         client's) and that the teams client may change or change the members of, each told to the
         log as a warning. With the client's secret, somebody could put the users group's people
-        in such a group, and so give them its roles, or rename it or delete it: the chart's README
-        says to deny the client each one (Teams). Keycloak (26.8) shows the client the roles of a
-        top-level group in its list of them, but those of a group under another only in its search
-        of the groups by name (its list of a group's children has them empty), so each name under
-        the top level that the client may change is searched for. Up to MAX_AUDITED groups are
-        read."""
+        in such a group, and so give them its roles, or rename it or delete it:
+        docs/deploy/keycloak.md ("The teams client's permissions") says to deny the client each one.
+        Keycloak (26.8) shows the client the roles of a top-level group in its list of them, but
+        those of a group under another only in its search of the groups by name (its list of a
+        group's children has them empty), so each name under the top level that the client may
+        change is searched for. Up to MAX_AUDITED groups are read."""
         risky: list[str] = []
         below: dict[str, set[str]] = {}  # a name under the top level: the paths of that name
         queue: list[str | None] = [None]  # None: the realm's top level
@@ -1328,7 +1330,8 @@ class Teams:
             risky.append(group["path"])
             log.warning("Teams: the group %s carries roles (%s), and Keycloak lets the teams client change it: with the "
                         "client's secret, somebody could give the users group's people those roles. Deny the client "
-                        "that group (the chart's README, Teams).", group["path"], ", ".join(roles[:10]))
+                        """that group (docs/deploy/keycloak.md, "The teams client's permissions").""", group["path"],
+                        ", ".join(roles[:10]))
 
     def audit_soon(self, tries: int = 10, wait: float = 30.0) -> threading.Thread:
         """audit, in a thread of its own, at the server's start: again after ``wait`` seconds

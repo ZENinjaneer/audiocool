@@ -1,5 +1,5 @@
 {
-  "about": "The data of the figures of docs/EVALUATION.md. draw.py, beside this file, draws each one as <id>-light.svg and <id>-dark.svg and checks every value against the page of the record it names; its docstring says how to add a figure.",
+  "about": "The data of the figures of docs/EVALUATION.md, and of the who-may-do-what grids of docs/desktop/ (read from the code). draw.py, beside this file, draws each one as <id>-light.svg and <id>-dark.svg and checks every value against the page of the record it names; its docstring says how to add a figure.",
   "figures": [
     {
       "id": "at-a-glance",
@@ -318,14 +318,14 @@
       "form": "flow",
       "title": "The hybrid engine, step by step",
       "sub": "Each recording goes through four steps, one after another. A, B and C in the word-time charts differ only in the last.",
-      "cites": ["desktop/README.md", "docs/evaluation/word-times.md"],
+      "cites": ["docs/desktop/engines.md", "docs/evaluation/word-times.md"],
       "steps": [
         {"head": "1. Who is talking when", "text": "Nemotron 3 Diarization",
-         "values": [{"v": "Nemotron 3 Diarization", "from": "desktop/README.md", "quote": "Both are told who speaks when by [Nemotron 3 Diarization]"}]},
+         "values": [{"v": "Nemotron 3 Diarization", "from": "docs/desktop/engines.md", "quote": "Both models are told who speaks when by [Nemotron 3 Diarization]"}]},
         {"head": "2. The words where people talk over each other", "text": "SE-DiCoW",
-         "values": [{"v": "SE-DiCoW", "from": "desktop/README.md", "quote": "[SE-DiCoW](https://huggingface.co/BUT-FIT/SE-DiCoW) (BUT Speech@FIT), a Whisper model that is told where each speaker talks"}]},
+         "values": [{"v": "SE-DiCoW", "from": "docs/desktop/engines.md", "quote": "2. **[SE-DiCoW](https://huggingface.co/BUT-FIT/SE-DiCoW)**"}]},
         {"head": "3. The words everywhere else", "text": "Cohere Transcribe 2.0",
-         "values": [{"v": "Cohere Transcribe 2.0", "from": "desktop/README.md", "quote": "[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (Cohere Labs) writes the words"}]},
+         "values": [{"v": "Cohere Transcribe 2.0", "from": "docs/desktop/engines.md", "quote": "3. **[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)**"}]},
         {"head": "4. A time for every word", "text": "today Qwen3-ForcedAligner; SE-DiCoW's words spread by length",
          "highlight": true, "tag": "the step compared below",
          "values": [{"v": "Qwen3-ForcedAligner", "from": "docs/evaluation/word-times.md", "quote": "The hybrid times Cohere Transcribe's words with Qwen3-ForcedAligner"}]}
@@ -779,6 +779,109 @@
       ],
       "footer": "AMI's EN2002c, distant microphone · Agent-run only",
       "alt": "The hybrid engine took 253 to 263 s over a 49.5-minute meeting in eleven runs with the GPU held, and 257 to 264 s in six runs without; three more held runs took 393 to 403 s, which was not explained."
+    },
+    {
+      "id": "who-sharing",
+      "form": "grid",
+      "title": "A share lets people read a meeting or edit it; only its owner and admins manage it",
+      "sub": "A meeting in a person's own library, on a server people sign in to",
+      "cites": ["desktop/audiocool_desktop/sharing.py", "desktop/audiocool_desktop/server.py"],
+      "label_width": 360,
+      "columns": ["Viewer", "Editor", "Owner", "Admin"],
+      "states": {
+        "yes": {"kind": "yes", "word": "Yes"},
+        "no": {"kind": "no", "word": "No"}
+      },
+      "rows": [
+        {"label": "Open, play, read, export and search it",
+         "cells": ["yes", "yes", "yes", {"state": "yes", "word": "Yes, written down"}]},
+        {"label": "Their agents read it",
+         "cells": ["yes", "yes", "yes", "no"]},
+        {"label": "Change its title, lines, voices' names and action items; ask for its recap or slides",
+         "cells": ["no", "yes", "yes", "no"]},
+        {"label": "Transcribe it again, tell its voices apart, read its screen, cancel its jobs",
+         "cells": ["no", "no", "yes", "no"]},
+        {"label": "Say who said a line; take or turn down a suggested name",
+         "cells": ["no", "no", "yes", "no"]},
+        {"label": "Delete it; change whom it is shared with",
+         "cells": ["no", "no", "yes", "yes"]},
+        {"label": "Move it into a team",
+         "cells": ["no", "no", {"state": "yes", "word": "Into a team they are on"}, "no"]},
+        {"label": "See who spoke how much",
+         "cells": ["no", "no", "no", "yes"]},
+        {"label": "See the admins' openings of it",
+         "cells": ["no", "no", "yes", "no"]}
+      ],
+      "footer": "Admin: a server admin signed in through the browser, opening a meeting not shared with them · From the code: sharing.py and server.py",
+      "alt": "Who may do what with a meeting in a person's library. Viewers open, read, export and search it, and their agents read it. Editors also change its title, lines, voices' names and action items. Only its owner transcribes it again, says who said a line and moves it into a team. Its owner and admins delete it and change whom it is shared with. Only admins see who spoke how much, and each opening by an admin is written down for its owner."
+    },
+    {
+      "id": "who-teams",
+      "form": "grid",
+      "title": "Members work on a team's meetings; its owners run the team; only admins delete one",
+      "sub": "A team and the meetings in its library. Others reach one of its meetings only where it is shared with them beyond the team",
+      "cites": ["desktop/audiocool_desktop/teams.py", "desktop/audiocool_desktop/sharing.py", "desktop/audiocool_desktop/server.py"],
+      "label_width": 360,
+      "columns": ["Others signed in", "Member", "Team owner", "Admin"],
+      "states": {
+        "yes": {"kind": "yes", "word": "Yes"},
+        "no": {"kind": "no", "word": "No"},
+        "unless": {"kind": "partly", "word": "Unless only admins may"},
+        "na": {"kind": "na", "word": "Not on it"}
+      },
+      "rows": [
+        {"label": "Make a team", "sub": "up to 20 each by default; admins any number",
+         "values": [{"v": "20", "from": "desktop/audiocool_desktop/teams.py", "quote": "MAX_PER_PERSON = 20"}],
+         "cells": ["unless", "unless", "unless", {"state": "unless", "word": "If in the users group too"}]},
+        {"label": "Put people on it, make them owners, take them off",
+         "cells": ["no", "no", "yes", "yes"]},
+        {"label": "Leave it",
+         "cells": ["na", "yes", {"state": "unless", "word": "Unless the last owner"}, "na"]},
+        {"label": "Delete it, once its library is empty",
+         "cells": ["no", "no", "no", "yes"]},
+        {"label": "Open its meetings",
+         "cells": ["no", "yes", "yes", {"state": "yes", "word": "Yes, written down"}]},
+        {"label": "Change their titles, lines, voices' names and action items; ask for recaps or slides",
+         "cells": ["no", "yes", "yes", "no"]},
+        {"label": "Transcribe them again, tell their voices apart, read their screen, cancel their jobs",
+         "cells": ["no", "yes", "yes", "no"]},
+        {"label": "Record or upload into it; move one's own meetings into it",
+         "cells": ["no", "yes", "yes", "yes"]},
+        {"label": "Move its meetings out, delete them, share them beyond the team",
+         "cells": ["no", "no", "yes", "yes"]}
+      ],
+      "footer": "Admin: a server admin who isn't on the team. Nobody says who said a line or takes a suggested name in a team's library · From the code: teams.py, sharing.py and server.py",
+      "alt": "Who may do what with a team. Anybody in the users group may make one, unless only admins may. Its members open its meetings, change them, transcribe them again and record into it, and may leave. Its owners also put people on it, move its meetings out, delete them and share them beyond the team; the last owner can't leave. An admin who isn't on it may do what its owners may, but not change its meetings or transcribe them again, and each opening is written down. Only an admin deletes a team, once its library is empty."
+    },
+    {
+      "id": "phone-denoise",
+      "form": "bars",
+      "cites": ["docs/evaluation/speech-recognition.md"],
+      "title": "On the phone, finding speech in a denoised copy cut errors most in an echoey hall and a distant lecture, and changed little elsewhere",
+      "sub": "Parakeet's errors in every 100 words, through the app's whole pipeline. Shorter is better.",
+      "unit": " %",
+      "axis": {"max": 30, "step": 5},
+      "label_width": 270,
+      "series": [
+        {"name": "Speech found in the raw audio", "color": "grey"},
+        {"name": "Speech found in a denoised copy", "color": "blue"}
+      ],
+      "rows": [
+        {"label": "TED talk", "sub": "clean", "values": [
+          {"v": "4.1", "from": "docs/DEVELOPMENT.md", "quote": "| TED talk, clean | 4.1% | 3.9% |"},
+          {"v": "3.9", "from": "docs/DEVELOPMENT.md", "quote": "| TED talk, clean | 4.1% | 3.9% |"}]},
+        {"label": "Lecture hall", "sub": "same talk, simulated; quiet, echoey", "values": [
+          {"v": "16.1", "from": "docs/DEVELOPMENT.md", "quote": "| Same talk, simulated lecture hall (quiet, echoey) | 16.1% | 6.0% |"},
+          {"v": "6.0", "from": "docs/DEVELOPMENT.md", "quote": "| Same talk, simulated lecture hall (quiet, echoey) | 16.1% | 6.0% |"}]},
+        {"label": "Classroom", "sub": "same talk, simulated", "values": [
+          {"v": "4.3", "from": "docs/DEVELOPMENT.md", "quote": "| Same talk, simulated classroom | 4.3% | 4.5% |"},
+          {"v": "4.5", "from": "docs/DEVELOPMENT.md", "quote": "| Same talk, simulated classroom | 4.3% | 4.5% |"}]},
+        {"label": "Synthetic lecture", "sub": "distant and quiet, with chatter", "values": [
+          {"v": "27.5", "from": "docs/DEVELOPMENT.md", "quote": "| Synthetic lecture, distant and quiet with chatter | 27.5% | 15.9% |"},
+          {"v": "15.9", "from": "docs/DEVELOPMENT.md", "quote": "| Synthetic lecture, distant and quiet with chatter | 27.5% | 15.9% |"}]}
+      ],
+      "footer": "A TED talk and a synthetic lecture · Agent-run only",
+      "alt": "On the phone, finding speech in a denoised copy of the audio cut Parakeet's errors in every 100 words from 16.1 to 6.0 in a simulated lecture hall, and from 27.5 to 15.9 in a distant, quiet synthetic lecture. It changed little elsewhere: 4.1 and 3.9 in a clean talk, 4.3 and 4.5 in a simulated classroom."
     }
   ]
 }

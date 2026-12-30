@@ -1,6 +1,6 @@
 """HTTP server: the phone API (/api/v1, token required) and the web UI (localhost only).
 
-Phone API: see README.md ("API"). Errors are JSON ``{"error": "..."}`` with 400 (bad input),
+Phone API: see docs/desktop/api-phone.md. Errors are JSON ``{"error": "..."}`` with 400 (bad input),
 401 (missing/wrong token), 404 (unknown session or file).
 
 Web UI: ``/`` serves a single-page app from ``static/``; it talks to ``/ui/api/...``. Both are
@@ -801,7 +801,8 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
             if not remote_ui:
                 return PlainTextResponse(
                     f"The AudioCool Desktop web UI only opens on this computer: http://localhost:{port}/\n"
-                    "To use it from another machine, see \"Hosting it on a server\" in desktop/README.md.\n", status_code=403
+                    'To use it from another machine, see docs/desktop/hosting.md, "Serve the web UI to other machines".\n',
+                    status_code=403
                 )
             if not is_this_server(request):
                 name = host_name(request.headers.get("host") or "")[:120]
@@ -2250,7 +2251,7 @@ def create_app(app: App, port: int = 8765, remote_ui: bool = False, hosts: Itera
         """Queues the telling apart of a session's voices (the page's button, and the agents'):
         the jobs; BadInput with the reason when it can be done for none of its recordings."""
         if app.registry.speaker_model is None:
-            raise BadInput("no model that tells voices apart is set up (README, \"Speaker by speaker\")")
+            raise BadInput('no model that tells voices apart is set up (docs/desktop/engines.md, "Set them up")')
         jobs = app.queue_speakers(entry.id, again=True)
         if not jobs:
             reasons = [found["why"] for found in app.tell_voices(entry)["recordings"].values() if found["why"]]

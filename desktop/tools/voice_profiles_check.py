@@ -3,15 +3,15 @@ people sign in to, and checks what a meeting's owner and an editor of it see.
 
     flock -s /tmp/audiocool-browser-check.lock .venv/bin/python tools/voice_profiles_check.py [--shots DIR] [--chrome PATH]
 
-It doesn't record, so it shares the browser checks' lock. Needs PyJWT and cryptography
-(requirements.txt). Starts AudioCool Desktop on a spare port with sign-in on (auth.py), with a
-stand-in for the provider's keys and tokens (tests/test_auth.py), and stand-ins for the models:
-a fake engine, and the tests' stand-in for the voiceprint model (tests/standins.py: a voice is
-a tone, and the stand-in hears nothing above 3.2 kHz, so sound above 4 kHz makes a recording a
-meeting's without changing its voices). Its own summaries folder, no summary model; everything
-in a temporary folder, and Chrome headless and muted. Ada's meetings come as the phone sends
-them, each a recording of tones, with a transcript whose lines say which voice speaks them. The
-check goes through:
+It doesn't record, so run it with the browser checks' lock shared (``flock -s``, as above); it
+takes no lock itself. Needs PyJWT and cryptography (requirements.txt). Starts AudioCool Desktop
+on a spare port with sign-in on (auth.py), with a stand-in for the provider's keys and tokens
+(tests/test_auth.py), and stand-ins for the models: a fake engine, and the tests' stand-in for the
+voiceprint model (tests/standins.py: a voice is a tone, and the stand-in hears nothing above
+3.2 kHz, so sound above 4 kHz makes a recording a meeting's without changing its voices). Its own
+summaries folder, no summary model; everything in a temporary folder, and Chrome headless and
+muted. Ada's meetings come as the phone sends them, each a recording of tones, with a transcript
+whose lines say which voice speaks them. The check goes through:
 
 1. a meeting heard through a meeting's sound, its voice named Hedy Lamarr and remembered;
 2. Grace, an editor of a second meeting, a dial-in in which Hedy's voice came through a phone

@@ -1,8 +1,9 @@
 {{- if .Values.copyIn.enabled }}
-{{- /* Moves one person's single-user library into their space (files/copy-in.py, README.md,
-"Moving a library in"). The Job's pod mounts the server's library and settings volumes; it
-waits for the library to be copied into it while the server still runs, checks and unpacks it,
-and copies it into the space only once told that the server has stopped.
+{{- /* Moves one person's single-user library into their space (files/copy-in.py;
+docs/deploy/operations.md, "Move one person's library in"). The Job's pod mounts the server's
+library and settings volumes; it waits for the library to be copied into it while the server still
+runs, checks and unpacks it, and copies it into the space only once told that the server has
+stopped.
 
 A Job's pod can't be changed once it is made, so the Job (and its script and NetworkPolicy) is
 named by a hash of the whole of its pod as rendered and of the script it runs: whose space it

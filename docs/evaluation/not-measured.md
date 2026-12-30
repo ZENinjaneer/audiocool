@@ -1,8 +1,7 @@
 # What is not measured
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what no figure of the record
-shows, stated plainly so that none is taken for more than it is. Each item links to the entry that
-says more.
+What no figure of [how AudioCool was tested](../EVALUATION.md) shows, stated plainly so that none
+is taken for more than it is. Each item links to the entry that says more.
 
 ## Every figure
 
@@ -32,8 +31,9 @@ says more.
 - **The hybrid on meetings none of its models was trained on.** It has run on all 75 of ICSI's
   meetings
   ([Word times for the hybrid, on the rest of the ICSI meetings](word-times.md#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)),
-  but ICSI is in its diarizer's training data, and AMI's training meetings are in its diarizer's
-  and SE-DiCoW's ([Meetings, on the desktop](speech-recognition.md#meetings-on-the-desktop)).
+  but its diarizer's card lists ICSI and AMI's training and development meetings among its
+  training data, and SE-DiCoW's lists AMI without naming a part
+  ([Word times for the hybrid, on more of AMI](word-times.md#word-times-for-the-hybrid-on-more-of-ami)).
 - **Separating voices that speak at once.** No model that splits a recording into one voice each,
   or picks one known voice out of it, was run; only recognizers that write each speaker from a
   diarization ([Meetings, on the desktop](speech-recognition.md#meetings-on-the-desktop)).
@@ -50,9 +50,9 @@ says more.
   change who is recognized, and how the band reads for a voice of a recording of two channels heard
   mixed, measured on the channel that carries it (the study's recordings are of one)
   ([Voices that sound different](voices.md#voices-that-sound-different)).
-- **One sentence of [desktop/README.md](../../desktop/README.md#pandemonium) has no run behind it that
-  could be found**: that the diarizer got the number of speakers right in 14 of the 16 AMI test
-  meetings.
+- **The diarizer's count of speakers**: right in 14 of the 16 AMI test meetings is its
+  [card](https://huggingface.co/nvidia/Nemotron-3-Diarization)'s figure, not measured here
+  ([docs/desktop/engines.md](../desktop/engines.md)).
 
 ## Talking at once
 

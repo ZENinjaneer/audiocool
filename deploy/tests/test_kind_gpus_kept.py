@@ -103,9 +103,9 @@ def node_specs(bin_: Path) -> list[str]:
 
 
 def test_up_again_without_naming_the_gpus_keeps_those_the_cluster_was_made_with(tmp_path):
-    # Made with GPU 0 alone; up.sh --gpu run again, as the README has it for bringing the server
-    # back, without AUDIOCOOL_KIND_GPUS. It made the node's CDI spec of every GPU of the machine,
-    # and the pod asked for values-gpu.yaml's two.
+    # Made with GPU 0 alone; up.sh --gpu run again, as docs/deploy/kind-reference.md ("GPUs") has it
+    # for bringing the server back, without AUDIOCOOL_KIND_GPUS. It made the node's CDI spec of
+    # every GPU of the machine, and the pod asked for values-gpu.yaml's two.
     bin_ = fakes(tmp_path, clusters=("audiocool-kind",), nodes=("audiocool-kind",))
     made_with(tmp_path, bin_, "0")
     up_gpu(tmp_path, bin_)

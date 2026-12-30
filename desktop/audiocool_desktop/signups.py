@@ -1,18 +1,18 @@
 """Sign-up: people who sign up themselves at the provider, and wait until an admin of AudioCool
 lets them in, on a server people sign in to (auth.py) whose provider is a Keycloak realm.
 
-With sign-up on (``AUDIOCOOL_SIGNUP_GROUP``: the chart's ``signup.*``; its README, "Sign-up"), the
-realm takes sign-ups on its own sign-in page, from addresses at the deployment's domains only, and
-puts every login made there in the waiting group that setting names (``/audiocool-signups`` in the
-kind realm: the realm's default group). Keycloak sends no mail here, so nothing proves that an
-address is the person's, and a sign-up is let in by an admin, never by its address. Until then the
-person is in neither the users group nor the admins group, and the server refuses them as it does
-anybody else in neither (auth.NotAllowed): no space is made for them, and nothing of anybody's
-reaches them. What their browser is shown instead of the refusal is a page that says they have
-signed up and wait for an admin, or that an admin has turned them away (``Signups.standing``;
-server.waiting_page), with a way to check again (CHECK_AGAIN: a new sign-in at the provider, which
-asks for no password while the provider's session lasts, and gives a token that names their groups
-as they are then) and a way to sign out.
+With sign-up on (``AUDIOCOOL_SIGNUP_GROUP``: the chart's ``signup.*``; docs/deploy/keycloak.md,
+"Sign-up"), the realm takes sign-ups on its own sign-in page, from addresses at the deployment's
+domains only, and puts every login made there in the waiting group that setting names
+(``/audiocool-signups`` in the kind realm: the realm's default group). Keycloak sends no mail here,
+so nothing proves that an address is the person's, and a sign-up is let in by an admin, never by its
+address. Until then the person is in neither the users group nor the admins group, and the server
+refuses them as it does anybody else in neither (auth.NotAllowed): no space is made for them, and
+nothing of anybody's reaches them. What their browser is shown instead of the refusal is a page that
+says they have signed up and wait for an admin, or that an admin has turned them away
+(``Signups.standing``; server.waiting_page), with a way to check again (CHECK_AGAIN: a new sign-in
+at the provider, which asks for no password while the provider's session lasts, and gives a token
+that names their groups as they are then) and a way to sign out.
 
 An admin sees who waits, and who was turned away, in Settings › People (``Signups.listing``: each
 person's name, address and when they signed up), and how many wait beside the menu of their
@@ -33,12 +33,13 @@ switched off, a client's service account (SERVICE_ACCOUNT: the realm puts the se
 client made later in its default group too) and anybody in the users or the admins group are no
 sign-up's either, and aren't listed or let in.
 
-What the teams client may do at Keycloak bounds what the server can do: the chart's README
-("Sign-up") gives it the membership of the users group and of the waiting group's members, and no
-more. Every decision is taken from what Keycloak has at that moment: whether the asker is an admin
-now (teams.Teams's caller, as for teams), and whether the person named is in the waiting group and
-in neither of the others. The count is read from Keycloak at most every COUNT_FRESH seconds, in a
-thread of its own, and is never waited on: the page asks for /ui/api/info every few seconds.
+What the teams client may do at Keycloak bounds what the server can do: docs/deploy/keycloak.md
+("Sign-up's permissions") gives it the membership of the users group and of the waiting group's
+members, and no more. Every decision is taken from what Keycloak has at that moment: whether the
+asker is an admin now (teams.Teams's caller, as for teams), and whether the person named is in the
+waiting group and in neither of the others. The count is read from Keycloak at most every
+COUNT_FRESH seconds, in a thread of its own, and is never waited on: the page asks for /ui/api/info
+every few seconds.
 
 A refusal or a failure is a teams.TeamsError: its ``public`` words to the person, ``str()`` to the
 operator's log. Neither holds a token or the client's secret.

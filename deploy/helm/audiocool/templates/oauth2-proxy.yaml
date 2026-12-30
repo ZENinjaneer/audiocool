@@ -47,7 +47,8 @@ spec:
             - {{ printf "--trusted-proxy-ip=%s" . | quote }}
             {{- end }}
             {{- else }}
-            # No X-Forwarded-* header is believed, from anybody (README.md, "The proxy").
+            # No X-Forwarded-* header is believed, from anybody (docs/deploy/access.md, "Forwarded
+            # headers").
             - --reverse-proxy=false
             {{- end }}
             - {{ printf "--upstream=http://%s:%v/" (include "audiocool.fullname" .) $v.app.port | quote }}

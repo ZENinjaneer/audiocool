@@ -1,4 +1,5 @@
-# AudioCool Desktop for several people. README.md beside this file says how to install it.
+# AudioCool Desktop for several people. docs/deploy/install.md says how to install it, and
+# docs/deploy/values.md what each value does.
 # Values left empty here that the chart needs (the image, the address, the sign-in provider,
 # the proxy's secret) stop the render with a message naming them; so does a value still at an
 # example of example.com.
@@ -64,8 +65,8 @@ app:
     limits:
       # With the hybrid engine ("hybrid" in models.parts) its workers run in this container too,
       # and the page cache of the files they read counts towards this: 24Gi holds what was
-      # measured, 4.0 GiB of their own at most and 16.6 GiB of page cache (README.md, "Speaker by
-      # speaker, where people talk at once").
+      # measured, 4.0 GiB of their own at most and 16.6 GiB of page cache (docs/deploy/gpus.md,
+      # "The server's memory").
       memory: 8Gi
   podAnnotations: {}
   podLabels: {}
@@ -109,8 +110,8 @@ models:
   # Pandemonium as well, for who spoke Cohere Transcribe's words).
   parts: [text-reader, voiceprint]
   # Speech models: a Hugging Face repository at a commit (40 hex digits). The server loads a
-  # speech model by its name, so these must be the models it knows (desktop/README.md,
-  # "Models"); which revisions is the deployment's choice. Without a GPU the server's default
+  # speech model by its name, so these must be the models it knows (docs/desktop/models.md, "What
+  # is offered"); which revisions is the deployment's choice. Without a GPU the server's default
   # is Parakeet, e.g.:
   #   - repo: nvidia/parakeet-tdt-0.6b-v3
   #     revision: 541d1f99c6b0c3cd0b11a95167540bb8edefd82b
@@ -119,7 +120,7 @@ models:
   # through (to test the filling alone, say, and carry a speech model in later).
   allowNoSpeech: false
   # The model everybody's recordings and uploads are transcribed with until they choose another in
-  # Settings (README.md, "Speaker by speaker, where people talk at once"): a model the server
+  # Settings (docs/deploy/models.md, "The model people get by default"): a model the server
   # knows by its name, e.g. hybrid, which needs "hybrid" in parts. Empty: the server's own choice,
   # the first of its speech models that is there.
   default: ""
@@ -127,7 +128,8 @@ models:
     enabled: true
     # huggingface: downloaded by the Job (from hfEndpoint, a mirror, if set).
     # bundle: carried in (model_volume bundle on a machine with the internet), from bundle.url,
-    #   or, with no url, copied into the Job's pod with kubectl cp (README.md, "No internet").
+    #   or, with no url, copied into the Job's pod with kubectl cp (docs/deploy/models.md, "With no
+    #   internet").
     source: huggingface
     hfEndpoint: ""
     # A Secret with an HF_TOKEN key, for a Hub that asks for one.
@@ -145,9 +147,10 @@ models:
         memory: 512Mi
       limits:
         memory: 2Gi
-    # On the Job's pod, so another value is another Job (README.md, "The models"): something that
-    # changes with each build of the image (its digest), here and in app.podAnnotations, runs the
-    # Job again for an image built again under the same tag, as kind's up.sh does with its ID.
+    # On the Job's pod, so another value is another Job (docs/deploy/models.md, "When the Job runs
+    # again"): something that changes with each build of the image (its digest), here and in
+    # app.podAnnotations, runs the Job again for an image built again under the same tag, as kind's
+    # up.sh does with its ID.
     podAnnotations: {}
   # Check every file's SHA-256 each time the server starts (an init container), not only once.
   verifyOnStart: false
@@ -176,12 +179,12 @@ gpu:
   runtimeClassName: ""
   # For GPUs that other programs use too. True: the server never loads a model on a GPU that
   # hasn't room for it; a job that wants one waits, and says so, until a GPU has room
-  # (AUDIOCOOL_GPU_WAIT_FOR_ROOM; desktop/README.md, "Waiting for room instead"). False: where no
-  # GPU has room, the model goes on the one with the most free memory after 20 seconds.
+  # (AUDIOCOOL_GPU_WAIT_FOR_ROOM; docs/desktop/gpu.md, "Waiting for room"). False: where no GPU
+  # has room, the model goes on the one with the most free memory after 20 seconds.
   waitForRoom: false
   # One GPU's memory kept for the server: it takes what comes free there, all but half a GB, so that
   # other programs find that GPU full, and gives it to its own models as they load
-  # (AUDIOCOOL_GPU_HOLD; desktop/README.md, "Holding a GPU"). True: the GPU with the most free
+  # (AUDIOCOOL_GPU_HOLD; docs/desktop/gpu.md, "Holding a GPU"). True: the GPU with the most free
   # memory as the server starts. Or one GPU, by its UUID or the start of one ("GPU-1a2b", as
   # nvidia-smi -L lists them, in small letters); a number names none. False: nothing is held. It
   # doesn't depend on waitForRoom, and the two can be set together.
@@ -225,9 +228,9 @@ auth:
       key: ca.crt
 
 # Teams: groups of people that AudioCool's users make and run themselves, kept as Keycloak groups
-# under parentGroup, and changed through Keycloak's admin API by a client of AudioCool's own. The
-# README's "Teams" says what that client may do at Keycloak, and why. Off unless enabled, and only
-# with sign-in (auth.oidc).
+# under parentGroup, and changed through Keycloak's admin API by a client of AudioCool's own.
+# docs/deploy/keycloak.md ("The teams client's permissions") says what that client may do at
+# Keycloak, and why. Off unless enabled, and only with sign-in (auth.oidc).
 teams:
   enabled: false
   # The group teams are made under, as its full path. It has to be there at Keycloak already.
@@ -250,9 +253,9 @@ teams:
 # Sign-up: people sign up themselves on the provider's sign-in page, with an address at the
 # deployment's domains (a rule kept at Keycloak, not here), and wait in group until an admin of
 # AudioCool lets them in (Settings, People), which puts them in auth.oidc.usersGroup through the
-# teams client. Until then their browser is shown a page that says so. The README's "Sign-up"
-# says what to set at Keycloak. Off unless enabled, and only with teams (teams.enabled) and the
-# proxy (oauth2Proxy.enabled), which then takes an address nothing has verified.
+# teams client. Until then their browser is shown a page that says so. docs/deploy/keycloak.md
+# ("Sign-up") says what to set at Keycloak. Off unless enabled, and only with teams (teams.enabled)
+# and the proxy (oauth2Proxy.enabled), which then takes an address nothing has verified.
 signup:
   enabled: false
   # The group the realm puts each sign-up in (its default group), as its full path. It has to be
@@ -359,12 +362,12 @@ networkPolicy:
     podLabels:
       k8s-app: kube-dns
 
-# Moving one person's single-user library into their space here (README.md, "Moving a library
-# in"). A Job that waits for the library to be copied into its pod (kubectl cp), checks it, and
-# then waits for the server to be stopped before it copies it into the space of the person
-# copyIn.subject at auth.oidc.issuerUrl. The library is in the Job's pod only, which nothing can
-# reach, and goes with it. Off until needed; turn it off again afterwards, and after a refusal
-# before trying again (README.md, "If the Job refuses, or fails").
+# Moving one person's single-user library into their space here (docs/deploy/operations.md, "Move
+# one person's library in"). A Job that waits for the library to be copied into its pod
+# (kubectl cp), checks it, and then waits for the server to be stopped before it copies it into the
+# space of the person copyIn.subject at auth.oidc.issuerUrl. The library is in the Job's pod only,
+# which nothing can reach, and goes with it. Off until needed; turn it off again afterwards, and
+# after a refusal before trying again (docs/deploy/operations.md, "If the Job refuses, or fails").
 copyIn:
   enabled: false
   # The person's subject at the provider (the sub of their tokens; Keycloak's user id).

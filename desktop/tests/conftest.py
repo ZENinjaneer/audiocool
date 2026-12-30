@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -29,9 +30,20 @@ from audiocool_desktop.summaries import Summaries  # noqa: E402
 from standins import FakeEmbedder, FakeReader  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
+#: The page that gives the speaker-by-speaker engines' limitations (their LIMITATIONS), each word
+#: for word as an item of its list.
+ENGINES_PAGE = ROOT.parent / "docs" / "desktop" / "engines.md"
 T0 = 1790000000000
 #: The people of the meetings the tests draw (standins.py): the stand-in reader knows their names.
 PEOPLE = ["Ada Lovelace", "Grace Hopper", "Alan Turing", "Notetaker Bot", "Edsger Dijkstra", "Barbara Liskov"]
+
+
+def list_items(page: Path) -> set[str]:
+    """Every item of a Markdown page's lists ("- " or "* ", the item's later lines indented), its
+    words on one line."""
+    text = page.read_text(encoding="utf-8")
+    found = re.findall(r"^[ \t]*[-*] (.+(?:\n(?![ \t]*[-*] )[ \t]+\S.*)*)", text, re.M)
+    return {" ".join(item.split()) for item in found}
 
 
 def tone(seconds: float, freq: float = 440.0, sr: int = 44_100) -> np.ndarray:

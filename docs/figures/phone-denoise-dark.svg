@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="495" viewBox="0 0 880 495" role="img" aria-labelledby="phone-denoise-dark-title phone-denoise-dark-desc">
+<title id="phone-denoise-dark-title">On the phone, finding speech in a denoised copy cut errors most in an echoey hall and a distant lecture, and changed little elsewhere</title>
+<desc id="phone-denoise-dark-desc">On the phone, finding speech in a denoised copy of the audio cut Parakeet's errors in every 100 words from 16.1 to 6.0 in a simulated lecture hall, and from 27.5 to 15.9 in a distant, quiet synthetic lecture. It changed little elsewhere: 4.1 and 3.9 in a clean talk, 4.3 and 4.5 in a simulated classroom.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
+<rect x="0.5" y="0.5" width="879" height="494" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M314 162L314 410" stroke="#474747" stroke-width="1"/>
+<path d="M390.8 162L390.8 410" stroke="#303030" stroke-width="1"/>
+<path d="M467.5 162L467.5 410" stroke="#303030" stroke-width="1"/>
+<path d="M544.3 162L544.3 410" stroke="#303030" stroke-width="1"/>
+<path d="M621.1 162L621.1 410" stroke="#303030" stroke-width="1"/>
+<path d="M697.9 162L697.9 410" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 162L774.6 410" stroke="#303030" stroke-width="1"/>
+<text x="28" y="47.2" class="t">On the phone, finding speech in a denoised copy cut errors most in</text>
+<text x="28" y="79.2" class="t">an echoey hall and a distant lecture, and changed little elsewhere</text>
+<text x="28" y="107.3" class="s">Parakeet's errors in every 100 words, through the app's whole pipeline. Shorter is better.</text>
+<rect x="28" y="134" width="13" height="13" rx="3" fill="#8f8f8f"/>
+<text x="48" y="146.3" class="g">Speech found in the raw audio</text>
+<rect x="300.9" y="134" width="13" height="13" rx="3" fill="#338ced"/>
+<text x="320.9" y="146.3" class="g">Speech found in a denoised copy</text>
+<text x="28" y="183.9" class="h">TED talk</text>
+<text x="28" y="205" class="r">clean</text>
+<path d="M314 170H373A4 4 0 0 1 377 174V183A4 4 0 0 1 373 187H314Z" fill="#8f8f8f"/>
+<text x="384" y="185.7" class="v">4.1 %</text>
+<path d="M314 193H369.9A4 4 0 0 1 373.9 197V206A4 4 0 0 1 369.9 210H314Z" fill="#338ced"/>
+<text x="380.9" y="208.7" class="v">3.9 %</text>
+<text x="28" y="247.9" class="h">Lecture hall</text>
+<text x="28" y="269" class="r">same talk, simulated; quiet, echoey</text>
+<path d="M314 234H557.2A4 4 0 0 1 561.2 238V247A4 4 0 0 1 557.2 251H314Z" fill="#8f8f8f"/>
+<text x="568.2" y="249.7" class="v">16.1 %</text>
+<path d="M314 257H402.1A4 4 0 0 1 406.1 261V270A4 4 0 0 1 402.1 274H314Z" fill="#338ced"/>
+<text x="413.1" y="272.7" class="v">6.0 %</text>
+<text x="28" y="311.9" class="h">Classroom</text>
+<text x="28" y="333" class="r">same talk, simulated</text>
+<path d="M314 298H376A4 4 0 0 1 380 302V311A4 4 0 0 1 376 315H314Z" fill="#8f8f8f"/>
+<text x="387" y="313.7" class="v">4.3 %</text>
+<path d="M314 321H379.1A4 4 0 0 1 383.1 325V334A4 4 0 0 1 379.1 338H314Z" fill="#338ced"/>
+<text x="390.1" y="336.7" class="v">4.5 %</text>
+<text x="28" y="375.9" class="h">Synthetic lecture</text>
+<text x="28" y="397" class="r">distant and quiet, with chatter</text>
+<path d="M314 362H732.2A4 4 0 0 1 736.2 366V375A4 4 0 0 1 732.2 379H314Z" fill="#8f8f8f"/>
+<text x="743.2" y="377.7" class="v">27.5 %</text>
+<path d="M314 385H554.1A4 4 0 0 1 558.1 389V398A4 4 0 0 1 554.1 402H314Z" fill="#338ced"/>
+<text x="565.1" y="400.7" class="v">15.9 %</text>
+<text x="314" y="428" class="x" text-anchor="middle">0</text>
+<text x="390.8" y="428" class="x" text-anchor="middle">5</text>
+<text x="467.5" y="428" class="x" text-anchor="middle">10</text>
+<text x="544.3" y="428" class="x" text-anchor="middle">15</text>
+<text x="621.1" y="428" class="x" text-anchor="middle">20</text>
+<text x="697.9" y="428" class="x" text-anchor="middle">25</text>
+<text x="774.6" y="428" class="x" text-anchor="middle">30 %</text>
+<text x="28" y="467.7" class="f">A TED talk and a synthetic lecture · Agent-run only</text>
+</svg>

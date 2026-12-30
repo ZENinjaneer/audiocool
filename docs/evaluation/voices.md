@@ -1,11 +1,47 @@
 # Who said what, and known voices
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+How well voices are told apart in a meeting, on the phone and on the desktop, and how often a voice
+heard before gets its right name, or a wrong one. Part of [how AudioCool was
+tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/voices-named-dark.svg">
+  <img src="../figures/voices-named-light.svg" alt="With the desktop's naming rule as shipped, 71.4 % of known voices were named right and 93.6 % named or suggested when each person was remembered by the table's microphone, and 19.6 % and 85.2 % when remembered from a dial-in. Neither test gave a wrong name; over every scenario the rule before gave 13 wrong names and the rule as shipped 4.">
+</picture>
+
+- With the naming rule the desktop ships, neither test named anybody wrongly: 71.4 % of known voices
+  were named right when each person was remembered by the table's microphone, and 19.6 % when
+  remembered from a dial-in ([Voices that sound different](#voices-that-sound-different)).
+- Over every scenario, wrong names went from 13 by the rule before to 4; the cost is fewer names
+  given right ([Voices that sound different](#voices-that-sound-different)).
+- A telephone's band and other voices in the sound are what take a print past the app's threshold,
+  not a room, the phone app or a call's codec, and the app then refuses the voice rather than naming
+  somebody else ([A voice heard another way](#a-voice-heard-another-way)).
+- The voiceprint model, ERes2Net, gave 95.8 % of stretches to the right person, but single turns
+  under 1.5 s go wrong more than one time in ten, so a voice is named only on 30 s or more of its
+  speech ([Known voices](#known-voices)).
+- Telling voices apart, Nemotron 3 Diarization, the desktop's speaker engine, had 31.8 % diarization
+  error on three AMI meetings, confusing speakers in 1.2 % of the speech but missing 28.5 % ([Three
+  ways of telling voices apart](#three-ways-of-telling-voices-apart-on-the-desktop)).
+
+> [!NOTE]
+> The rule the desktop ships is the one of [Voices that sound
+> different](#voices-that-sound-different). Where an entry says "today" or "the app's rule", it
+> means the rule of its own date; in that entry, "today's rule" is the rule before it. "The
+> speech-recognition run above" in [Three ways of telling voices
+> apart](#three-ways-of-telling-voices-apart-on-the-desktop) is [Meetings, on the
+> desktop](speech-recognition.md#meetings-on-the-desktop), now on another page.
 
 ## Who said what
 
 ### On the phone
+
+**In short.** The app's way of joining clusters gave 22 % diarization error from the headsets and
+42 % from the distant microphone. Data: three AMI meetings of about seven minutes, built from the
+test set's utterances of EN2002a-c. Marks: agent-run, October 2026; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 `DiarizationBenchHostTest` ran the phone's speaker models over three AMI meetings of about seven
 minutes each, built from the test set's utterances of EN2002a-c laid end to end, once from the
@@ -17,7 +53,16 @@ distant microphone. The details are in
 **Marks.** Agent-run, October 2026; the test is in the repository. People's reference. Not
 agent-checked, not person-checked.
 
+</details>
+
 ### Three ways of telling voices apart, on the desktop
+
+**In short.** Nemotron 3 Diarization had the lowest diarization error, 31.8 % against 32.5 and
+33.1 %, confusing speakers in 1.2 % of the speech where the others did in about 11 %, but missing
+28.5 %. Data: three AMI meetings by the distant microphone, 57 minutes. Marks: agent-run, 5 December
+2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 | Pipeline | Diarization error |
 |---|---|
@@ -39,7 +84,16 @@ person-checked. The error was computed by the agent's own code, checked on made-
 and not by a standard scorer; three meetings are thin evidence; the scripts are not in the
 repository.
 
+</details>
+
 ## Known voices
+
+**In short.** ERes2Net gave 95.8 % of stretches to the right person from a print of another meeting,
+but only 88.6 % of single turns under 1.5 s, so a voice is named only on 30 s or more of its speech;
+the phone and the desktop both use it. Data: the 16 AMI meetings by the distant microphone, 9,983
+trials. Marks: agent-run, 5 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a voice remembered from one meeting is known again in another, and by
 which model.
@@ -89,7 +143,17 @@ person-checked. The scripts are not in the repository.
 An earlier comparison of four models on the phone is in
 [DEVELOPMENT.md](../DEVELOPMENT.md#who-said-what-accuracy).
 
+</details>
+
 ### A voice heard another way
+
+**In short.** Heard through a room, the phone app, a call or noise, the app's rule named 91.1 to
+99.7 % of voices right, under other voices 58.2 % and through a telephone line 3.5 to 34.5 %, and in
+no case named somebody else; an average for each band would name 13.4 points more. Data: 52 AMI
+meetings in thirteen conditions, 2,028 prints of 156 voices. Marks: agent-run, 18 December 2026;
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** How far a person's print moves when their voice reaches the app another way (a
 headset or the table's microphone, the phone app's recording, a video call, a telephone line,
@@ -241,7 +305,17 @@ the cached pieces were the same. It checked that every codec's output stays in s
 source over two whole meetings, and that nobody is in both halves or in both the people judged
 and the cohort. Not person-checked. The scripts are not in the repository.
 
+</details>
+
 ### Voices that sound different
+
+**In short.** The rule the desktop ships (ways of sounding, naming only within a voice's band,
+stricter values on a phone line) cut wrong names from 13 to 4 and named fewer right: 71.4 % against
+77.7 % remembered by the table's microphone, 19.6 % against 49.8 % from a dial-in. Data: the study's
+2,028 prints of 156 voices. Marks: agent-run, 18 and 19 December 2026; agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether keeping a person's voice as ways of sounding (profiles: by the band it
 was heard in, then by sound) and naming a voice only within its band names fewer people wrongly
@@ -490,7 +564,16 @@ rule and of the rule as shipped the same, at -40 dB judgement by judgement and a
 the band too. The guard, the join threshold and the tests' clip were not checked with the band
 measured so. Not person-checked. The scripts are not in the repository.
 
+</details>
+
 ### The speech kept with a voiceprint
+
+**In short.** Encoded at 48 kbit/s, 6.1 kB a second, a clip still measures in the band the desktop
+tells voices by: noise and a meeting's band as they went in, a telephone's still more than 50 dB
+below the line; so clips are kept at 48 kbit/s. Data: generated sound, two minutes of each kind.
+Marks: agent-run, 20 December 2026; automated at 48 kbit/s; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the speech the desktop keeps with each voiceprint and sample, to be
 listened to in Settings (AAC in MP4, 16 kHz mono), keeps what the voice's band is told by, at a
@@ -519,3 +602,5 @@ judged. FFmpeg's encoder at other versions may differ.
 **Marks.** Agent-run, 20 December 2026. Automated at 48 kbit/s on twenty seconds of each sound
 (`desktop/tests/test_voice_clips.py`, within 0.3 dB). Not agent-checked, not person-checked. The
 script of the other bit rates is not in the repository.
+
+</details>

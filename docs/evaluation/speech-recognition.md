@@ -1,9 +1,50 @@
 # Speech recognition
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+How often the speech models get words wrong: in whole meetings on the desktop, with one speaker, and
+in the phone app's own recognizer; and where words start and how far behind the live text runs. Part
+of [how AudioCool was tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/speech-models-dark.svg">
+  <img src="../figures/speech-models-light.svg" alt="Errors in every 100 words on AMI's 12 held-out meetings, from one distant microphone and from the headset mix of six of them: the hybrid engine 14.18 and 8.59, Pandemonium 14.80 and 9.66, Qwen3-ASR 1.7B (the default) 19.35 and 11.05, Parakeet TDT 0.6B v3 20.54 and 13.45.">
+</picture>
+
+- The hybrid engine made the fewest word errors on AMI's 12 held-out meetings: 14.18 % from one
+  distant microphone, against 14.80 % for Pandemonium and 19.35 % for the default, Qwen3-ASR 1.7B
+  ([Meetings, on the desktop](#meetings-on-the-desktop), [The hybrid, as the app runs
+  it](#the-hybrid-as-the-app-runs-it)).
+- Most of the default's errors are words said while somebody else talks (44.6 % of them wrong,
+  against 10.5 % of words said alone), which a model that writes one stream of words can't write
+  down ([Meetings, on the desktop](#meetings-on-the-desktop)).
+- Letting Pandemonium say who spoke Cohere Transcribe's words gave fewer words to the wrong speaker,
+  17.50 % against 17.70 % counting those as errors, and changed no word; the app does it
+  ([Pandemonium's speakers for the hybrid](#pandemoniums-speakers-for-the-hybrid)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/one-speaker-and-phone-dark.svg">
+  <img src="../figures/one-speaker-and-phone-light.svg" alt="On three TED-LIUM talks, from before the current speech detector, Qwen3-ASR 1.7B made 4.50 errors in every 100 words and Parakeet TDT 0.6B v3 5.51. The phone's own recognizer made 10.5 on 63 minutes of AMI from headsets and 28.3 from a table microphone.">
+</picture>
+
+- On three TED talks, one speaker at a time, Qwen3-ASR 1.7B made 4.50 % word errors and Parakeet TDT
+  0.6B v3 5.51 %, measured before the October 2026 fix to the speech detector ([One speaker, on the
+  desktop](#one-speaker-on-the-desktop)).
+- The phone's own recognizer made 10.5 % on 63 minutes of AMI by headset and 28.3 % by a table
+  microphone ([On the phone](#on-the-phone)).
+
+> [!NOTE]
+> These entries name `desktop/README.md`, which has since been split into pages: the hybrid's rule 5
+> is now on [the hybrid and Pandemonium](../desktop/engines.md#the-hybrid), and the measured speeds
+> and the live text's lag are on [the speech models](../desktop/models.md).
 
 ### Meetings, on the desktop
+
+**In short.** SE-DiCoW where two people talk at once and Cohere Transcribe 2.0 elsewhere, the
+hybrid's way, had the lowest word error, 14.19 % from one distant microphone, against 19.35 % for
+the default, Qwen3-ASR 1.7B; counting words given to the wrong speaker, Pandemonium was lower,
+17.31 % against 17.70 %. Data: AMI's 12 held-out meetings, settings chosen on 4 others. Marks:
+agent-run, 6, 12 and 13 December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Which way of transcribing has the lowest word error on a meeting recorded by one
 distant microphone, whatever it costs in time.
@@ -218,7 +259,17 @@ Caveats). It also found from the files' times that the combination's setting was
 development meetings before the held-out meetings were scored, once. Not person-checked. The
 scripts and every run's output are kept outside this repository.
 
+</details>
+
 ### The hybrid, as the app runs it
+
+**In short.** The desktop's hybrid engine, run as a transcription job, matched the evaluation:
+14.18 % word error on the held-out meetings against 14.19 % as evaluated, and 17.69 % against
+17.70 % with wrong speakers counted; it took 309 s for each hour of audio and at most 11.3 GB of GPU
+memory. Data: the same AMI meetings, 22 recordings. Marks: agent-run, 13 December 2026;
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the desktop's hybrid engine (`desktop/audiocool_desktop/engines/hybrid.py`),
 run as a transcription job runs it, gives the combination's figures above, and what it takes
@@ -303,7 +354,17 @@ directly and with a copy of the harness's scorer; each part's files compared aga
 evaluation's; the times and the GPU memory re-derived from the runs' logs and records. All held.
 Not person-checked. The scripts and every run's output are kept outside this repository.
 
+</details>
+
 ### Pandemonium's speakers for the hybrid
+
+**In short.** Letting Pandemonium say who spoke Cohere Transcribe's words gave fewer words to the
+wrong speaker, 17.50 % against the hybrid's 17.70 % held out, and changed no word; Pandemonium in
+SE-DiCoW's place, where people talk at once, was no better. The app took the first. Data: the same
+AMI recordings, from the kept outputs. Marks: agent-run, 13 December 2026; agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the hybrid gives fewer words to the wrong speaker when Pandemonium, which
 transcribes each speaker by themselves, says who spoke the words Cohere Transcribe writes, or
@@ -433,13 +494,21 @@ below the hybrid with wrong speakers as they were, and moved Pandemonium alone a
 in its favour against the two hybrids. Not person-checked. The scripts and every run's output
 are kept outside this repository.
 
+</details>
+
 ### One speaker, on the desktop
+
+**In short.** Qwen3-ASR 1.7B made 4.50 % word errors and Parakeet TDT 0.6B v3 5.51 %, measured
+before the October 2026 fix to the speech detector and not since. Data: three talks of TED-LIUM's
+long-form test set. Marks: agent-run, by October 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 Three TED talks of TED-LIUM's long-form test set, re-encoded the way the phone records. Over
 all three, Qwen3-ASR 1.7B made 4.50 % word errors (2.35 % with Whisper's normalizer on both
 sides) at 94 times real time on a laptop's RTX 5090, and Parakeet TDT 0.6B v3 5.51 % (2.77 %)
 at 424 times. The table for each talk, the hardware and the CPU figures are in
-[desktop/README.md](../../desktop/README.md#measured-speed-and-accuracy).
+[desktop/README.md](../desktop/models.md#measured-speed-and-accuracy).
 
 These figures are from before the fix to the speech detector of October 2026 and have not
 been taken again since.
@@ -447,7 +516,15 @@ been taken again since.
 **Marks.** Agent-run, by October 2026. People's reference. Not agent-checked, not
 person-checked. Repeatable: `./run.sh benchmark --rows 0 1 2` in `desktop/`.
 
+</details>
+
 ### Word timing
+
+**In short.** The first word of an utterance started within a median of 20 ms of where the speech
+starts, and nine in ten boundaries were within 0.4 s. Data: 21 LibriSpeech utterances joined with
+pauses (which ones was not kept). Marks: agent-run; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 Against 21 LibriSpeech utterances joined with pauses, the first word of an utterance starts
 within a median of 20 ms of where the speech starts, and the last ends within 42 ms (Qwen3's
@@ -457,7 +534,16 @@ aligner) or 21 ms (Parakeet) of where it stops; nine in ten are within 0.4 s. Wi
 **Marks.** Agent-run. Not agent-checked, not person-checked. Which utterances were used was
 not kept, and the script is not in the repository.
 
+</details>
+
 ### On the phone
+
+**In short.** The phone's recognizer, Parakeet through sherpa-onnx, made 10.5 % word errors on AMI
+by headset and 28.3 % by table microphone. Data: 63 minutes of AMI, a TED talk and a synthetic
+lecture (which ones was not kept). Marks: agent-run, by October 2026; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 The phone's recognizer (Parakeet, through sherpa-onnx) was scored through the app's whole
 pipeline: a TED talk as it is and played into simulated rooms, a synthetic lecture, and 63
@@ -469,14 +555,24 @@ repository and runs when it is given the models and a test set. People's referen
 agent-checked, not person-checked. Which talk and which AMI meetings were used, and how the
 rooms were simulated, were not kept.
 
+</details>
+
 ### Live text
+
+**In short.** On a CPU the live text ran a median of 1.0 s behind, 1.8 s at worst; with Qwen3-ASR
+1.7B on a GPU in a cluster, a median of 1.0 to 1.3 s after each line's end, 5.6 s at worst. Data:
+the JFK clip, sent at the speed it was recorded. Marks: agent-run; not person-checked.
+
+<details><summary>The full entry</summary>
 
 How far the live text runs behind was measured on a CPU only, with the JFK clip sent at the
 speed it was recorded: a median of 1.0 s and 1.8 s at worst. The figures are in
-[desktop/README.md](../../desktop/README.md#models). With Qwen3-ASR 1.7B on a GPU it has been
+[desktop/README.md](../desktop/models.md#live-text). With Qwen3-ASR 1.7B on a GPU it has been
 measured only in a cluster, by `desktop/tools/two_people_check.py`'s own measure, with the clip
 again and again from a browser's fake microphone and another person's jobs on the processor
 beside it: a median of 1.0 to 1.3 s after each line's end, 5.6 s at worst
 ([The server on a GPU, in a cluster](gpu.md#the-server-on-a-gpu-in-a-cluster)).
 
 **Marks.** Agent-run. Repeatable: `desktop/tools/live_lag.py`. Not person-checked.
+
+</details>

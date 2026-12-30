@@ -1,10 +1,41 @@
 # Talking at once
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+Where somebody starts while somebody else is speaking: how many of those places the hybrid's
+transcripts find, and what they say came of each. Part of [how AudioCool was
+tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/talking-at-once-dark.svg">
+  <img src="../figures/talking-at-once-light.svg" alt="Of the places found where somebody starts while somebody else is speaking, 68.7 % are in AMI's own annotations, and 59.4 % of those annotated are found. Who stopped agrees with the reference at 83.6 % of the places found in both, and &quot;louder&quot; is right at 58 % of the places it was said.">
+</picture>
+
+- Of the places the hybrid engine's transcripts give where somebody starts while somebody else is
+  speaking, 68.7 % are in AMI's own annotations, and 59.4 % of the annotated places are found.
+- What came of it (who stopped) agrees with the reference at 83.6 % of the places found in both, and
+  each person's counts follow it closely (r 0.97 for starting over somebody), though they come out
+  lower.
+- "Louder" from one microphone is weak: right at 58 % of the places it was said.
+- With one stream of words given to the voices, recall falls from 59 % to 43 %: the second voice's
+  own words matter.
+
+> [!NOTE]
+> Since 22 December 2026, on a server people sign in to, the Stats tab and the marks in a transcript
+> are for the server's admins alone ([the statistics for admins
+> alone](teams.md#phone-pairing-turned-off-and-the-statistics-for-admins-alone-on-a-kind-cluster));
+> the single-user app shows them to whoever has the page ([talking at once, on the
+> desktop](../desktop/talking-at-once.md)).
+
+**In short.** Where somebody starts while somebody else is speaking, the hybrid engine's own jobs
+found the places with a precision of 68.7 % and a recall of 59.4 % against AMI's annotations; each
+person's counts followed the reference closely, and "louder" from one microphone was right at 58 %
+of the places it was said. Data: AMI's 12 test meetings by the distant microphone (1,695 places in
+the reference), and ICSI's annotations without audio. Marks: agent-run, 13 December 2026;
+agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Where somebody starts to speak while somebody else is in the middle of speaking
-(the desktop's [Talking at once](../../desktop/README.md#talking-at-once)): from one distant
+(the desktop's [Talking at once](../desktop/talking-at-once.md)): from one distant
 microphone, a diarizer's turns and a transcript's words, how many of those places can be found,
 how well what came of them (who stopped) is told, how well each person's counts come out, and
 how far "louder than their usual level" can be told from one microphone.
@@ -234,3 +265,5 @@ figures and all. The `hybrid` engine's jobs were scored by talkover-check with i
 and the module as fixed (Agent-run, 13 December 2026); in the same run its places were set one
 by one against the combination's (1,467 of the 1,468 the same), and the reference's and the
 combination's places came out as before. The scripts are not in the repository.
+
+</details>

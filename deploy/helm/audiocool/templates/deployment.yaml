@@ -122,7 +122,7 @@ spec:
             {{- end }}
             {{- if $v.teams.enabled }}
             # Teams, kept as groups under the parent group at Keycloak and changed through its
-            # admin API by the teams client (the README's "Teams").
+            # admin API by the teams client (docs/deploy/keycloak.md, "How teams are kept").
             - {name: AUDIOCOOL_TEAMS_CLIENT_ID, value: {{ required "teams.clientId is required" $v.teams.clientId | quote }}}
             - {name: AUDIOCOOL_TEAMS_CLIENT_SECRET_FILE, value: /etc/audiocool/teams/client-secret}
             - {name: AUDIOCOOL_TEAMS_PARENT_GROUP, value: {{ required "teams.parentGroup is required" $v.teams.parentGroup | quote }}}
@@ -133,7 +133,7 @@ spec:
             {{- end }}
             {{- if $v.signup.enabled }}
             # Sign-up: who signs up waits in this group until an admin lets them in, through the
-            # teams client (the README's "Sign-up").
+            # teams client (docs/deploy/keycloak.md, "Sign-up").
             - {name: AUDIOCOOL_SIGNUP_GROUP, value: {{ required "signup.group is required" $v.signup.group | quote }}}
             {{- end }}
             {{- end }}

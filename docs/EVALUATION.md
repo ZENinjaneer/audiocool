@@ -174,9 +174,9 @@ did better in one run of seven
   <img src="figures/checks-hosting-light.svg" alt="Of the checks of installing and hosting, the desktop's packages, the chart on a kind cluster, the secrets kept off command lines, the instance people keep and the cluster made from the package alone passed. Without the models the package leaves out, two things failed: reading a meeting's screen, and naming a voice (500).">
 </picture>
 
-Every check passed on one machine but two, on a server without the models that the package for a
-network without the internet leaves out: reading a meeting's screen, and naming a voice
-([the full entries](evaluation/deployment.md)).
+On one machine every check passed except two, both expected: on a server without the models that
+the package for a network without the internet leaves out, reading a meeting's screen and naming a
+voice failed, as that package's README says they do ([the full entries](evaluation/deployment.md)).
 
 ### GPUs
 
@@ -185,9 +185,11 @@ network without the internet leaves out: reading a meeting's screen, and naming 
   <img src="figures/checks-gpus-light.svg" alt="On one GPU in a kind cluster, the server with Qwen3-ASR passed its 79 checks and a person's whole way three times, Pandemonium and the summary model passed, and the hybrid engine passed on a 120-second excerpt; on a 49.5-minute meeting the hybrid did not finish, the shared machine having stopped the cluster for want of memory.">
 </picture>
 
-On one RTX A5000 in a kind cluster the server, Pandemonium with the summary model, and the hybrid
-on a 120-second excerpt passed. On a 49.5-minute meeting the hybrid did not finish: the shared
-machine stopped the cluster for want of memory ([the full entries](evaluation/gpu.md)).
+On one RTX A5000 in a kind cluster every check passed in the end but one. The server, Pandemonium
+with the summary model, and the hybrid on a 120-second excerpt passed, the server and Pandemonium
+after a first try failed: the node's GPU setup was mended, and the image given a C compiler. On a
+49.5-minute meeting the hybrid did not finish, the shared machine having stopped the cluster for
+want of memory ([the full entries](evaluation/gpu.md)).
 
 <details><summary>A meeting's time with the GPU held, and not held</summary>
 
@@ -209,8 +211,8 @@ to 264 s in six without; three more held runs took 393 to 403 s, which was not e
   <img src="figures/checks-teams-light.svg" alt="Every check of sign-in, teams and sharing passed in the end. Keycloak's admin API failed 14 of 35 checks before it was mended and passed 23 of 23 after; the others passed, from check.py's 90 checks for teams to check.sh's 197 with phone pairing off and on.">
 </picture>
 
-Every check passed in the end. Keycloak's admin API failed 14 of its 35 checks before it was
-mended, and passed 23 of 23 after ([the full entries](evaluation/teams.md)).
+Every check passed, one only after a fix: Keycloak's admin API failed 14 of its 35 checks before
+it was mended, and passed 23 of 23 after ([the full entries](evaluation/teams.md)).
 
 ## Who did the testing, and who checked it
 
@@ -254,14 +256,16 @@ was proven with a test or a probe that failed, and fixed, and the runs on a kind
 The five things most worth knowing; [everything not measured](evaluation/not-measured.md) is on a
 page of its own.
 
-- **No figure has been checked by a person.**
 - **How good the summaries are**, on the phone and on the desktop: no data for it can be published.
-- **The hybrid on meetings none of its models was trained on.** ICSI is in its diarizer's training
-  data, and AMI's training meetings are in its diarizer's and SE-DiCoW's.
+- **The hybrid on meetings none of its models was trained on.** Its diarizer's card lists ICSI and
+  AMI's training and development meetings among its training data, and SE-DiCoW's lists AMI
+  without naming a part.
 - **Naming known voices in real meetings**: the rule was scored on AMI's voices cut at the
   reference's turns, with calls and telephone lines simulated, not on the desktop's own voices.
 - **Recording on a real computer**: the Record page was checked in headless Chrome on Linux, and
   the notice of sound that isn't speech on AMI with music laid under it; nothing on Windows.
+- **Reading a real meeting's screen**: slides were scored on meetings the app's own tool draws, and
+  no real Google Meet or Microsoft Teams recording was read for names.
 
 ## Automated tests
 

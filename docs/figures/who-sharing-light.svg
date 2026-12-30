@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1041" viewBox="0 0 880 1041" role="img" aria-labelledby="who-sharing-light-title who-sharing-light-desc">
+<title id="who-sharing-light-title">A share lets people read a meeting or edit it; only its owner and admins manage it</title>
+<desc id="who-sharing-light-desc">Who may do what with a meeting in a person's library. Viewers open, read, export and search it, and their agents read it. Editors also change its title, lines, voices' names and action items. Only its owner transcribes it again, says who said a line and moves it into a team. Its owner and admins delete it and change whom it is shared with. Only admins see who spoke how much, and each opening by an admin is written down for its owner.</desc>
+<style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#666666;font-size:14px}.t{font-size:24px;font-weight:650;fill:#191919}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#191919}.h{font-size:18px;font-weight:600;fill:#191919}.hb{font-size:16px;font-weight:600;fill:#191919}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#191919}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#191919}.pn{font-size:15px;fill:#191919}.big{font-size:42px;font-weight:650;fill:#191919}.fb{font-size:24px;font-weight:650;fill:#191919}.tag{font-size:14px;font-weight:600;fill:#191919}</style>
+<rect x="0.5" y="0.5" width="879" height="1040" rx="12" fill="#ffffff" stroke="#d8d8d8"/>
+<path d="M28 167L852 167" stroke="#c2c2c2" stroke-width="1"/>
+<path d="M28 269L852 269" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 350L852 350" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 450L852 450" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 531L852 531" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 612L852 612" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 693L852 693" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 795L852 795" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 876L852 876" stroke="#e7e7e7" stroke-width="1"/>
+<path d="M28 957L852 957" stroke="#e7e7e7" stroke-width="1"/>
+<text x="28" y="47.2" class="t">A share lets people read a meeting or edit it; only its owner and</text>
+<text x="28" y="79.2" class="t">admins manage it</text>
+<text x="28" y="107.3" class="s">A meeting in a person's own library, on a server people sign in to</text>
+<text x="446" y="150.4" class="h" text-anchor="middle">Viewer</text>
+<text x="562" y="150.4" class="h" text-anchor="middle">Editor</text>
+<text x="678" y="150.4" class="h" text-anchor="middle">Owner</text>
+<text x="794" y="150.4" class="h" text-anchor="middle">Admin</text>
+<text x="28" y="199.4" class="h">Open, play, read, export and search it</text>
+<circle cx="446" cy="194" r="13" fill="#257de0"/>
+<path d="M440.5 194.3L444.5 198.3L451.8 190" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="446" y="228.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="562" cy="194" r="13" fill="#257de0"/>
+<path d="M556.5 194.3L560.5 198.3L567.8 190" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="562" y="228.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="678" cy="194" r="13" fill="#257de0"/>
+<path d="M672.5 194.3L676.5 198.3L683.8 190" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="228.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="194" r="13" fill="#257de0"/>
+<path d="M788.5 194.3L792.5 198.3L799.8 190" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="794" y="228.3" class="p" text-anchor="middle">Yes, written</text>
+<text x="794" y="249.3" class="p" text-anchor="middle">down</text>
+<text x="28" y="301.4" class="h">Their agents read it</text>
+<circle cx="446" cy="296" r="13" fill="#257de0"/>
+<path d="M440.5 296.3L444.5 300.3L451.8 292" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="446" y="330.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="562" cy="296" r="13" fill="#257de0"/>
+<path d="M556.5 296.3L560.5 300.3L567.8 292" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="562" y="330.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="678" cy="296" r="13" fill="#257de0"/>
+<path d="M672.5 296.3L676.5 300.3L683.8 292" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="330.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="296" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 291.5L798.5 300.5M798.5 291.5L789.5 300.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="330.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="382.4" class="h">Change its title, lines, voices' names</text>
+<text x="28" y="406.4" class="h">and action items; ask for its recap or</text>
+<text x="28" y="430.4" class="h">slides</text>
+<circle cx="446" cy="377" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 372.5L450.5 381.5M450.5 372.5L441.5 381.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="411.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="377" r="13" fill="#257de0"/>
+<path d="M556.5 377.3L560.5 381.3L567.8 373" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="562" y="411.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="678" cy="377" r="13" fill="#257de0"/>
+<path d="M672.5 377.3L676.5 381.3L683.8 373" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="411.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="377" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 372.5L798.5 381.5M798.5 372.5L789.5 381.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="411.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="482.4" class="h">Transcribe it again, tell its voices</text>
+<text x="28" y="506.4" class="h">apart, read its screen, cancel its jobs</text>
+<circle cx="446" cy="477" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 472.5L450.5 481.5M450.5 472.5L441.5 481.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="511.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="477" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 472.5L566.5 481.5M566.5 472.5L557.5 481.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="511.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="477" r="13" fill="#257de0"/>
+<path d="M672.5 477.3L676.5 481.3L683.8 473" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="511.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="477" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 472.5L798.5 481.5M798.5 472.5L789.5 481.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="511.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="563.4" class="h">Say who said a line; take or turn down</text>
+<text x="28" y="587.4" class="h">a suggested name</text>
+<circle cx="446" cy="558" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 553.5L450.5 562.5M450.5 553.5L441.5 562.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="592.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="558" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 553.5L566.5 562.5M566.5 553.5L557.5 562.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="592.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="558" r="13" fill="#257de0"/>
+<path d="M672.5 558.3L676.5 562.3L683.8 554" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="592.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="558" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 553.5L798.5 562.5M798.5 553.5L789.5 562.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="592.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="644.4" class="h">Delete it; change whom it is shared</text>
+<text x="28" y="668.4" class="h">with</text>
+<circle cx="446" cy="639" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 634.5L450.5 643.5M450.5 634.5L441.5 643.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="673.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="639" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 634.5L566.5 643.5M566.5 634.5L557.5 643.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="673.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="639" r="13" fill="#257de0"/>
+<path d="M672.5 639.3L676.5 643.3L683.8 635" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="673.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="639" r="13" fill="#257de0"/>
+<path d="M788.5 639.3L792.5 643.3L799.8 635" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="794" y="673.3" class="p" text-anchor="middle">Yes</text>
+<text x="28" y="725.4" class="h">Move it into a team</text>
+<circle cx="446" cy="720" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 715.5L450.5 724.5M450.5 715.5L441.5 724.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="754.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="720" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 715.5L566.5 724.5M566.5 715.5L557.5 724.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="754.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="720" r="13" fill="#257de0"/>
+<path d="M672.5 720.3L676.5 724.3L683.8 716" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="754.3" class="p" text-anchor="middle">Into a team</text>
+<text x="678" y="775.3" class="p" text-anchor="middle">they are on</text>
+<circle cx="794" cy="720" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 715.5L798.5 724.5M798.5 715.5L789.5 724.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="754.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="827.4" class="h">See who spoke how much</text>
+<circle cx="446" cy="822" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 817.5L450.5 826.5M450.5 817.5L441.5 826.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="856.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="822" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 817.5L566.5 826.5M566.5 817.5L557.5 826.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="856.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="822" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M673.5 817.5L682.5 826.5M682.5 817.5L673.5 826.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="678" y="856.3" class="p" text-anchor="middle">No</text>
+<circle cx="794" cy="822" r="13" fill="#257de0"/>
+<path d="M788.5 822.3L792.5 826.3L799.8 818" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="794" y="856.3" class="p" text-anchor="middle">Yes</text>
+<text x="28" y="908.4" class="h">See the admins' openings of it</text>
+<circle cx="446" cy="903" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M441.5 898.5L450.5 907.5M450.5 898.5L441.5 907.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="446" y="937.3" class="p" text-anchor="middle">No</text>
+<circle cx="562" cy="903" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M557.5 898.5L566.5 907.5M566.5 898.5L557.5 907.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="562" y="937.3" class="p" text-anchor="middle">No</text>
+<circle cx="678" cy="903" r="13" fill="#257de0"/>
+<path d="M672.5 903.3L676.5 907.3L683.8 899" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="678" y="937.3" class="p" text-anchor="middle">Yes</text>
+<circle cx="794" cy="903" r="12" fill="none" stroke="#666666" stroke-width="1.5"/>
+<path d="M789.5 898.5L798.5 907.5M798.5 898.5L789.5 907.5" fill="none" stroke="#666666" stroke-width="2" stroke-linecap="round"/>
+<text x="794" y="937.3" class="p" text-anchor="middle">No</text>
+<text x="28" y="994.7" class="f">Admin: a server admin signed in through the browser, opening a meeting not shared with them · From the code: sharing.py</text>
+<text x="28" y="1013.7" class="f">and server.py</text>
+</svg>

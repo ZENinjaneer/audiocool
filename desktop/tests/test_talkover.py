@@ -436,7 +436,8 @@ def test_a_person_naming_two_voices_as_one_has_the_places_found_again(tmp_path):
 def test_every_place_counted_is_marked_in_the_transcript(tmp_path):
     # Ada speaks from 0 to 9.85 s. The diarizer hears Grace from 5 s (a laugh, a breath), but her
     # words begin at 8.5 s: there are none of hers where she came in to show. talkover.find has the
-    # place (the figures in docs/EVALUATION.md are its), and the page neither counts nor marks it.
+    # place (the figures in docs/evaluation/talking-at-once.md are its), and the page neither counts
+    # nor marks it.
     lines = [line(0, ADA_TALKS), line(8500, "no wait that is not what we agreed at all we said the spring and not the summer for the beds")]
     heard = [[0, 9850, 0], [5000, 15_600, 1]]
     assert len(talkover.find(*talkover.inputs(recording(lines, [A, B]), {"model": "hybrid"}, {"model": "hybrid", "turns": heard}))) == 1

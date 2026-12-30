@@ -183,8 +183,8 @@ SAMPLE_MIN_SECONDS = 5.0
 #: again stretch by stretch (``band_db``): 464 of its 468 telephone prints are below it and 14 of
 #: its 1,560 others, all of those in rooms whose echo carries little above 4 kHz. Lines from -38
 #: to -44 dB gave the same wrong names there; below this one, a dial-in print read as a meeting's
-#: had somebody not in the library suggested as its person (docs/EVALUATION.md, "A voice heard
-#: another way" and "Voices that sound different").
+#: had somebody not in the library suggested as its person (docs/evaluation/voices.md, "A voice
+#: heard another way" and "Voices that sound different").
 NARROW_DB = -40.0
 #: The versions of ``heard`` and ``quality`` this version writes.
 HEARD_V = QUALITY_V = 1
@@ -199,9 +199,9 @@ VIA = ("meeting", "mic", "phone", "file")
 #: different from it. In the voice-quality study's prints (AMI, open data), the same person's
 #: prints of two meetings in one condition were less alike than that 1 % of the time in the wide
 #: band and never in the narrow one; within the wide band the voices that sounded different were
-#: nearly all those heard with other voices or noise in the sound (docs/EVALUATION.md, "Voices
-#: that sound different"). Measured from 0.50 to 0.80, the threshold changed how many were named
-#: right by 1.2 points at most (wideband voices; 0.9 of all), and gave no other wrong name.
+#: nearly all those heard with other voices or noise in the sound (docs/evaluation/voices.md,
+#: "Voices that sound different"). Measured from 0.50 to 0.80, the threshold changed how many were
+#: named right by 1.2 points at most (wideband voices; 0.9 of all), and gave no other wrong name.
 JOIN = {band: values[0] for band, values in naming.PRINT_WITHIN.items()}
 #: A profile's id: "f" and ten hexadecimal digits, or "s" for one a voice that sounded different
 #: started (``Profile.sound``).

@@ -87,8 +87,8 @@ MIC_ROOM_MS = 10_000
 # be alike taken together and piece by piece, and clearly ahead of the next person. A voice
 # that isn't remembered can come out somewhat alike to somebody who is, taken together, while
 # none of its pieces is. The rule was measured on AMI's reference turns, by its microphones and
-# through simulated phones, calls and rooms (docs/EVALUATION.md, "A voice heard another way"),
-# and by the band each voice was heard in, with ways of sounding ("Voices that sound
+# through simulated phones, calls and rooms (docs/evaluation/voices.md, "A voice heard another
+# way"), and by the band each voice was heard in, with ways of sounding ("Voices that sound
 # different"); not on the app's own diarized voices.
 #: A voice is judged only on this much of its own speech, pooled: single short turns are not.
 PRINT_MIN_SECONDS = 30.0
@@ -115,15 +115,15 @@ BANDS = (WIDE, NARROW)
 #: 3,336 in the re-measure with profiles: seven voices of one pair of people, and one person of
 #: another group taken for somebody else three times). These, set on one half of the people and
 #: on all of them, named none of the other half's (today's named those 3); the values the other
-#: half set named 19 on the first, and today's those 24 (docs/EVALUATION.md, "Voices that sound
-#: different").
+#: half set named 19 on the first, and today's those 24 (docs/evaluation/voices.md, "Voices that
+#: sound different").
 PRINT_WITHIN = {WIDE: (PRINT_STRONG, PRINT_MARGIN, PRINT_PIECE), NARROW: (0.775, 0.10, 0.675)}
 #: A voice set against a profile of the other band (the person was never remembered in its
 #: band) is never named by its print: it is only suggested, and only when it passes these values,
 #: by the voice's band and the profile's, and never below PRINT_SUGGEST. They are the stricter of
 #: the values the voice-quality study's two halves chose for each part across the band
-#: (docs/EVALUATION.md, "A voice heard another way"): a suggestion confirmed keeps the voice as
-#: the person's profile in that band, which names from then on (people.People._profile_for), so
+#: (docs/evaluation/voices.md, "A voice heard another way"): a suggestion confirmed keeps the voice
+#: as the person's profile in that band, which names from then on (people.People._profile_for), so
 #: it is kept to what the study would have trusted.
 PRINT_ACROSS = {(NARROW, WIDE): (0.55, 0.10, 0.55), (WIDE, NARROW): (0.50, 0.25, 0.425)}
 #: A guard near the line between the bands, off (None) as the desktop ships: a voice is judged by
@@ -133,8 +133,8 @@ PRINT_ACROSS = {(NARROW, WIDE): (0.55, 0.10, 0.55), (WIDE, NARROW): (0.50, 0.25,
 #: across the band would be suggested only on what a name within either band needs. The
 #: voice-quality study's prints read in the wrong band all lay between -46.6 and -38.4 dB; on its
 #: open data that window cost names of voices on a phone line and kept no wrong name from being
-#: given (docs/EVALUATION.md, "Voices that sound different"), so it is off. Off, it is off for
-#: voices and profiles alike, and evidence kept with the mark is judged as if it had none.
+#: given (docs/evaluation/voices.md, "Voices that sound different"), so it is off. Off, it is off
+#: for voices and profiles alike, and evidence kept with the mark is judged as if it had none.
 PRINT_NEAR_DB: tuple[float, float] | None = None
 #: How the page says a band: where a voice was heard, and how a person is known.
 BAND_HEARD = {WIDE: "a meeting's sound", NARROW: "a phone line"}

@@ -314,7 +314,7 @@ kept_folder_ok() {
   if [ -n "$issuer" ] && [ "$issuer" != "$ISSUER" ] && [ "$issuer" != "$renaming_from" ]; then
     if [ "${issuer%/realms/*}" = "${ISSUER%/realms/*}" ]; then
       # (Only the realm's name differs: one made when the realm was called something else.)
-      echo "$KEEP was made under the realm ${issuer##*/realms/} ($issuer), and the realm is called $REALM now: every person's space is keyed by the issuer. deploy/kind/rename-realm.sh renames the kept instance's realm and moves every space to the new issuer (the chart's README, \"Renaming the realm\")." >&2
+      echo "$KEEP was made under the realm ${issuer##*/realms/} ($issuer), and the realm is called $REALM now: every person's space is keyed by the issuer. deploy/kind/rename-realm.sh renames the kept instance's realm and moves every space to the new issuer (docs/deploy/operations.md, \"Rename the realm\")." >&2
     else
       echo "$KEEP was made under the issuer $issuer, not $ISSUER: every person's space is keyed by it. Use the Keycloak port it was made with." >&2
     fi

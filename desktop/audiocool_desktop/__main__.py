@@ -67,7 +67,7 @@ def banner(version: str, port: int, host: str, lan: list[str], token: str, libra
             f"  Anyone who can reach port {port} on this machine can read, play, change and",
             "  delete every recording and transcript in the library, and record into it.",
             "  Use it only on a network where that is acceptable, or use an SSH tunnel",
-            "  instead (README.md, \"Hosting it on a server\").",
+            '  instead (docs/desktop/hosting.md, "Through an SSH tunnel").',
         ]
         if not https:
             out += [
@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="pair no phone: no Pair page or pairing code, and the phone API (/api/v1) refused "
                         "(also AUDIOCOOL_PAIRING=off; agents are as before)")
     p.add_argument("--log-level", default=os.environ.get("AUDIOCOOL_LOG", "info"))
-    hosting = p.add_argument_group("hosting it on a server (see README.md; all of it off by default)")
+    hosting = p.add_argument_group("hosting it on a server (see docs/desktop/hosting.md; all of it off by default)")
     hosting.add_argument("--remote-ui", action="store_true", default=os.environ.get("AUDIOCOOL_REMOTE_UI", "").lower() in ("1", "true", "yes", "on"),
                          help="serve the web UI to other machines too. It has NO LOGIN: anyone who can reach the port "
                               "can read, change and delete the library")

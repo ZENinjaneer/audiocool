@@ -1,7 +1,7 @@
 # The data
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+Every public data set behind [how AudioCool was tested](../EVALUATION.md): where it comes from,
+its licence, the parts of it used, and what for.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../figures/meetings-used-dark.svg">

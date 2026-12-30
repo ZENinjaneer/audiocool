@@ -48,8 +48,8 @@ A model here has its figure's worth and what the hold leaves free, where on a GP
 it would have all of it. On a long meeting Qwen3-ASR then runs out of memory inside PyTorch, which
 makes do before any batch is halved: by its source, a convolution whose workspace doesn't fit is
 run another way (cuDNN's next plan), which is kept for convolutions of that shape for as long as
-the process lives. Some words' times differed a little after it (docs/EVALUATION.md, "A GPU held
-for the server").
+the process lives. Some words' times differed a little after it (docs/evaluation/gpu.md, "A GPU
+held for the server").
 
 Where PyTorch has no CUDA, nvidia-smi can't say which GPUs there are, or the setting names none of
 the GPUs this server may use, the log says so once and nothing is held (``start``). Nothing here
@@ -91,7 +91,8 @@ MIB = 1 << 20
 #: block larger than any given has PyTorch give its cache back to the driver: see above). Qwen3-ASR
 #: and the hybrid's aligner ask for blocks of up to 2.2 GB on a meeting of 49.5 minutes, in batches
 #: of 24 chunks of 30 s: with 2 GB the largest, the driver had up to 4.5 GB and 8.7 GB free while
-#: they ran; with 4 GB, never more than was left (docs/EVALUATION.md, "A GPU held for the server").
+#: they ran; with 4 GB, never more than was left (docs/evaluation/gpu.md, "A GPU held for the
+#: server").
 #: The smaller ones take the GPU down to LEAVE_MIB free and let a lend be close to what is asked.
 CHUNKS_MIB = (4096, 2048, 256, 64)
 #: What the hold leaves free of its GPU, in MiB: for what this process takes outside PyTorch's cache

@@ -1,15 +1,16 @@
-"""The record of what was tested holds together.
+"""The documentation holds together.
 
-``docs/EVALUATION.md`` was once one page of several thousand lines. It is a short page of charts
-now, with the entries themselves on the pages under ``docs/evaluation/``, and these tests keep it
-so: the front page stays short and folds what a reader does not need on first sight, it links out
-to the data and to every page of the record, and every figure is drawn from the numbers of the
-record (``docs/figures/draw.py``).
+The pages were once three files of thousands of lines each. They are short pages now, each with one
+job, and these tests keep them so: every relative link leads to a file and a section that exist,
+every page under ``docs/`` is on the map (``docs/README.md``), no page has grown past what anybody
+reads, and a document or section that the code names is there. ``docs/README.md``, "How these pages
+are kept", says what goes where.
 
-They also keep what makes any page here quick to read on GitHub: every relative link leads to a
-file and a section that exist, a fold (``<details>``) leaves its heading outside so that links
-still land on it, every picture is there and says what it shows, and each diagram is of a kind
-GitHub draws. None of it needs a browser or the network.
+They also keep what makes a page quick to read on GitHub: a page shows a few screens and folds the
+rest (``<details>``), a fold leaves its heading outside so that links still land on it, every
+picture is there and says what it shows, each diagram is of a kind GitHub draws, and every figure
+is drawn from the numbers of the record (``docs/figures/draw.py``). None of it needs a browser or
+the network.
 """
 import importlib.util
 import os
@@ -22,19 +23,26 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 
-pytestmark = pytest.mark.skipif(not (DOCS / "EVALUATION.md").is_file(), reason="the desktop's folder without the repository's docs")
+pytestmark = pytest.mark.skipif(not (DOCS / "README.md").is_file(), reason="the desktop's folder without the repository's docs")
 
 #: Folders that hold no documentation and no code of ours.
 SKIPPED = {".git", ".claude", ".venv", ".cache", ".gradle", ".idea", ".pytest_cache", "__pycache__", "build", "node_modules", "data"}
-#: The most lines the front page of the record may have, and the most it may show before anything
-#: is opened, outside its folded sections: about four screens. The record itself
-#: (docs/evaluation/) is kept whole, entry by entry, and has no limit.
+#: The most lines a page may have. The record of what was tested (docs/evaluation/) is kept whole,
+#: entry by entry, and has no limit; its front page, like every other page, does.
 LONGEST = 450
+LONGEST_README = {"README.md": 170, "desktop/README.md": 120, "deploy/helm/audiocool/README.md": 120, "deploy/airgap/README.md": 60}
+#: The most lines a page may show before anything is opened, outside its folded sections: about four
+#: screens. What a reader does not need on first sight is folded. The pages allowed more, each with
+#: its reason (no more than three may be):
 SHOWN = 220
+SHOWN_ALLOWED = {}
 #: The kinds of Mermaid diagram the pages use; GitHub draws both in light and dark.
 DIAGRAMS = ("flowchart", "sequenceDiagram")
 #: What a writer leaves where a figure or a screenshot is still to come. None may be left.
 PLACEHOLDER = re.compile(r"<!--\s*(?:FIGURE|SHOT)\s*:")
+#: Code and configuration whose comments and messages name pages.
+CODE = {".py", ".js", ".kt", ".kts", ".sh", ".yaml", ".yml", ".toml", ".txt", ".html", ".tpl", ".properties", ".cfg"}
+CODE_NAMES = {"Dockerfile", "NOTICE"}
 
 
 def walk(top: Path):
@@ -100,6 +108,29 @@ def test_every_relative_link_leads_somewhere():
     assert broken == []
 
 
+def test_every_page_is_on_the_map():
+    on_the_map = {(DOCS / target.partition("#")[0]).resolve() for target in links(DOCS / "README.md")}
+    missing = [p.relative_to(ROOT).as_posix() for p in walk(DOCS) if p.suffix == ".md" and p != DOCS / "README.md" and p.resolve() not in on_the_map]
+    assert missing == []
+    # And the READMEs people land on lead to the map.
+    for readme in ("README.md", "desktop/README.md", "deploy/helm/audiocool/README.md"):
+        targets = {(ROOT / readme).parent.joinpath(t.partition("#")[0]).resolve() for t in links(ROOT / readme)}
+        assert (DOCS / "README.md").resolve() in targets, readme
+
+
+def test_no_page_has_grown_too_long():
+    too_long = {}
+    for page in pages():
+        name = page.relative_to(ROOT).as_posix()
+        if name.startswith("docs/evaluation/") or name == "CLAUDE.md":
+            continue
+        most = LONGEST_README.get(name, LONGEST)
+        lines = page.read_text(encoding="utf-8").count("\n")
+        if lines > most:
+            too_long[name] = (lines, most)
+    assert too_long == {}, "split the page, or say it shorter (docs/README.md, \"How these pages are kept\")"
+
+
 def test_a_page_starts_with_its_title_and_goes_no_deeper_than_three_levels():
     wrong = []
     for page in pages():
@@ -150,12 +181,21 @@ def shown_lines(text: str) -> int:
     return len(text.splitlines()) - hidden
 
 
-def test_the_front_page_of_the_record_stays_short():
-    """docs/EVALUATION.md sums the record up in charts and leaves the entries to the pages it links
-    to: split it or say it shorter, and fold what a reader does not need on first sight."""
-    text = (DOCS / "EVALUATION.md").read_text(encoding="utf-8")
-    assert text.count("\n") <= LONGEST
-    assert shown_lines(text) <= SHOWN
+def test_a_page_shows_a_few_screens_and_folds_the_rest():
+    assert len(SHOWN_ALLOWED) <= 3, "fold more of the longest pages instead of allowing them more"
+    too_long = {}
+    for page in pages():
+        name = page.relative_to(ROOT).as_posix()
+        if name == "CLAUDE.md":
+            continue
+        try:
+            shown = shown_lines(page.read_text(encoding="utf-8"))
+        except ValueError:
+            continue  # test_a_fold_leaves_its_heading_outside_and_renders says so
+        most = SHOWN_ALLOWED.get(name, (SHOWN, ""))[0]
+        if shown > most:
+            too_long[name] = (shown, most)
+    assert too_long == {}, "fold what a reader does not need on first sight (docs/README.md, \"How these pages are kept\")"
 
 
 def test_a_fold_leaves_its_heading_outside_and_renders():
@@ -266,6 +306,48 @@ def test_no_figure_or_screenshot_is_left_to_come():
         text = page.read_text(encoding="utf-8")
         left += [f"{page.relative_to(ROOT).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}" for m in PLACEHOLDER.finditer(text)]
     assert left == []
+
+
+def code_files():
+    for top in ("app/src", "desktop", "deploy", "updater", "tools"):
+        if (ROOT / top).is_dir():
+            for path in walk(ROOT / top):
+                if path.suffix in CODE or path.name in CODE_NAMES:
+                    yield path
+    yield ROOT / "NOTICE"
+
+
+#: A page named with one of its sections, as the comments do it: docs/desktop/engines.md, "The hybrid"
+#: or docs/desktop/engines.md ("The hybrid").
+NAMED = re.compile(r"""((?:[\w.-]+/)+[\w.-]+\.md)(?:,\s*|\s*\(\s*)["“]([^"”]{2,120})["”]""")
+PAGE = re.compile(r"""(?<![\w./-])((?:docs|desktop|deploy)/(?:[\w.-]+/)*[\w.-]+\.md)(?![\w-])""")
+
+
+def test_what_the_code_names_exists():
+    """A comment or a message that sends its reader to a page, or to a section of one, sends them
+    somewhere. Pages are named from the repository's top (docs/desktop/models.md), so that the
+    name means the same wherever it is read."""
+    missing = []
+    for path in code_files():
+        if not path.is_file() or path == Path(__file__).resolve():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        # A comment that runs over several lines is read as one.
+        flat = re.sub(r"\n[ \t]*(?:#:?|//|\*|--|<!--)?[ \t]*", " ", text)
+        # A name in a message written inside a quoted string: (docs/deploy/operations.md, \"Rename the realm\").
+        flat = flat.replace('\\"', '"')
+        where = path.relative_to(ROOT).as_posix()
+        for page in set(PAGE.findall(flat)):
+            if not (ROOT / page).is_file():
+                missing.append(f"{where}: no page {page}")
+        for page, title in set(NAMED.findall(flat)):
+            there = ROOT / page
+            if there.is_file() and " ".join(title.split()).lower() not in {" ".join(h.split()).lower() for h in headings(there)}:
+                missing.append(f"{where}: {page} has no section \"{title}\"")
+    assert missing == []
 
 
 def test_the_record_names_its_data_and_its_marks():

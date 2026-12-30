@@ -96,7 +96,8 @@ def test_a_recording_as_the_server_keeps_one(tmp_path: Path):
 
 def test_speech_has_edges_of_its_own_on_no_grid_and_lost_buffers_show_by_their_grid():
     """JFK's inaugural clip (public domain, tests/data): speech has sharp edges of its own, so it
-    is the grid that tells missing buffers, not the count. The figures docs/EVALUATION.md gives."""
+    is the grid that tells missing buffers, not the count. The figures docs/evaluation/recording.md
+    ("Every sample from the Record page") gives."""
     import av
 
     with av.open(str(Path(__file__).with_name("data") / "jfk.m4a")) as container:

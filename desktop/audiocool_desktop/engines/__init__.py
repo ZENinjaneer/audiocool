@@ -160,8 +160,8 @@ def default_specs(language: str | None = "English", glossary: Callable[[], str |
             factory=lambda dev: Qwen3Engine("qwen3-asr-1.7b", "Qwen3-ASR 1.7B", dev, language=language,
                                             context=glossary() if glossary else None),
             repos=("Qwen/Qwen3-ASR-1.7B-hf", "Qwen/Qwen3-ForcedAligner-0.6B-hf"),
-            # 11.5 GB at its peak with its aligner, in batches of 24 × 30 s (README.md, "Measured speed
-            # and accuracy"), and what CUDA takes for itself.
+            # 11.5 GB at its peak with its aligner, in batches of 24 × 30 s (docs/desktop/models.md,
+            # "Measured speed and accuracy"), and what CUDA takes for itself.
             gpu_mib=12 * 1024,
         ),
         ModelSpec(
@@ -298,8 +298,8 @@ class Registry:
     def offered(self) -> list[str]:
         """The models on offer: in /api/v1/ping, the web UI's model pickers and Settings. Only
         those there to run, not one the server would have to download first nor one that isn't on
-        its models volume, and on a server that fetches models its default too (README.md,
-        "Models": "What is offered")."""
+        its models volume, and on a server that fetches models its default too
+        (docs/desktop/models.md, "What is offered")."""
         return self.offered_with(self.default_id)
 
     @property

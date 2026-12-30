@@ -55,7 +55,7 @@ is what is shared (``no_meeting="whole"``), and with ``no_meeting="none"`` it ha
 
 The thresholds were chosen with private recordings in view and are tested on drawn meetings
 (``tests/test_slides.py``, ``tools/slides_check.py``); they have not been measured on real
-recordings in public (``docs/EVALUATION.md`` says what has been done).
+recordings in public (``docs/evaluation/summaries-and-slides.md`` says what has been done).
 """
 
 from __future__ import annotations

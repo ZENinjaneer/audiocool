@@ -176,7 +176,7 @@ def encode_aac(samples: np.ndarray, path: str | Path, sample_rate: int = 44_100,
 #: The bit rate of the voice library's clips (``m4a_bytes``): about 6 kB a second, for speech at
 #: 16 kHz that is listened to for how it sounds. At it, what a voice's band is told by (from 4 to
 #: 7.5 kHz, people.band_db) comes through FFmpeg's AAC encoder as it went in, on generated sound
-#: (docs/EVALUATION.md, "The speech kept with a voiceprint"; tests/test_voice_clips.py).
+#: (docs/evaluation/voices.md, "The speech kept with a voiceprint"; tests/test_voice_clips.py).
 CLIP_BITRATE = 48_000
 
 

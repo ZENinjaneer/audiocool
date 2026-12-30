@@ -1,8 +1,8 @@
 """Teams kept as Keycloak groups (teams.py): the settings, the admin API's client, the rules, and
-the routes on the signed-in server. Keycloak is a stand-in (FakeKeycloak) with the permissions the
-chart's README gives the teams client, so nothing goes over the network but the one check of the
-HTTP client itself, against a server on this computer's loopback. (test_teams.py is another
-thing: Microsoft Teams' meetings.)"""
+the routes on the signed-in server. Keycloak is a stand-in (FakeKeycloak) with the permissions
+docs/deploy/keycloak.md ("The teams client's permissions") gives the teams client, so nothing goes
+over the network but the one check of the HTTP client itself, against a server on this computer's
+loopback. (test_teams.py is another thing: Microsoft Teams' meetings.)"""
 
 from __future__ import annotations
 
@@ -38,14 +38,14 @@ UI = {"X-AudioCool": "1"}
 
 class FakeKeycloak:
     """Keycloak's token endpoint and the parts of its admin API that teams.py uses, for the realm
-    "example", with the fine-grained permissions the chart's README gives the teams client: it
-    sees every group and their members, and the logins that are in a group; it changes the
-    memberships of the users group's own people only; it makes and deletes groups, but not the
-    users or admins group; and it changes the members of no group of those two, nor of the
-    parent. A group keeps its attributes and the roles it carries (``roles``: realm roles, and
-    "client/role" for a client's), and Keycloak's search by attribute (``GET /groups?q=``)
-    answers with each match under its ancestors, as Keycloak 26.8 does. ``send`` stands in for
-    teams.http_send."""
+    "example", with the fine-grained permissions docs/deploy/keycloak.md ("The teams client's
+    permissions") gives the teams client: it sees every group and their members, and the logins
+    that are in a group; it changes the memberships of the users group's own people only; it makes
+    and deletes groups, but not the users or admins group; and it changes the members of no group of
+    those two, nor of the parent. A group keeps its attributes and the roles it carries
+    (``roles``: realm roles, and "client/role" for a client's), and Keycloak's search by attribute
+    (``GET /groups?q=``) answers with each match under its ancestors, as Keycloak 26.8 does.
+    ``send`` stands in for teams.http_send."""
 
     def __init__(self):
         self.groups: dict[str, dict] = {}
@@ -910,7 +910,8 @@ def test_groups_outside_the_parent_are_never_teams(kc, t):
 
 def test_keycloak_refusing_is_told_plainly_and_its_reason_logged(kc, t):
     team = team_of(t, kc)["id"]
-    kc.no_membership.add(kc.gid(PARENT + "/Research"))  # a deployment's permissions narrower than the README's
+    # A deployment's permissions narrower than those docs/deploy/keycloak.md gives:
+    kc.no_membership.add(kc.gid(PARENT + "/Research"))
     with pytest.raises(teams.Refused) as e:
         t.put_member(who(kc, "grace"), team, kc.uid("linus"))
     assert e.value.status == 502 and e.value.public == teams.REFUSED

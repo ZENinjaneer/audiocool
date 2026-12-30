@@ -1,9 +1,51 @@
 # GPUs in a cluster
 
-Part of the record of [how AudioCool was tested](../EVALUATION.md): what was tried, on what data, how it
-was scored, what came of it, and who or what checked it.
+The server on a GPU: in a kind cluster, the speech models on one GPU and Pandemonium with the
+summary model sharing it; and a GPU held for the server against other programs. Part of [how
+AudioCool was tested](../EVALUATION.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/checks-gpus-dark.svg">
+  <img src="../figures/checks-gpus-light.svg" alt="On one GPU in a kind cluster, the server with Qwen3-ASR passed its 79 checks and a person's whole way three times, Pandemonium and the summary model passed, and the hybrid engine passed on a 120-second excerpt; on a 49.5-minute meeting the hybrid did not finish, the shared machine having stopped the cluster for want of memory.">
+</picture>
+
+- On one GPU of a kind cluster, the server with Qwen3-ASR passed its 79 checks, and a person's whole
+  way, from another machine, three times ([The server on a GPU, in a
+  cluster](#the-server-on-a-gpu-in-a-cluster)).
+- Pandemonium and the summary model passed beside it on the same GPU; the hybrid engine passed on a
+  120-second excerpt and did not finish a 49.5-minute meeting, the shared machine having stopped the
+  cluster for want of memory ([Speaker by speaker and summaries, in a
+  cluster](#speaker-by-speaker-and-summaries-in-a-cluster)).
+- With one GPU and two people, the other person's jobs ran on the processor while one recorded, and
+  the live text was a median of 1.0 to 1.3 s behind ([The server on a GPU, in a
+  cluster](#the-server-on-a-gpu-in-a-cluster)).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../figures/gpu-times-dark.svg">
+  <img src="../figures/gpu-times-light.svg" alt="The hybrid engine took 253 to 263 s over a 49.5-minute meeting in eleven runs with the GPU held, and 257 to 264 s in six runs without; three more held runs took 393 to 403 s, which was not explained.">
+</picture>
+
+- Holding the GPU left 554 MiB of 23,264 free, and another program asking for 1,578 MiB ran out of
+  memory while the server's own models got their room. The hybrid took 253 to 263 s over a
+  49.5-minute meeting in eleven runs held and 257 to 264 s in six not; three more held runs took 393
+  to 403 s, and why was not found ([A GPU held for the server](#a-gpu-held-for-the-server)).
+
+> [!NOTE]
+> [The server on a GPU, in a cluster](#the-server-on-a-gpu-in-a-cluster) says Qwen3-ASR was taken
+> for the better of the two speech models, "which has not been measured on open data". It had been,
+> on AMI: 19.35 % word error against Parakeet's 20.54 % on the 12 held-out meetings ([Meetings, on
+> the desktop](speech-recognition.md#meetings-on-the-desktop)). The sections of `desktop/README.md`
+> these entries name are now on [GPUs on a server](../desktop/gpu.md).
 
 ## The server on a GPU, in a cluster
+
+**In short.** A kind node got one GPU from a rootless docker, the server's pod was given it under
+the restricted standard, and the speech models ran on it (`check-gpu.sh`: 10 checks, none failed);
+with Qwen3-ASR alone the server passed 79 checks, a person's whole way three times, and two people
+at once, the other's jobs on the processor. Data: the JFK clip and the harness's three invented
+people. Marks: agent-run, 12 December 2026; not agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the chart's GPU half works in a real cluster: the cuda image builds, a kind
 node gets a GPU from a rootless docker, NVIDIA's device plugin offers it, the server's pod is given
@@ -130,7 +172,17 @@ milliseconds. Marks: agent-run. The checks' judging is automated (`tests/test_tw
 `tests/test_cluster_check.py`); the runs are not part of the suite. Not agent-checked, not
 person-checked.
 
+</details>
+
 ## Speaker by speaker and summaries, in a cluster
+
+**In short.** In a pod on one GPU, Pandemonium told the four voices of an AMI excerpt apart, with
+the summary model writing a recap beside it, and the hybrid did too, but it did not finish a
+49.5-minute meeting: the shared machine, short of memory, stopped the cluster. Data: a 120-second
+excerpt of IS1009a, and EN2002c. Marks: agent-run, 12 and 13 December 2026; not agent-checked; not
+person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether the optional Pandemonium engine runs in the chart's deployment, and the
 summary model beside it and the speech models on one GPU. The models Job makes Pandemonium's
@@ -241,7 +293,17 @@ Array1-01, 49.5 minutes, 16 kHz; CC BY 4.0, not in this repository).
 **Marks.** Agent-run, 13 December 2026. People's reference: the number of speakers, from AMI's
 annotation. Not agent-checked, not person-checked.
 
+</details>
+
 ## A GPU held for the server
+
+**In short.** Held, the GPU left other programs 554 MiB of 23,264 while the server's own models and
+programs still got their room and gave it back after each; the hybrid took 253 to 263 s over a
+meeting held and 257 to 264 s not, and three slow held runs, 393 to 403 s, were not explained. Data:
+AMI's IS1009a and EN2002c, and the JFK clip. Marks: agent-run, 14 December 2026; not agent-checked;
+not person-checked.
+
+<details><summary>The full entry</summary>
 
 **Question.** Whether a server set to keep one GPU's memory for itself (`AUDIOCOOL_GPU_HOLD`,
 desktop/README.md's "Holding a GPU") does so on a real GPU with PyTorch's own allocator: that
@@ -407,3 +469,5 @@ that differ in their words' times were not scored against the reference.
 agent-checked, not person-checked: the second agent read the code, not these figures. The check
 tool is in this repository; the scripts and outputs of the app's and the server's runs are kept
 outside it.
+
+</details>

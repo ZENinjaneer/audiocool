@@ -34,14 +34,14 @@ A part, which is given the meeting's audio, reaches nothing on the network: it l
 from the files ``--fetch`` put in the model cache (the setup script runs it), and every library
 in it is told it is offline before it is imported.
 
-Each model runs the way the evaluation behind the README's figures ran it (wave 5's benchmark):
-the diarizer with the offline setting of Pandemonium's demo pipeline, SE-DiCoW through its
-publisher's own code (TS-ASR-Whisper with BUT's patch and decoding settings, which the setup
-script puts on its environment's path), Cohere as its card's quick start has it (English,
-verbatim, greedy), all in bf16 on the GPU. What differs is where the files come from: each model
-file is fetched at a fixed revision and checked by SHA-256 every time, and the models are loaded
-from those checked files and nothing else; and checkpoints are unpickled with ``weights_only=True``,
-as data and not as pickled code.
+Each model runs the way the evaluation ran it (wave 5's benchmark;
+docs/evaluation/speech-recognition.md, "Meetings, on the desktop"): the diarizer with the offline
+setting of Pandemonium's demo pipeline, SE-DiCoW through its publisher's own code (TS-ASR-Whisper
+with BUT's patch and decoding settings, which the setup script puts on its environment's path),
+Cohere as its card's quick start has it (English, verbatim, greedy), all in bf16 on the GPU. What
+differs is where the files come from: each model file is fetched at a fixed revision and checked by
+SHA-256 every time, and the models are loaded from those checked files and nothing else; and
+checkpoints are unpickled with ``weights_only=True``, as data and not as pickled code.
 """
 
 from __future__ import annotations

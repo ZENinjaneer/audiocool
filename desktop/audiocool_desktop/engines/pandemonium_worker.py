@@ -22,11 +22,11 @@ status 1.
 
 The models are run by their publisher's own inference code (``pipeline.py`` and ``pandemonium/``
 from github.com/BUTSpeechFIT/Pandemonium, which the setup script puts on this environment's
-path), the way the evaluation behind the README's figures ran them: the diarizer's offline
-setting, Pandemonium conditioned on its soft probabilities, bf16 on the GPU. Two things differ
-from that code's defaults. The model files are fetched at fixed revisions and checked by SHA-256
-every time, not taken from whatever the repositories hold today; and checkpoints are unpickled
-with ``weights_only=True``, as data and not as pickled code.
+path), the way the evaluation ran them (docs/evaluation/speech-recognition.md, "Meetings, on the
+desktop"): the diarizer's offline setting, Pandemonium conditioned on its soft probabilities, bf16
+on the GPU. Two things differ from that code's defaults. The model files are fetched at fixed
+revisions and checked by SHA-256 every time, not taken from whatever the repositories hold today;
+and checkpoints are unpickled with ``weights_only=True``, as data and not as pickled code.
 """
 
 from __future__ import annotations

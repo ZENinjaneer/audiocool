@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Moves one person's single-user library into their space on the kind cluster, the way the chart
-# README ("Moving a library in") says to do it on any cluster, with the chart's copy-in Job:
+# Moves one person's single-user library into their space on the kind cluster, the way
+# docs/deploy/operations.md ("Move one person's library in") says to do it on any cluster, with the
+# chart's copy-in Job:
 #
 #   deploy/kind/copy-in.sh --subject SUB --username NAME --from-home DIR --from-library DIR
 #

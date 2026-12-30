@@ -27,7 +27,7 @@ from audiocool_desktop.engines.base import SR, Cancelled
 from audiocool_desktop.engines.hybrid import LIMITATIONS, MODEL_NAME, HybridEngine
 from audiocool_desktop.engines.hybrid_join import (Joined, join, line_words, overlap_regions, pandemonium_rows, pandemonium_speakers,
                                                    same_word, segment_words, speaker_of)
-from conftest import ROOT, Env, wait_for
+from conftest import ENGINES_PAGE, ROOT, Env, list_items, wait_for
 from test_summaries import make_ready, requests
 
 FAKE = Path(__file__).parent / "fake_hybrid.py"
@@ -655,10 +655,11 @@ def test_config_names_the_three_pythons(tmp_path, monkeypatch):
     assert Config(home).hybrid_pythons == (os.path.expanduser("~/n/bin/python"), "/other/bin/python", "/c/bin/python")
 
 
-def test_the_readme_gives_the_same_limitations():
-    readme = " ".join((ROOT / "README.md").read_text().split())
+def test_the_engines_page_gives_the_same_limitations():
+    # docs/desktop/engines.md, "The hybrid's limitations": each word for word, an item of its own.
+    items = list_items(ENGINES_PAGE)
     for limitation in LIMITATIONS:
-        assert " ".join(limitation.split()) in readme, limitation
+        assert " ".join(limitation.split()) in items, limitation
 
 
 # -- in the app ---------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Writes the locks of the hybrid engine's two environments of its own (README.md, "Speaker by
-# speaker"): exactly the pins of tools/sedicow-requirements.txt and tools/cohere-requirements.txt,
-# each with its SHA-256. Run it after either file changes:
+# Writes the locks of the hybrid engine's two environments of its own (docs/desktop/engines.md, "Set
+# up the hybrid"): exactly the pins of tools/sedicow-requirements.txt and
+# tools/cohere-requirements.txt, each with its SHA-256. Run it after either file changes:
 #
 #   desktop/docker/hybrid-lock.sh
 #
