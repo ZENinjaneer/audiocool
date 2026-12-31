@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="443" viewBox="0 0 880 443" role="img" aria-labelledby="word-times-meetings-dark-title word-times-meetings-dark-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="601" viewBox="0 0 880 601" role="img" aria-labelledby="word-times-meetings-dark-title word-times-meetings-dark-desc">
 <title id="word-times-meetings-dark-title">Times in meetings: with C far more words start within a twentieth of a second of the collection's times</title>
-<desc id="word-times-meetings-dark-desc">The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.</desc>
+<desc id="word-times-meetings-dark-desc">The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on its training meetings 47.6 %, 65.3 % and 83.3 % from the distant microphone and 60.1 %, 67.7 % and 88.4 % from the headset mix; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.</desc>
 <style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
-<rect x="0.5" y="0.5" width="879" height="442" rx="12" fill="#191919" stroke="#3a3a3a"/>
-<path d="M326 208L326 358" stroke="#474747" stroke-width="1"/>
-<path d="M438.2 208L438.2 358" stroke="#303030" stroke-width="1"/>
-<path d="M550.3 208L550.3 358" stroke="#303030" stroke-width="1"/>
-<path d="M662.5 208L662.5 358" stroke="#303030" stroke-width="1"/>
-<path d="M774.6 208L774.6 358" stroke="#303030" stroke-width="1"/>
+<rect x="0.5" y="0.5" width="879" height="600" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<path d="M326 208L326 516" stroke="#474747" stroke-width="1"/>
+<path d="M438.2 208L438.2 516" stroke="#303030" stroke-width="1"/>
+<path d="M550.3 208L550.3 516" stroke="#303030" stroke-width="1"/>
+<path d="M662.5 208L662.5 516" stroke="#303030" stroke-width="1"/>
+<path d="M774.6 208L774.6 516" stroke="#303030" stroke-width="1"/>
 <text x="28" y="47.2" class="t">Times in meetings: with C far more words start within a twentieth of</text>
 <text x="28" y="79.2" class="t">a second of the collection's times</text>
 <text x="28" y="107.3" class="s">The share of words starting within 50 ms of the time the corpus gives them. Those times are a machine</text>
@@ -32,21 +32,43 @@
 <text x="319" y="270.5" class="k" text-anchor="end">C</text>
 <path d="M326 258H710.5A4 4 0 0 1 714.5 262V269A4 4 0 0 1 710.5 273H326Z" fill="#338ced"/>
 <text x="721.5" y="272.7" class="v">86.6 %</text>
-<text x="28" y="307.9" class="h">ICSI, 63 meetings</text>
-<text x="28" y="329" class="r">headset mix</text>
+<text x="28" y="307.9" class="h">AMI, 134 training meetings</text>
+<text x="28" y="329" class="r">distant microphone</text>
 <text x="319" y="307.5" class="k" text-anchor="end">A</text>
-<path d="M326 295H491.6A4 4 0 0 1 495.6 299V306A4 4 0 0 1 491.6 310H326Z" fill="#8f8f8f"/>
-<text x="502.6" y="309.7" class="v">37.8 %</text>
+<path d="M326 295H535.5A4 4 0 0 1 539.5 299V306A4 4 0 0 1 535.5 310H326Z" fill="#8f8f8f"/>
+<text x="546.5" y="309.7" class="v">47.6 %</text>
 <text x="319" y="328.5" class="k" text-anchor="end">B</text>
-<path d="M326 316H508.6A4 4 0 0 1 512.6 320V327A4 4 0 0 1 508.6 331H326Z" fill="#e76624"/>
-<text x="519.6" y="330.7" class="v">41.6 %</text>
+<path d="M326 316H615A4 4 0 0 1 619 320V327A4 4 0 0 1 615 331H326Z" fill="#e76624"/>
+<text x="626" y="330.7" class="v">65.3 %</text>
 <text x="319" y="349.5" class="k" text-anchor="end">C</text>
-<path d="M326 337H715A4 4 0 0 1 719 341V348A4 4 0 0 1 715 352H326Z" fill="#338ced"/>
-<text x="726" y="351.7" class="v">87.6 %</text>
-<text x="326" y="376" class="x" text-anchor="middle">0</text>
-<text x="438.2" y="376" class="x" text-anchor="middle">25</text>
-<text x="550.3" y="376" class="x" text-anchor="middle">50</text>
-<text x="662.5" y="376" class="x" text-anchor="middle">75</text>
-<text x="774.6" y="376" class="x" text-anchor="middle">100 %</text>
-<text x="28" y="415.7" class="f">AMI and ICSI, CC BY 4.0; the corpora's word times were made by machine · Agent-checked</text>
+<path d="M326 337H695.7A4 4 0 0 1 699.7 341V348A4 4 0 0 1 695.7 352H326Z" fill="#338ced"/>
+<text x="706.7" y="351.7" class="v">83.3 %</text>
+<text x="28" y="386.9" class="h">AMI, 136 training meetings</text>
+<text x="28" y="408" class="r">headset mix</text>
+<text x="319" y="386.5" class="k" text-anchor="end">A</text>
+<path d="M326 374H591.6A4 4 0 0 1 595.6 378V385A4 4 0 0 1 591.6 389H326Z" fill="#8f8f8f"/>
+<text x="602.6" y="388.7" class="v">60.1 %</text>
+<text x="319" y="407.5" class="k" text-anchor="end">B</text>
+<path d="M326 395H625.7A4 4 0 0 1 629.7 399V406A4 4 0 0 1 625.7 410H326Z" fill="#e76624"/>
+<text x="636.7" y="409.7" class="v">67.7 %</text>
+<text x="319" y="428.5" class="k" text-anchor="end">C</text>
+<path d="M326 416H718.6A4 4 0 0 1 722.6 420V427A4 4 0 0 1 718.6 431H326Z" fill="#338ced"/>
+<text x="729.6" y="430.7" class="v">88.4 %</text>
+<text x="28" y="465.9" class="h">ICSI, 63 meetings</text>
+<text x="28" y="487" class="r">headset mix</text>
+<text x="319" y="465.5" class="k" text-anchor="end">A</text>
+<path d="M326 453H491.6A4 4 0 0 1 495.6 457V464A4 4 0 0 1 491.6 468H326Z" fill="#8f8f8f"/>
+<text x="502.6" y="467.7" class="v">37.8 %</text>
+<text x="319" y="486.5" class="k" text-anchor="end">B</text>
+<path d="M326 474H508.6A4 4 0 0 1 512.6 478V485A4 4 0 0 1 508.6 489H326Z" fill="#e76624"/>
+<text x="519.6" y="488.7" class="v">41.6 %</text>
+<text x="319" y="507.5" class="k" text-anchor="end">C</text>
+<path d="M326 495H715A4 4 0 0 1 719 499V506A4 4 0 0 1 715 510H326Z" fill="#338ced"/>
+<text x="726" y="509.7" class="v">87.6 %</text>
+<text x="326" y="534" class="x" text-anchor="middle">0</text>
+<text x="438.2" y="534" class="x" text-anchor="middle">25</text>
+<text x="550.3" y="534" class="x" text-anchor="middle">50</text>
+<text x="662.5" y="534" class="x" text-anchor="middle">75</text>
+<text x="774.6" y="534" class="x" text-anchor="middle">100 %</text>
+<text x="28" y="573.7" class="f">AMI and ICSI, CC BY 4.0; the corpora's word times were made by machine · Agent-checked</text>
 </svg>

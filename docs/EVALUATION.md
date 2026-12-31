@@ -8,10 +8,10 @@ measured and scored and who or what checked it; none is a measurement of a priva
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/at-a-glance-dark.svg">
-  <img src="figures/at-a-glance-light.svg" alt="The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.">
+  <img src="figures/at-a-glance-light.svg" alt="The record of tests at a glance: 8 public data sets, 245 whole meetings transcribed (170 of AMI, 75 of ICSI), 488 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.">
 </picture>
 
-Nine areas, on eight public data sets with 109 whole meetings and 3,630 read utterances among them.
+Nine areas, on eight public data sets with 245 whole meetings and 3,630 read utterances among them.
 No figure has been checked by a person ([the marks](#who-did-the-testing-and-who-checked-it)).
 
 ## The data
@@ -71,12 +71,13 @@ phone's recognizer made 10.5 on 63 minutes of AMI from headsets and 28.3 from a 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/word-times-meetings-dark.svg">
-  <img src="figures/word-times-meetings-light.svg" alt="The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.">
+  <img src="figures/word-times-meetings-light.svg" alt="The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on its training meetings 47.6 %, 65.3 % and 83.3 % from the distant microphone and 60.1 %, 67.7 % and 88.4 % from the headset mix; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.">
 </picture>
 
 A is how the app times the hybrid's words today; B and C are two ways it does not have. With C,
 86.6 % and 87.6 % of words start within 50 ms of AMI's and ICSI's own times, against 51.3 % and
-37.8 % with A, but those times are a machine aligner's: agreement, not accuracy
+37.8 % with A, and 83.3 and 88.4 % on AMI's training meetings, against 47.6 and 60.1 %. Those
+times are a machine aligner's: agreement, not accuracy
 ([the full entries](evaluation/word-times.md)).
 
 <details><summary>The hybrid's steps, its word errors, and boundaries known from a signal</summary>
@@ -91,11 +92,13 @@ made.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/word-times-errors-dark.svg">
-  <img src="figures/word-times-errors-light.svg" alt="Errors in every 100 words, wrong speakers counted, in six sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14.">
+  <img src="figures/word-times-errors-light.svg" alt="Errors in every 100 words, wrong speakers counted, in eight sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on its 134 training meetings from the distant microphone 17.12, 15.53 and 15.53; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14.">
 </picture>
 
 B and C make slightly fewer errors than A in every set, wrong speakers counted: on AMI's 12
-held-out meetings 16.29 and 16.30 in every 100 words, against 17.69.
+held-out meetings 16.29 and 16.30 in every 100 words, against 17.69. Not on every recording: on 4
+of the 270 recordings of AMI's training meetings they made more
+([AMI's training meetings](evaluation/word-times.md#word-times-for-the-hybrid-on-amis-training-meetings)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/word-times-known-dark.svg">

@@ -33,7 +33,11 @@ is taken for more than it is. Each item links to the entry that says more.
   ([Word times for the hybrid, on the rest of the ICSI meetings](word-times.md#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)),
   but its diarizer's card lists ICSI and AMI's training and development meetings among its
   training data, and SE-DiCoW's lists AMI without naming a part
-  ([Word times for the hybrid, on more of AMI](word-times.md#word-times-for-the-hybrid-on-more-of-ami)).
+  ([Word times for the hybrid, on more of AMI](word-times.md#word-times-for-the-hybrid-on-more-of-ami),
+  [on AMI's training meetings](word-times.md#word-times-for-the-hybrid-on-amis-training-meetings)).
+- **Why Cohere's timing pass leaves a repeating stretch without times**, and whether timing such a
+  stretch another way would mend the two recordings where B and C made more errors than A for it
+  ([Word times for the hybrid, on AMI's training meetings](word-times.md#word-times-for-the-hybrid-on-amis-training-meetings)).
 - **Separating voices that speak at once.** No model that splits a recording into one voice each,
   or picks one known voice out of it, was run; only recognizers that write each speaker from a
   diarization ([Meetings, on the desktop](speech-recognition.md#meetings-on-the-desktop)).

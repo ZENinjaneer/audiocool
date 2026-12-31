@@ -1,56 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="857" viewBox="0 0 880 857" role="img" aria-labelledby="data-sets-dark-title data-sets-dark-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="858" viewBox="0 0 880 858" role="img" aria-labelledby="data-sets-dark-title data-sets-dark-desc">
 <title id="data-sets-dark-title">The data: eight public data sets, and how much of each was used</title>
 <desc id="data-sets-dark-desc">The eight public data sets the record uses, with each one's licence and how much of it was used: the AMI and ICSI meeting corpora (CC BY 4.0), TED-LIUM 3 (CC BY-NC-ND 3.0), LibriSpeech (CC BY 4.0), MUSAN's music (CC BY 4.0, each track under its own Creative Commons licence), OpenSLR 28's rooms and noises (Apache 2.0), a public-domain clip in this repository and a Wikimedia community call (CC BY-SA 4.0).</desc>
 <style>text{font-family:-apple-system, "Segoe UI", Helvetica, Arial, sans-serif;fill:#adadad;font-size:14px}.t{font-size:24px;font-weight:650;fill:#efefef}.s{font-size:16px}.g{font-size:16px}.gb{font-size:16px;font-weight:600;fill:#efefef}.h{font-size:18px;font-weight:600;fill:#efefef}.hb{font-size:16px;font-weight:600;fill:#efefef}.r{font-size:15px}.n{font-size:15px}.f{font-size:14px}.v{font-size:20px;font-weight:600;fill:#efefef}.k{font-size:14px}.x{font-size:14px;font-variant-numeric:tabular-nums}.p{font-size:16px;fill:#efefef}.pn{font-size:15px;fill:#efefef}.big{font-size:42px;font-weight:650;fill:#efefef}.fb{font-size:24px;font-weight:650;fill:#efefef}.tag{font-size:14px;font-weight:600;fill:#efefef}</style>
-<rect x="0.5" y="0.5" width="879" height="856" rx="12" fill="#191919" stroke="#3a3a3a"/>
+<rect x="0.5" y="0.5" width="879" height="857" rx="12" fill="#191919" stroke="#3a3a3a"/>
 <text x="28" y="47.2" class="t">The data: eight public data sets, and how much of each was used</text>
 <text x="28" y="75.3" class="s">Every public data set the record uses, with its licence as the record gives it. None of the corpora is in this</text>
 <text x="28" y="96.3" class="s">repository.</text>
-<rect x="28" y="122" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<rect x="28" y="122" width="405" height="179" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
 <text x="44" y="161.2" class="fb">AMI Meeting Corpus</text>
 <text x="44" y="193.3" class="hb">CC BY 4.0</text>
-<text x="44" y="216.3" class="p">16 test and 18 development meetings, each by a</text>
-<text x="44" y="237.3" class="p">distant microphone and the headset mix; 36 more</text>
-<text x="44" y="258.3" class="p">for voices; 63 minutes on the phone</text>
-<rect x="447" y="122" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="216.3" class="p">16 test, 18 development and 136 training</text>
+<text x="44" y="237.3" class="p">meetings, by a distant microphone and the</text>
+<text x="44" y="258.3" class="p">headset mix; 36 of the training ones in the voice</text>
+<text x="44" y="279.3" class="p">studies too; 63 minutes on the phone</text>
+<rect x="447" y="122" width="405" height="179" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
 <text x="463" y="161.2" class="fb">ICSI Meeting Corpus</text>
 <text x="463" y="186.5" class="n">with MRDA's dialogue acts</text>
 <text x="463" y="213.3" class="hb">CC BY 4.0</text>
 <text x="463" y="236.3" class="p">All 75 meetings, by the headset mix and one</text>
 <text x="463" y="257.3" class="p">distant table microphone; for talking at once, the</text>
 <text x="463" y="278.3" class="p">annotations of 12 validation and 12 test meetings</text>
-<rect x="28" y="314" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="44" y="353.2" class="fb">TED-LIUM 3</text>
-<text x="44" y="378.5" class="n">as distil-whisper/tedlium-long-form</text>
-<text x="44" y="405.3" class="hb">CC BY-NC-ND 3.0</text>
-<text x="44" y="428.3" class="p">Three talks of the test split, 59.8 minutes</text>
-<rect x="447" y="314" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="463" y="353.2" class="fb">LibriSpeech</text>
-<text x="463" y="385.3" class="hb">CC BY 4.0</text>
-<text x="463" y="408.3" class="p">480 utterances placed at known positions, then</text>
-<text x="463" y="429.3" class="p">1,278 and 1,872 more; 21 joined with pauses</text>
-<rect x="28" y="465" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="44" y="504.2" class="fb">MUSAN</text>
-<text x="44" y="529.5" class="n">its music</text>
-<text x="44" y="556.3" class="hb">CC BY 4.0; each track under its own Creative</text>
-<text x="44" y="577.3" class="hb">Commons licence</text>
-<text x="44" y="600.3" class="p">106 of its 128 tracks, laid under AMI's meetings</text>
-<rect x="447" y="465" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="463" y="504.2" class="fb">OpenSLR 28</text>
-<text x="463" y="529.5" class="n">RIRS_NOISES</text>
-<text x="463" y="556.3" class="hb">Apache 2.0; its point-source noises from</text>
-<text x="463" y="577.3" class="hb">MUSAN, CC BY 4.0</text>
-<text x="463" y="600.3" class="p">211 impulse responses and 935 noises, laid over</text>
-<text x="463" y="621.3" class="p">AMI's meetings</text>
-<rect x="28" y="657" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="44" y="696.2" class="fb">desktop/tests/data/jfk.m4a</text>
-<text x="44" y="728.3" class="hb">Public domain</text>
-<text x="44" y="751.3" class="p">The whole clip, eleven seconds of a speech by</text>
-<text x="44" y="772.3" class="p">John F. Kennedy, kept in this repository</text>
-<rect x="447" y="657" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
-<text x="463" y="696.2" class="fb">A Wikimedia community call</text>
-<text x="463" y="728.3" class="hb">CC BY-SA 4.0</text>
-<text x="463" y="751.3" class="p">One recording of 58 minutes, looked at, not</text>
-<text x="463" y="772.3" class="p">scored</text>
-<text x="28" y="829.7" class="f">The record's page on the data names the parts of each that were used, in full</text>
+<rect x="28" y="315" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="354.2" class="fb">TED-LIUM 3</text>
+<text x="44" y="379.5" class="n">as distil-whisper/tedlium-long-form</text>
+<text x="44" y="406.3" class="hb">CC BY-NC-ND 3.0</text>
+<text x="44" y="429.3" class="p">Three talks of the test split, 59.8 minutes</text>
+<rect x="447" y="315" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="463" y="354.2" class="fb">LibriSpeech</text>
+<text x="463" y="386.3" class="hb">CC BY 4.0</text>
+<text x="463" y="409.3" class="p">480 utterances placed at known positions, then</text>
+<text x="463" y="430.3" class="p">1,278 and 1,872 more; 21 joined with pauses</text>
+<rect x="28" y="466" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="505.2" class="fb">MUSAN</text>
+<text x="44" y="530.5" class="n">its music</text>
+<text x="44" y="557.3" class="hb">CC BY 4.0; each track under its own Creative</text>
+<text x="44" y="578.3" class="hb">Commons licence</text>
+<text x="44" y="601.3" class="p">106 of its 128 tracks, laid under AMI's meetings</text>
+<rect x="447" y="466" width="405" height="178" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="463" y="505.2" class="fb">OpenSLR 28</text>
+<text x="463" y="530.5" class="n">RIRS_NOISES</text>
+<text x="463" y="557.3" class="hb">Apache 2.0; its point-source noises from</text>
+<text x="463" y="578.3" class="hb">MUSAN, CC BY 4.0</text>
+<text x="463" y="601.3" class="p">211 impulse responses and 935 noises, laid over</text>
+<text x="463" y="622.3" class="p">AMI's meetings</text>
+<rect x="28" y="658" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="44" y="697.2" class="fb">desktop/tests/data/jfk.m4a</text>
+<text x="44" y="729.3" class="hb">Public domain</text>
+<text x="44" y="752.3" class="p">The whole clip, eleven seconds of a speech by</text>
+<text x="44" y="773.3" class="p">John F. Kennedy, kept in this repository</text>
+<rect x="447" y="658" width="405" height="137" rx="10" fill="#111111" stroke="#3a3a3a" stroke-width="1"/>
+<text x="463" y="697.2" class="fb">A Wikimedia community call</text>
+<text x="463" y="729.3" class="hb">CC BY-SA 4.0</text>
+<text x="463" y="752.3" class="p">One recording of 58 minutes, looked at, not</text>
+<text x="463" y="773.3" class="p">scored</text>
+<text x="28" y="830.7" class="f">The record's page on the data names the parts of each that were used, in full</text>
 </svg>

@@ -10,28 +10,35 @@ output by the app's own code.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-meetings-dark.svg">
-  <img src="../figures/word-times-meetings-light.svg" alt="The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.">
+  <img src="../figures/word-times-meetings-light.svg" alt="The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on its training meetings 47.6 %, 65.3 % and 83.3 % from the distant microphone and 60.1 %, 67.7 % and 88.4 % from the headset mix; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %.">
 </picture>
 
 - With C, 86.6 % of words started within 50 ms of the corpus's own times on AMI's 12 held-out
-  meetings, and 87.6 % on 63 ICSI meetings by the headset mix, against 51.3 % and 37.8 % with A.
-  Those times were made by a machine aligner, so this is agreement, not accuracy ([on
-  AMI](#word-times-and-other-speech-models-for-the-hybrid), [on
+  meetings, and 87.6 % on 63 ICSI meetings by the headset mix, against 51.3 % and 37.8 % with A;
+  on AMI's training meetings 83.3 and 88.4 %, against 47.6 and 60.1 %. Those times were made by a
+  machine aligner, so this is agreement, not accuracy ([on
+  AMI](#word-times-and-other-speech-models-for-the-hybrid), [AMI's training
+  meetings](#word-times-for-the-hybrid-on-amis-training-meetings), [on
   ICSI](#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-errors-dark.svg">
-  <img src="../figures/word-times-errors-light.svg" alt="Errors in every 100 words, wrong speakers counted, in six sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14.">
+  <img src="../figures/word-times-errors-light.svg" alt="Errors in every 100 words, wrong speakers counted, in eight sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on its 134 training meetings from the distant microphone 17.12, 15.53 and 15.53; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14.">
 </picture>
 
 - B and C also made slightly fewer errors than A, wrong speakers counted, in every set: 16.29 and
   16.30 % against 17.69 % on AMI's 12 held-out meetings, 19.18 and 19.14 % against 19.63 % on all 75
   ICSI meetings from the distant microphone ([on
   AMI](#word-times-and-other-speech-models-for-the-hybrid), [more of
-  AMI](#word-times-for-the-hybrid-on-more-of-ami), [all of
+  AMI](#word-times-for-the-hybrid-on-more-of-ami), [AMI's training
+  meetings](#word-times-for-the-hybrid-on-amis-training-meetings), [all of
   ICSI](#word-times-for-the-hybrid-on-the-rest-of-the-icsi-meetings)).
 - Part of that gain is words the join no longer keeps twice: Cohere's own times change which of its
   words fall inside SE-DiCoW's stretches ([more of AMI](#word-times-for-the-hybrid-on-more-of-ami)).
+- Not on every recording: on 4 of the 270 recordings of AMI's training meetings B and C made more
+  errors than A. In two of those, Cohere's text repeats a word or two over 300 times and its timing
+  pass gives that stretch no times ([AMI's training
+  meetings](#word-times-for-the-hybrid-on-amis-training-meetings)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../figures/word-times-known-dark.svg">
@@ -44,8 +51,6 @@ output by the app's own code.
   the second talks (34.5 % against 52.3 %) ([known
   boundaries](#word-times-against-boundaries-known-from-the-signal),
   [repeated](#word-times-against-known-boundaries-repeated-on-the-rest-of-test-clean-and-on-test-other)).
-- AMI's 136 training meetings are still to follow ([more of
-  AMI](#word-times-for-the-hybrid-on-more-of-ami)).
 
 ### Word times and other speech models for the hybrid
 
@@ -205,8 +210,8 @@ repository.
 **In short.** On 46 more recordings of AMI, B made fewer errors than A on every one, wrong speakers
 counted (by 0.71 to 1.17 points a set), and C the same as B; with C, 86.0 to 88.6 % of starts were
 within 50 ms of AMI's times. Data: AMI's test meetings by the headset mix and its 18 development
-meetings; the 136 training meetings are to follow. Marks: agent-run, 28 and 29 December 2026;
-agent-checked; not person-checked.
+meetings; the 136 training meetings are in [the next entry](#word-times-for-the-hybrid-on-amis-training-meetings).
+Marks: agent-run, 28 and 29 December 2026; agent-checked; not person-checked.
 
 <details><summary>The full entry</summary>
 
@@ -215,20 +220,19 @@ hybrid](#word-times-and-other-speech-models-for-the-hybrid) compared the hybrid 
 (A) with Cohere Transcribe's own times for its own words (B) and with Cohere timing SE-DiCoW's words
 too (C), on twelve of AMI's test meetings from the distant microphone and six from the headset mix.
 Its check found the twelve to be only four groups of people. This entry repeats the comparison,
-every setting unchanged, on the AMI meetings not yet used. It is not complete: the training part has
-not been run.
+every setting unchanged, on the AMI meetings not yet used. The training part is in [the next
+entry](#word-times-for-the-hybrid-on-amis-training-meetings).
 
 **Data.** The AMI Meeting Corpus (CC BY 4.0, <https://groups.inf.ed.ac.uk/ami/corpus/>; not in this
 repository), by its own partition for speech recognition
 (<https://groups.inf.ed.ac.uk/ami/corpus/datasets.shtml>, "Full-corpus-ASR partition of meetings"):
 136 training, 18 development and 16 test meetings, the test part being the 16 of the earlier
-entries. Three sets are in so far, 46 recordings: the headset mix of the ten test meetings not run
+entries. Three sets are in this entry, 46 recordings: the headset mix of the ten test meetings not run
 from it before (5.5 h; four of them, the "a" meetings, are the ones settings were chosen on from the
 distant microphone, so the other six are also given alone), and the 18 development meetings from the
-distant microphone `Array1-01` and from the headset mix (9.7 h each). The 136 training meetings are
-to follow; the mirror has no `Array1-01` file for two of them (IS1003b, IS1007d), which are left out
-of that set. References are AMI's manual annotations, version 1.6.2, built by the script that built
-the earlier ones, which rebuilt those sixteen byte for byte.
+distant microphone `Array1-01` and from the headset mix (9.7 h each). References are AMI's manual
+annotations, version 1.6.2, built by the script that built the earlier ones, which rebuilt those
+sixteen byte for byte.
 
 Model cards on training data: Nemotron 3 Diarization's lists AMI's training and development parts
 and reports on these 16 test recordings; SE-DiCoW's lists "AMI" without naming a part; Cohere's and
@@ -271,7 +275,8 @@ and 17 of 18 recordings. The interval over groups reaches zero in the test set a
 both development sets. B and C have the same words; what differs is the order they come out in where
 people talk at once.
 
-**What was not measured.** The training part (136 meetings, 28 groups), which is most of the corpus;
+**What was not measured.** In this entry, the training part (136 meetings, 28 groups), which is most
+of the corpus: it is [the next entry](#word-times-for-the-hybrid-on-amis-training-meetings);
 anything on a meeting none of the models' cards lists, beyond the ten test recordings; why B and C
 add fewer words; speed and memory. With two to four groups in a set, the interval over groups says
 little.
@@ -305,6 +310,131 @@ SE-DiCoW's spans and are dropped. So part of B's and C's gain is words the join 
 twice, which is what the times are for. Of the adjacent words that change order between B and C,
 11,706 of 11,710 are SE-DiCoW's words of two different speakers; in the two recordings where C's
 by-order score is worse, a short word spoken over someone lands one word early.
+
+Not person-checked. The scripts and every run's output, the check's included, are kept outside this
+repository.
+
+</details>
+
+### Word times for the hybrid, on AMI's training meetings
+
+**In short.** On AMI's 136 training meetings B made fewer errors than A, wrong speakers counted: on
+all 134 recordings from the distant microphone (15.53 against 17.12 %) and on 132 of 136 from the
+headset mix (12.61 against 13.38 %), and C the same as B; with C, 83.3 and 88.4 % of starts were
+within 50 ms of AMI's times. Data: AMI's training meetings, which the model that finds who is
+talking was trained on, so the levels are not those of unseen meetings. Marks: agent-run, 29 to 31
+December 2026; agent-checked; not person-checked.
+
+<details><summary>The full entry</summary>
+
+**Question.** [Word times for the hybrid, on more of
+AMI](#word-times-for-the-hybrid-on-more-of-ami) left out AMI's training part, which is most of the
+corpus. This entry makes the same comparison on it, every setting unchanged: the hybrid as the app
+runs it (A), Cohere Transcribe's own times for its own words (B), and Cohere timing SE-DiCoW's
+words too (C).
+
+**Data.** The AMI Meeting Corpus (CC BY 4.0, <https://groups.inf.ed.ac.uk/ami/corpus/>; not in this
+repository): the 136 meetings of the training part of its partition for speech recognition
+(<https://groups.inf.ed.ac.uk/ami/corpus/datasets.shtml>, "Full-corpus-ASR partition of meetings"),
+which are 28 groups of people. Two sets, kept apart: the headset mix of all 136 (80.7 h) and the
+distant microphone `Array1-01` of 134 of them (79.7 h), AMI's mirror having no `Array1-01` file for
+IS1003b and IS1007d; 270 recordings in all. References are AMI's manual annotations, version 1.6.2,
+built by the script of the earlier entries.
+
+Model cards on training data: Nemotron 3 Diarization's lists AMI's training and development parts,
+and SE-DiCoW's lists "AMI" without naming a part; Cohere's and Qwen3's name no corpus. So the
+diarizer has seen every one of these meetings, and SE-DiCoW may have. The error levels here are not
+those of unseen meetings and are not to be set beside the test part's. A, B and C use the same
+models, so the comparison between them is like for like. No figure adds the two sets.
+
+**Method.** The earlier entry's, under its plan, which was written before any of these recordings
+was transcribed: A is the hybrid at `8051993` on one RTX A5000, one recording at a time; B and C are
+rebuilt from A's kept files by the app's own code with Cohere's times; the score is the share of
+words wrong, missing, added or given to the wrong speaker (tcpWER, 5 s collar, fillers dropped),
+with the exact time-constrained word error, which counts no speakers, beside it. Paired differences
+have two 95 % bootstrap intervals (10,000 resamples), one over recordings and one over groups of
+people, and a difference counts as shown only where both leave out zero. The scoring had given the
+earlier figures exactly (17.69 / 16.29 / 16.30 % and 9.75 / 9.22 / 9.22 %) before any new recording
+ran. The passes ran from 29 to 31 December 2026, in the order of the SHA-1 of the recordings' names.
+
+**Result.** With wrong speakers counted, A / B / C, then B against A with its interval over
+recordings and over groups:
+
+| | A / B / C, % | B against A, points | lower on |
+|---|---|---|---|
+| training, distant microphone, 134 recordings (28 groups) | 17.12 / 15.53 / 15.53 | −1.58 (−1.74 to −1.44; −1.89 to −1.38) | 134 of 134 |
+| training, headset mix, 136 recordings (28 groups) | 13.38 / 12.61 / 12.61 | −0.77 (−0.86 to −0.68; −0.88 to −0.67) | 132 of 136 |
+
+C against A is the same to 0.01 points in both rows, on the same recordings. C against B is not
+shown: they are 3 and 10 errors apart in all. The exact word error fell with B from 14.30 to
+13.61 % and from 11.93 to 11.58 %, mostly in words added: 4.57 to 4.18 and 4.40 to 4.20 for every
+100 said.
+
+Word starts within 50 ms of AMI's own times, which a machine aligner made, A / B / C: 47.6 / 65.3 /
+83.3 % (distant) and 60.1 / 67.7 / 88.4 % (headset); ends within 50 ms 40.8 / 53.9 / 72.3 and 49.2 /
+54.6 / 74.3 %. C's share of starts was higher than A's on 133 of 134 and on 136 of 136 recordings.
+By whose words they are: Cohere's went from 59.2 to 89.0 % and from 79.8 to 92.6 % with its own
+times, SE-DiCoW's from 30.8 to 75.3 % and from 32.0 to 82.5 % with C.
+
+Read as one stream in order of start, with no speakers and no collar, C scored lower than B: 18.03
+against 18.82 % and 16.10 against 17.01 %, on 125 of 134 and 129 of 136 recordings, both intervals
+leaving out zero.
+
+Five recordings go against the rest. On four from the headset mix B and C made more errors than A:
+TS3009a (26.37 against 24.06 %), EN2001e (14.89 against 14.35 %), ES2005a (two errors more) and
+IS1004a (one more). In the first two, Cohere's own text has a stretch where it repeats a word or
+two over 300 times, and Cohere's timing pass gave that stretch no times. B and C then put its words
+on one instant, and the join with SE-DiCoW's words kept more of them than with A's times (342
+against 246, and 316 against 200). On one recording from the distant microphone, IN1013, C's starts
+agreed with AMI's less than A's did (4.9 against 20.7 %; on its headset mix 85.1 against 45.1 %);
+B and C still made fewer errors there.
+
+**What was not measured.** Anything on unseen meetings: all of these are training data of the
+diarizer, and maybe of SE-DiCoW. Why Cohere's timing pass leaves a repeating stretch untimed, and
+whether timing such a stretch another way would mend the two recordings. Speed and memory in the
+app: B's and C's times came from a pass of their own beside the hybrid's (about 100 s of GPU time
+for an hour of audio, where the hybrid took about 330 s), not from the app.
+
+**Marks.** Agent-run, 29 to 31 December 2026. The figures are the output of a script with no
+judgment in it, written before the recordings ran. The run stopped twice, and the session that
+directed it started it again both times with the queue's own script, unchanged. On 29 December the
+machine went down, and came back the next day with a newer NVIDIA driver (595.112.13 for
+595.112.07); 263 of the run's 632 passes, the earlier entry's among them, had ended before. On 30
+December the machine's system disk was filled by other work, and 158 passes ended within seconds,
+before any model ran and with no output; their logs are kept, and each was run again. As a control
+for the driver, that session ran the hybrid again, after the change, on four recordings from before
+it, two of the development part and two of the training part: every word, speaker and time was the
+same. Cohere's timing pass was not run again. It also counted the table again from the run's
+per-recording records.
+
+Agent-checked, 31 December 2026, by a second agent kept from the figures and from the scoring
+scripts. It fetched AMI's partition page itself: the training part is these 136 meetings, in 28
+groups, and no meeting or person is in two parts. It built the references of all 136 meetings again
+from the annotations: every speaker and word count is the same; 4,096 of 772,438 words differ only
+in how a spelled letter is written, 118 sentence ends differ, and one word's time does (AMI gives it
+an end before its start). With the scorer the earlier check wrote, every tcpWER and by-order score
+of the 1,080 recording-and-system pairs is the run's, the error counts identical, as are the exact
+word error of the 810 it ran and every pooled figure of the three scores, to two decimals. Every
+paired change and interval in errors is within 0.01 points, with the same counts of recordings lower
+and higher. Its own matching of word times gave shares within 50 ms that are within 3.5 points of
+the run's for a recording and 1.3 for a set.
+
+On the two stops it found every one of the 270 recordings whole for every system, each kept pass
+ended well and none overlapping another, and nothing kept from a failed pass. The 158 recordings
+whose first pass failed show much the same change from A to B as the 112 that ran once: 16.82 to
+15.26 % against 17.52 to 15.89 % from the distant microphone, and 13.09 to 12.32 % against 13.84 to
+13.08 % from the headset mix.
+
+It traced the five recordings. With the repeated words taken out of all three systems alike, B and C
+made fewer errors than A on both TS3009a (714 against 733) and EN2001e (1,607 against 1,682).
+Cohere's timing pass left a stretch untimed in 5 of the 136 headset recordings, 2,494 of its words
+in all, and only 2 single words in the distant ones; in three of the five the repeated word is a
+filler that is dropped. IN1013's distant file lags its own headset mix by 90 ms from end to end, so
+it is out of step with AMI's times, which agree with the headset mix: C's starts, the most tightly
+placed, nearly all fall outside 50 ms by that shift. And as on the other sets, B and C keep fewer of
+Cohere's words than A (398,663 against 401,113, and 408,706 against 409,859), so part of their gain
+is words the join no longer keeps twice. It did not read the code of Cohere's timing pass, so why a
+repeating stretch gets no times is not established.
 
 Not person-checked. The scripts and every run's output, the check's included, are kept outside this
 repository.

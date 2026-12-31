@@ -4,7 +4,7 @@
     {
       "id": "at-a-glance",
       "form": "tiles",
-      "title": "At a glance: 109 whole meetings and 3,630 read utterances, all public data, and no figure checked by a person",
+      "title": "At a glance: 245 whole meetings and 3,630 read utterances, all public data, and no figure checked by a person",
       "sub": "What the record of tests holds. Each count is of whole items, as the record's pages give them.",
       "tiles": [
         {
@@ -22,34 +22,38 @@
           "parts": "AMI, ICSI, TED-LIUM, LibriSpeech, MUSAN's music, OpenSLR 28's rooms, a public-domain clip and a public video call"
         },
         {
-          "value": {"v": "109", "sum": [
+          "value": {"v": "245", "sum": [
             {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
             {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"},
+            {"v": "136", "from": "docs/evaluation/data.md", "quote": "The 136 meetings of the training part"},
             {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"}
           ]},
           "label": "whole meetings transcribed",
-          "parts": "34 of AMI (16 test and 18 development meetings) and 75 of ICSI",
+          "parts": "170 of AMI (16 test, 18 development and 136 training meetings) and 75 of ICSI",
           "values": [
-            {"v": "34", "sum": [
+            {"v": "170", "sum": [
               {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
-              {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"}
+              {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"},
+              {"v": "136", "from": "docs/evaluation/data.md", "quote": "The 136 meetings of the training part"}
             ]},
             {"v": "75", "from": "docs/evaluation/word-times.md", "quote": "With the earlier 12, all 75 meetings"}
           ]
         },
         {
-          "value": {"v": "218", "sum": [
+          "value": {"v": "488", "sum": [
             {"v": "22", "from": "docs/evaluation/speech-recognition.md", "quote": "were the evaluation's exactly, on all 22 recordings"},
-            {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in so far, 46 recordings"},
+            {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in this entry, 46 recordings"},
+            {"v": "270", "from": "docs/evaluation/word-times.md", "quote": "IS1003b and IS1007d; 270 recordings in all"},
             {"v": "24", "from": "docs/evaluation/word-times.md", "quote": "gave the run's transcripts word for word on all 24 recordings"},
             {"v": "126", "from": "docs/evaluation/word-times.md", "quote": "All 126 recordings are present for every system"}
           ]},
           "label": "recordings of those meetings, each a headset mix or a distant microphone",
-          "parts": "68 of AMI (22 and 46) and 150 of ICSI (24 and 126)",
+          "parts": "338 of AMI (22, 46 and 270) and 150 of ICSI (24 and 126)",
           "values": [
-            {"v": "68", "sum": [
+            {"v": "338", "sum": [
               {"v": "22", "from": "docs/evaluation/speech-recognition.md", "quote": "were the evaluation's exactly, on all 22 recordings"},
-              {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in so far, 46 recordings"}
+              {"v": "46", "from": "docs/evaluation/word-times.md", "quote": "Three sets are in this entry, 46 recordings"},
+              {"v": "270", "from": "docs/evaluation/word-times.md", "quote": "IS1003b and IS1007d; 270 recordings in all"}
             ]},
             {"v": "150", "sum": [
               {"v": "24", "from": "docs/evaluation/word-times.md", "quote": "gave the run's transcripts word for word on all 24 recordings"},
@@ -103,7 +107,7 @@
         }
       ],
       "footer": "Counted from the record's own pages",
-      "alt": "The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person."
+      "alt": "The record of tests at a glance: 8 public data sets, 245 whole meetings transcribed (170 of AMI, 75 of ICSI), 488 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person."
     },
     {
       "id": "data-sets",
@@ -115,10 +119,11 @@
         {
           "word": "AMI Meeting Corpus",
           "label": "CC BY 4.0",
-          "text": "16 test and 18 development meetings, each by a distant microphone and the headset mix; 36 more for voices; 63 minutes on the phone",
+          "text": "16 test, 18 development and 136 training meetings, by a distant microphone and the headset mix; 36 of the training ones in the voice studies too; 63 minutes on the phone",
           "values": [
             {"v": "16", "from": "docs/evaluation/data.md", "quote": "The 16 meetings of its test partition were used"},
             {"v": "18", "from": "docs/evaluation/data.md", "quote": "The 18 meetings of the development part"},
+            {"v": "136", "from": "docs/evaluation/data.md", "quote": "The 136 meetings of the training part"},
             {"v": "36", "from": "docs/evaluation/data.md", "quote": "[AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), 36 more meetings"},
             {"v": "63", "from": "docs/evaluation/speech-recognition.md", "quote": "63 minutes of AMI by table microphone"}
           ]
@@ -209,20 +214,22 @@
     {
       "id": "meetings-used",
       "form": "progress",
-      "title": "Meetings: all 75 of ICSI's, and 34 of AMI's so far",
+      "title": "Meetings: all 75 of ICSI's and all 170 of AMI's",
       "sub": "Whole meetings transcribed in the speech and word-time tests, each from its headset mix and from a distant microphone.",
       "label_width": 200,
       "rows": [
         {
           "label": "AMI Meeting Corpus",
-          "sub": "its 16 test and 18 development meetings",
+          "sub": "its 16 test, 18 development and 136 training meetings",
+          "note": "Two training meetings by the headset mix only: AMI's mirror has no distant file for them",
           "color": "blue",
-          "done": {"v": "34", "sum": [
+          "done": {"v": "170", "sum": [
             {"v": "16", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"},
-            {"v": "18", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"}
+            {"v": "18", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"},
+            {"v": "136", "from": "docs/evaluation/word-times.md", "quote": "136 training, 18 development and 16 test meetings"}
           ]},
-          "rest": {"v": "136", "from": "docs/evaluation/word-times.md", "quote": "The 136 training meetings are to follow"},
-          "text": "34 meetings; 136 more to follow"
+          "of": {"v": "170", "from": "docs/evaluation/data.md", "quote": "all 170 meetings of AMI's partition for speech recognition"},
+          "text": "170 of 170 meetings"
         },
         {
           "label": "ICSI Meeting Corpus",
@@ -234,7 +241,7 @@
         }
       ],
       "footer": "AMI and ICSI, CC BY 4.0. AMI by its own partition for speech recognition: 16 test, 18 development and 136 training meetings · Agent-checked",
-      "alt": "Of the ICSI Meeting Corpus all 75 meetings were transcribed; of AMI, 34 meetings (its 16 test and 18 development meetings), with its 136 training meetings still to follow."
+      "alt": "All 75 meetings of the ICSI Meeting Corpus were transcribed, and all 170 of AMI's partition for speech recognition: its 16 test, 18 development and 136 training meetings."
     },
     {
       "id": "speech-models",
@@ -362,6 +369,14 @@
           {"v": "11.79", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"},
           {"v": "11.09", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"},
           {"v": "11.09", "from": "docs/evaluation/word-times.md", "quote": "| development, headset mix (3 groups) | 11.79 / 11.09 / 11.09 |"}]},
+        {"label": "AMI, 134 training meetings", "sub": "distant microphone", "values": [
+          {"v": "17.12", "from": "docs/evaluation/word-times.md", "quote": "| training, distant microphone, 134 recordings (28 groups) | 17.12 / 15.53 / 15.53 |"},
+          {"v": "15.53", "from": "docs/evaluation/word-times.md", "quote": "| training, distant microphone, 134 recordings (28 groups) | 17.12 / 15.53 / 15.53 |"},
+          {"v": "15.53", "from": "docs/evaluation/word-times.md", "quote": "| training, distant microphone, 134 recordings (28 groups) | 17.12 / 15.53 / 15.53 |"}]},
+        {"label": "AMI, 136 training meetings", "sub": "headset mix", "values": [
+          {"v": "13.38", "from": "docs/evaluation/word-times.md", "quote": "| training, headset mix, 136 recordings (28 groups) | 13.38 / 12.61 / 12.61 |"},
+          {"v": "12.61", "from": "docs/evaluation/word-times.md", "quote": "| training, headset mix, 136 recordings (28 groups) | 13.38 / 12.61 / 12.61 |"},
+          {"v": "12.61", "from": "docs/evaluation/word-times.md", "quote": "| training, headset mix, 136 recordings (28 groups) | 13.38 / 12.61 / 12.61 |"}]},
         {"label": "ICSI, all 75 meetings", "sub": "headset mix", "values": [
           {"v": "13.97", "from": "docs/evaluation/word-times.md", "quote": "all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix"},
           {"v": "13.70", "from": "docs/evaluation/word-times.md", "quote": "all 75 meetings: 13.97 / 13.70 / 13.65 % on the headset mix"},
@@ -371,8 +386,8 @@
           {"v": "19.18", "from": "docs/evaluation/word-times.md", "quote": "19.63 / 19.18 / 19.14 % from the distant microphone"},
           {"v": "19.14", "from": "docs/evaluation/word-times.md", "quote": "19.63 / 19.18 / 19.14 % from the distant microphone"}]}
       ],
-      "footer": "AMI and ICSI, CC BY 4.0. The model that finds who is talking when was trained on AMI's development meetings and on ICSI, alike for A, B and C · Agent-checked · AMI's 136 training meetings to follow",
-      "alt": "Errors in every 100 words, wrong speakers counted, in six sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14."
+      "footer": "AMI and ICSI, CC BY 4.0. The model that finds who is talking when was trained on AMI's training and development meetings and on ICSI, alike for A, B and C · Agent-checked",
+      "alt": "Errors in every 100 words, wrong speakers counted, in eight sets of AMI and ICSI meetings: B and C are a little lower than A in every set and almost the same as each other. On AMI's 12 held-out meetings A made 17.69, B 16.29 and C 16.30; on its 134 training meetings from the distant microphone 17.12, 15.53 and 15.53; on all 75 of ICSI's from the distant microphone 19.63, 19.18 and 19.14."
     },
     {
       "id": "word-times-meetings",
@@ -391,13 +406,21 @@
           {"v": "51.3", "from": "docs/evaluation/word-times.md", "quote": "was 51.3 % (61.3 %) with Qwen3's aligner"},
           {"v": "67.8", "from": "docs/evaluation/word-times.md", "quote": "and 67.8 % with Cohere's own times"},
           {"v": "86.6", "from": "docs/evaluation/word-times.md", "quote": "With Cohere aligning SE-DiCoW's words too it was 86.6 % (90.1 %)"}]},
+        {"label": "AMI, 134 training meetings", "sub": "distant microphone", "values": [
+          {"v": "47.6", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 47.6 / 65.3 / 83.3 % (distant)"},
+          {"v": "65.3", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 47.6 / 65.3 / 83.3 % (distant)"},
+          {"v": "83.3", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 47.6 / 65.3 / 83.3 % (distant)"}]},
+        {"label": "AMI, 136 training meetings", "sub": "headset mix", "values": [
+          {"v": "60.1", "from": "docs/evaluation/word-times.md", "quote": "and 60.1 / 67.7 / 88.4 % (headset)"},
+          {"v": "67.7", "from": "docs/evaluation/word-times.md", "quote": "and 60.1 / 67.7 / 88.4 % (headset)"},
+          {"v": "88.4", "from": "docs/evaluation/word-times.md", "quote": "and 60.1 / 67.7 / 88.4 % (headset)"}]},
         {"label": "ICSI, 63 meetings", "sub": "headset mix", "values": [
           {"v": "37.8", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"},
           {"v": "41.6", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"},
           {"v": "87.6", "from": "docs/evaluation/word-times.md", "quote": "which a machine aligner made, A / B / C: 37.8 / 41.6 / 87.6 %"}]}
       ],
       "footer": "AMI and ICSI, CC BY 4.0; the corpora's word times were made by machine · Agent-checked",
-      "alt": "The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %."
+      "alt": "The share of words starting within 50 ms of the corpus's own machine-made times: on AMI's 12 held-out meetings 51.3 % with A, 67.8 % with B and 86.6 % with C; on its training meetings 47.6 %, 65.3 % and 83.3 % from the distant microphone and 60.1 %, 67.7 % and 88.4 % from the headset mix; on 63 ICSI meetings by headset mix 37.8 %, 41.6 % and 87.6 %."
     },
     {
       "id": "word-times-known",

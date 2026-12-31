@@ -78,11 +78,11 @@ the player does.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/at-a-glance-dark.svg">
-  <img src="docs/figures/at-a-glance-light.svg" alt="The record of tests at a glance: 8 public data sets, 109 whole meetings transcribed (34 of AMI, 75 of ICSI), 218 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.">
+  <img src="docs/figures/at-a-glance-light.svg" alt="The record of tests at a glance: 8 public data sets, 245 whole meetings transcribed (170 of AMI, 75 of ICSI), 488 recordings of them, 3,630 read utterances placed at known positions, 9 areas tested, and no figure checked by a person.">
 </picture>
 
 Every figure in the record was measured on public data: nine areas, from speech recognition to
-sign-in, on eight data sets with 109 whole meetings and 3,630 read utterances among them. None has
+sign-in, on eight data sets with 245 whole meetings and 3,630 read utterances among them. None has
 been checked by a person; [How AudioCool was tested](docs/EVALUATION.md) has a chart for each area
 and links to every data set and entry.
 
